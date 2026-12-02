@@ -10,7 +10,8 @@ Usage:
   python param_train.py --dataset /path/to/dataset --output model.param.nam
 """
 
-import argparse, copy, csv, datetime, faulthandler, json, math, os, signal, sys, time, warnings
+import argparse, copy, csv, datetime, faulthandler, json, math, os, shutil, signal, sys, time, warnings
+import xml.etree.ElementTree as ET
 
 from input_level import _DBU_0_RMS_VOLTS, _schx_input_v0dbfs, _input_level_dbu
 from pathlib import Path
@@ -168,7 +169,14 @@ def parametric_ctor_kwargs(par: dict) -> dict:
                 gamma_bound=float(fb.get("gamma", 0.0)),
                 beta_bound=float(fb.get("beta", 0.0)),
                 out_knee=float((par.get("output_limit") or {}).get("knee", 0.0)),
-                out_ceiling=float((par.get("output_limit") or {}).get("ceiling", 0.0)))
+                out_ceiling=float((par.get("output_limit") or {}).get("ceiling", 0.0)),
+                act_bound=float(par.get("activation_bound", 0.0)))
+
+
+def overshoot_penalty(pre: torch.Tensor, ceiling: float) -> torch.Tensor:
+    """Hinge on the PRE-limiter output above the ceiling. The limiter's forward value is bounded
+    by the ceiling, so the loss cannot see how far a raw output overshoots; this supplies that."""
+    return F.relu(pre.float().abs() - ceiling).pow(2).mean()
 
 
 def soft_limit(y: torch.Tensor, knee: float, ceiling: float, ste: bool = False) -> torch.Tensor:
@@ -254,6 +262,13 @@ class FiLM(nn.Module):
         gamma, beta = params.chunk(2, dim=-1)
         if self.gamma_bound > 0:
             gamma = 1.0 + self.gamma_bound * torch.tanh((gamma - 1.0) / self.gamma_bound)
+        elif self.gamma_bound < 0:
+            # POSITIVE-ONLY bound (experimental, 2026-11-27): gamma in (0, 1+G), G = |bound|.
+            # A scaled sigmoid through gamma=1 at raw=1 with slope 1 there, like the tanh form.
+            # Motivation: in failing runs ~60% of the late-layer runaway was a NEGATIVE gamma
+            # flipping a negative pre-activation positive (tmp/film_check/flip_source.py).
+            G = -self.gamma_bound
+            gamma = (1.0 + G) * torch.sigmoid((1.0 + G) / G * (gamma - 1.0) - math.log(G))
         if self.beta_bound > 0:
             beta = self.beta_bound * torch.tanh(beta / self.beta_bound)
         return gamma, beta
@@ -451,8 +466,13 @@ class A2Layer(nn.Module):
     an accidental initialization-lottery difference in side-by-side comparisons.
     """
     def __init__(self, channels: int, kernel_size: int, dilation: int, cond_dim: int,
-                lora_rank: int = 0, gamma_bound: float = 0.0, beta_bound: float = 0.0):
+                lora_rank: int = 0, gamma_bound: float = 0.0, beta_bound: float = 0.0,
+                act_bound: float = 0.0):
         super().__init__()
+        # act_bound S > 0: soft saturation of the layer's pre-activation after FiLM,
+        # h -> S*tanh(h/S) (identity for small h). Caps the late-layer runaway at its source
+        # (pre-activations reached hundreds-thousands and flipped sign). 0 = off (every earlier model).
+        self.act_bound = float(act_bound)
         # EXPLICIT causal left-pad, not Conv1d(padding=...) + crop. The old form padded
         # BOTH sides (Conv1d has no one-sided padding), computed `pad` extra trailing
         # samples, cropped them off with a slice that produced a NON-CONTIGUOUS tensor,
@@ -489,6 +509,8 @@ class A2Layer(nn.Module):
         h = h + self.mixin(inp_audio)
         if self.film is not None:
             h = self.film(h, cond)
+        if self.act_bound > 0:
+            h = self.act_bound * torch.tanh(h / self.act_bound)
         post_act = F.leaky_relu(h, K_LEAKY_SLOPE)
         residual_out = x + self.l1x1(post_act)
         if self.lora is not None:
@@ -504,7 +526,8 @@ class ParametricA2(nn.Module):
     """
     def __init__(self, channels: int, num_params: int, spectral_norm: bool = False,
                 lora_rank: int = 0, cond_hidden: int = 0, gamma_bound: float = 0.0,
-                beta_bound: float = 0.0, out_knee: float = 0.0, out_ceiling: float = 0.0):
+                beta_bound: float = 0.0, out_knee: float = 0.0, out_ceiling: float = 0.0,
+                act_bound: float = 0.0):
         super().__init__()
         if out_ceiling > 0 and not out_ceiling > out_knee > 0:
             raise ValueError(f"output limiter needs 0 < knee < ceiling, got {out_knee}, {out_ceiling}")
@@ -516,6 +539,7 @@ class ParametricA2(nn.Module):
         self.cond_hidden = cond_hidden
         self.gamma_bound = float(gamma_bound)
         self.beta_bound = float(beta_bound)
+        self.act_bound = float(act_bound)
         # Recorded so export_nam()'s _bake_spectral_norm() knows whether there's
         # anything to strip -- see internal engineering notes ("A2").
         self.spectral_norm = False   # set True by enable_spectral_norm() below, if requested
@@ -528,7 +552,7 @@ class ParametricA2(nn.Module):
         self.rechannel = nn.Conv1d(1, channels, 1, bias=False)
         self.layers = nn.ModuleList([
             A2Layer(channels, K_KERNEL_SIZES[i], K_DILATIONS[i], cond_dim, lora_rank=lora_rank,
-                    gamma_bound=gamma_bound, beta_bound=beta_bound)
+                    gamma_bound=gamma_bound, beta_bound=beta_bound, act_bound=act_bound)
             for i in range(K_NUM_LAYERS)
         ])
         # CAUSAL head: no built-in padding; we left-pad K-1 in forward(). A centered
@@ -580,6 +604,8 @@ class ParametricA2(nn.Module):
         head_in = F.pad(head_in, (K_HEAD_KERNEL - 1, 0))
         x = self.head(head_in)
         x = x * self.head_scale
+        if self.training and self.out_ceiling > 0:
+            self._pre_limit = x
         return soft_limit(x, self.out_knee, self.out_ceiling, ste=self.training)
 
     def weight_count(self) -> int:
@@ -795,7 +821,7 @@ class ParametricA2(nn.Module):
             param_defs.append(entry)
         has_lora = self.lora_rank > 0
         has_cond = self.cond_enc is not None
-        has_bound = self.gamma_bound > 0 or self.beta_bound > 0
+        has_bound = self.gamma_bound != 0 or self.beta_bound > 0
         has_limit = self.out_ceiling > 0
         if has_limit:
             schema_version = K_PARAM_SCHEMA_VERSION_LIMIT
@@ -845,9 +871,12 @@ class ParametricA2(nn.Module):
             }
         if has_bound:
             parametric_config["film_bound"] = {
-                "gamma": self.gamma_bound,    # gamma = 1 + G*tanh((raw-1)/G); 0 = unbounded
+                "gamma": self.gamma_bound,    # gamma = 1 + G*tanh((raw-1)/G); 0 = unbounded;
+                                              # <0 = positive-only sigmoid form (Python readers only)
                 "beta": self.beta_bound,      # beta  = B*tanh(raw/B);         0 = unbounded
             }
+        if self.act_bound > 0:
+            parametric_config["activation_bound"] = self.act_bound  # h = S*tanh(h/S) after FiLM
         if has_limit:
             parametric_config["output_limit"] = {
                 "knee": self.out_knee,         # identity for |y| <= knee
@@ -925,10 +954,12 @@ class SlimmableParametricA2(nn.Module):
     """
     def __init__(self, num_params: int, widths=None, spectral_norm: bool = False,
                 lora_rank: int = 0, cond_hidden: int = 0, gamma_bound: float = 0.0,
-                beta_bound: float = 0.0, out_knee: float = 0.0, out_ceiling: float = 0.0):
+                beta_bound: float = 0.0, out_knee: float = 0.0, out_ceiling: float = 0.0,
+                act_bound: float = 0.0):
         super().__init__()
         self.out_knee = float(out_knee)
         self.out_ceiling = float(out_ceiling)
+        self.act_bound = float(act_bound)
         self.widths = parse_widths(widths)
         self.num_params = num_params
         self.cond_hidden = cond_hidden
@@ -943,7 +974,7 @@ class SlimmableParametricA2(nn.Module):
         # constructor, so it has no deferred-enable step either.
         kw = dict(spectral_norm=False, lora_rank=lora_rank, cond_hidden=cond_hidden,
                   gamma_bound=gamma_bound, beta_bound=beta_bound, out_knee=out_knee,
-                  out_ceiling=out_ceiling)
+                  out_ceiling=out_ceiling, act_bound=act_bound)
         # Endpoints keep the attribute names `lite`/`full` so state-dict keys stay
         # `lite.*` / `full.*` regardless of the actual widths chosen -- a 2-tier model
         # stays structurally compatible with old 2-tier checkpoints for resume /
@@ -1078,9 +1109,12 @@ class ParamDataset(torch.utils.data.Dataset):
             params.csv       — idx, knob1, ..., ok, error columns
             config.json      — must contain a "knobs" list
     """
+    LOUD_PEAK = 1.0
+
     def __init__(self, dataset_dir: str, crop_len: int = 48000, repeats: int = 1,
-                 mmap: bool = False, holdout_frac: float = 0.0):
+                 mmap: bool = False, holdout_frac: float = 0.0, loud_frac: float = 0.0):
         self.dir = Path(dataset_dir)
+        self.loud_frac = float(loud_frac)
         with open(self.dir / "config.json") as f:
             self.config = json.load(f)
         self.param_names = self.config["knobs"]
@@ -1224,7 +1258,23 @@ class ParamDataset(torch.utils.data.Dataset):
         self._train_gaps = [(a, b) for a, b in gaps if b - a > self.crop_len]
         self._train_cum = np.cumsum([b - a - self.crop_len for a, b in self._train_gaps])
 
+        self._loud_starts = None
+        if self.loud_frac > 0:
+            from scipy.ndimage import maximum_filter1d
+            peak = maximum_filter1d(np.abs(self.inp), size=self.crop_len,
+                                    origin=-(self.crop_len // 2))
+            loud = np.flatnonzero(peak >= self.LOUD_PEAK)
+            ok = np.zeros(len(self.inp), dtype=bool)
+            for a, b in self._train_gaps:
+                ok[a:b - self.crop_len + 1] = True
+            self._loud_starts = loud[ok[loud]]
+            if len(self._loud_starts) == 0:
+                raise ValueError(f"--loud-crop-frac {self.loud_frac} but no training window "
+                                 f"reaches input peak {self.LOUD_PEAK}")
+
     def _draw_train_start(self) -> int:
+        if self._loud_starts is not None and np.random.rand() < self.loud_frac:
+            return int(self._loud_starts[np.random.randint(len(self._loud_starts))])
         r = np.random.randint(0, int(self._train_cum[-1]))
         g = int(np.searchsorted(self._train_cum, r, side="right"))
         return self._train_gaps[g][0] + r - (int(self._train_cum[g - 1]) if g else 0)
@@ -1537,7 +1587,8 @@ def apply_no_miopen(device):
 
 def train_epoch(model, loader, optimizer, criterion, device, clip_norm=1.0,
                 epoch: int = 0, total_epochs: int = 0, log_interval: int = 10,
-                amp_dtype=None, scaler=None, per_tier_clip=False, guard_stats=None):
+                amp_dtype=None, scaler=None, per_tier_clip=False, guard_stats=None,
+                overshoot_weight=0.0):
     """One epoch. Two deliberate structural choices, both numerically identical to
     the naive form:
 
@@ -1587,6 +1638,14 @@ def train_epoch(model, loader, optimizer, criterion, device, clip_norm=1.0,
     def bwd(loss):
         (scaler.scale(loss) if scaler is not None else loss).backward()
 
+    def step_loss_for(m, x, p, target, cache):
+        pred = fwd(m, x, p)
+        loss = criterion(pred, target, cache) if cache is not None else criterion(pred, target)
+        if overshoot_weight > 0 and m.out_ceiling > 0:
+            loss = loss + overshoot_weight * overshoot_penalty(m._pre_limit, m.out_ceiling)
+            m._pre_limit = None
+        return loss
+
     total_loss = torch.zeros((), device=device)
     # Windowed separately from total_loss: total_loss is the epoch-cumulative sum
     # returned below (and written to metrics.csv) and must stay untouched. Without
@@ -1605,8 +1664,7 @@ def train_epoch(model, loader, optimizer, criterion, device, clip_norm=1.0,
             cache = criterion.precompute(out) if can_cache else None
             step_loss = torch.zeros((), device=device)
             for m in model.submodels:
-                loss = (criterion(fwd(m, inp, params), out, cache) if can_cache
-                        else criterion(fwd(m, inp, params), out))
+                loss = step_loss_for(m, inp, params, out, cache)
                 # --freeze-tiers: a fully-frozen tier's loss has no grad_fn (every
                 # input is a non-trainable leaf), so .backward() would raise "does
                 # not require grad". Still scored (visible in step_loss/logging)
@@ -1615,7 +1673,7 @@ def train_epoch(model, loader, optimizer, criterion, device, clip_norm=1.0,
                     bwd(loss)
                 step_loss += loss.detach()
         else:
-            loss = criterion(fwd(model, inp, params), out)
+            loss = step_loss_for(model, inp, params, out, None)
             bwd(loss)
             step_loss = loss.detach()
         if scaler is not None:
@@ -2023,7 +2081,8 @@ def verify_export_round_trip(nam_data: dict, model, num_params: int, device,
         # layer would be built num_params wide instead of num_params + cond_hidden.
         m2 = ParametricA2(ch, num_params, lora_rank=src.lora_rank, cond_hidden=src.cond_hidden,
                           gamma_bound=src.gamma_bound, beta_bound=src.beta_bound,
-                          out_knee=src.out_knee, out_ceiling=src.out_ceiling)
+                          out_knee=src.out_knee, out_ceiling=src.out_ceiling,
+                          act_bound=src.act_bound)
         m2.load_weights(sm_data["model"]["weights"])
         m2.to(device)
         with torch.no_grad():
@@ -2536,6 +2595,9 @@ def main():
                          "dataset's config.json, not specific to any one circuit.")
     ap.add_argument("--crop-len", type=int, default=44100,
                     help="Random crop length in samples (default: %(default)s)")
+    ap.add_argument("--loud-crop-frac", type=float, default=0.0,
+                    help="Fraction of training crops drawn from windows whose input peak is >= "
+                         "ParamDataset.LOUD_PEAK (default: %(default)s, uniform crops)")
     ap.add_argument("--steps-per-epoch", type=int, default=DEFAULT_STEPS_PER_EPOCH,
                     help="Gradient steps per epoch; `repeats` is DERIVED to hit it "
                          "(default: %(default)s). This is the knob to turn: with SGDR it sets "
@@ -2686,7 +2748,13 @@ def main():
                          "so |gamma - 1| < G whatever the knobs or encoder say. 0 = unbounded "
                          "(default; every earlier model). Motivated by a lite-tier runaway on a "
                          "loud transient at the encoder run's hottest corner, where gamma reached "
-                         "26 and nothing in the model or loss bounded it. Exports as schema 4.")
+                         "26 and nothing in the model or loss bounded it. Exports as schema 4. "
+                         "NEGATIVE value -G (experimental): positive-only gamma in (0, 1+G), "
+                         "gamma = (1+G)*sigmoid((1+G)/G*(raw-1) - ln G); no C++ reader support.")
+    ap.add_argument("--act-bound", type=float, default=0.0,
+                    help="Soft saturation S of every layer's pre-activation after FiLM: "
+                         "h = S*tanh(h/S). Identity for small h, so it caps runaway at its source "
+                         "without a hard clamp. Stored as parametric.activation_bound. 0 = off.")
     ap.add_argument("--beta-bound", type=float, default=0.0,
                     help="Soft ceiling B on every FiLM layer's beta: beta = B*tanh(raw/B). 0 = "
                          "unbounded. Same motivation as --gamma-bound; the same run reached "
@@ -2700,6 +2768,10 @@ def main():
                          "so the network learns around it. Bounds the output only; hidden-"
                          "activation runaway still needs loud training data. Exports as schema 5. "
                          "0 = off (default).")
+    ap.add_argument("--overshoot-weight", type=float, default=0.0,
+                    help="Weight on overshoot_penalty: squared hinge of the PRE-limiter output above "
+                         "the output limiter's ceiling. The limiter clips the forward value, so without "
+                         "this the loss cannot see raw overshoot. Needs --output-limit; 0 = off.")
     ap.add_argument("--cond-hidden", type=int, default=0,
                     help="PROTOTYPE. Put a small MLP (this many hidden units, 2 layers, "
                          "SiLU then tanh) between the knob vector and every FiLM layer, so "
@@ -2775,6 +2847,9 @@ def main():
                          "epochs (e.g. every 50 epochs at the default --restart-period), same "
                          "size as latest.pt, so cost is bounded and modest even for a long "
                          "open-ended run. Use --no-cycle-checkpoints to disable.")
+    ap.add_argument("--save-every", type=int, default=0,
+                    help="Also keep a copy of latest.pt as epoch_<N>.pt every N epochs (0 = off). "
+                         "Unlike --cycle-checkpoints this does not depend on SGDR cycle detection.")
     ap.add_argument("--no-cycle-checkpoints", action="store_false", dest="cycle_checkpoints",
                     help="Don't save a periodic checkpoint at each SGDR cycle boundary")
     ap.add_argument("--resume", type=Path, default=None,
@@ -2936,7 +3011,8 @@ def main():
     # so the two disagreed (Mesa Orange was handed 6 and trained at 20). Now nothing derives it.
     print(f"\nLoading dataset from {args.dataset} ...", file=sys.stderr)
     dataset = ParamDataset(str(args.dataset), crop_len=args.crop_len, repeats=1,
-                           mmap=args.mmap, holdout_frac=args.holdout_frac)
+                           mmap=args.mmap, holdout_frac=args.holdout_frac,
+                           loud_frac=args.loud_crop_frac)
     n_combos = len(dataset.samples)
     # Output limiter: knee = the dataset's own peak, resolved HERE so it is saved in args_dict and
     # every later reader (checkpoint_infer, export_checkpoint, holdout_esr) rebuilds the same model.
@@ -3068,7 +3144,8 @@ def main():
                                   spectral_norm=(args.spectral_norm and args.init_from is None),
                                   lora_rank=args.lora_rank, cond_hidden=args.cond_hidden,
                                   gamma_bound=args.gamma_bound, beta_bound=args.beta_bound,
-                                  out_knee=args.output_limit_knee, out_ceiling=args.output_limit_ceiling)
+                                  out_knee=args.output_limit_knee, out_ceiling=args.output_limit_ceiling,
+                                  act_bound=args.act_bound)
     desc = ", ".join(f"w{w}({m.weight_count()}w)"
                      for w, m in zip(model.widths, model.submodels))
     print(f"\nModel: SlimmableParametricA2  [{desc}], {num_params} params"
@@ -3340,7 +3417,8 @@ def main():
                                  clip_norm=args.clip_norm,
                                  epoch=epoch, total_epochs=args.epochs, log_interval=10,
                                  amp_dtype=amp_dtype, scaler=scaler,
-                                 per_tier_clip=args.per_tier_clip, guard_stats=guard_stats)
+                                 per_tier_clip=args.per_tier_clip, guard_stats=guard_stats,
+                                 overshoot_weight=args.overshoot_weight)
         if guard_stats and guard_stats.get("skipped"):
             print(f"  [guard] epoch {epoch}: {guard_stats['skipped']} non-finite-gradient "
                   f"step(s) dropped so far", file=sys.stderr, flush=True)
@@ -3485,6 +3563,8 @@ def main():
                 "capture_chain": _ds_capture_chain,
             }, ckpt_path)
             _watchdog_disarm()
+            if args.save_every and epoch % args.save_every == 0:
+                shutil.copyfile(ckpt_path, ckpt_dir / f"epoch_{epoch}.pt")
 
         completed += 1
 
