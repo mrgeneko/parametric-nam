@@ -151,8 +151,10 @@ def _spectral_tilt_sweep(f0, f1, dur, amp, knee_hz, db_per_oct):
 
 
 def build(levels, sweep_dur, burst_dur, noise_dur, burst_decay_tau, f0, f1, tilt_knee, tilt_db,
-          lead_silence_s, gap_s, long_silence_s):
-    rng = np.random.default_rng(NOISE_SEED)
+          lead_silence_s, gap_s, long_silence_s, gated_freqs=None, gated_on_s=0.08,
+          gated_gap_s=0.04, noise_seed=NOISE_SEED):
+    rng = np.random.default_rng(noise_seed)
+    gated_freqs = GATED_BURST_FREQS if gated_freqs is None else gated_freqs
     gap = np.zeros(int(SR * gap_s), dtype=np.float32)
     long_gap = np.zeros(int(SR * long_silence_s), dtype=np.float32)
 
@@ -161,7 +163,7 @@ def build(levels, sweep_dur, burst_dur, noise_dur, burst_decay_tau, f0, f1, tilt
         segs.append(np.zeros(int(SR * lead_silence_s), dtype=np.float32))
     for i, amp in enumerate(levels):
         sweep = _fade(_spectral_tilt_sweep(f0, f1, sweep_dur, amp, tilt_knee, tilt_db), 8, 8)
-        gated = _gated_bursts(amp)
+        gated = _gated_bursts(amp, gated_freqs, gated_on_s, gated_gap_s)
         burst = _fade(_transient_burst(burst_dur, amp, burst_decay_tau), 8, 8)
         noise = _white_noise(noise_dur, amp, rng)
         pop = _single_sample_pop(amp)
@@ -235,6 +237,15 @@ def main():
                          "trained grid. At -6 dB/oct, 15 kHz sits ~23 dB down -- under the "
                          "measured trigger threshold (nothing at 0.6x level, fires at 1.0x) "
                          "while still probing the top octaves, which a steep lowpass would not.")
+    ap.add_argument("--gated-freqs", default=",".join(str(v) for v in GATED_BURST_FREQS),
+                    help="gated tone-burst frequencies, Hz (default: %(default)s). Added "
+                         "2026-11-28 so a SECOND, different clip can be built once a device's "
+                         "training excitation includes gated bursts of its own: the gate must "
+                         "use the same KIND of sound as training but not the same frequencies "
+                         "and timings, or passing it proves nothing.")
+    ap.add_argument("--gated-on-s", type=float, default=0.08)
+    ap.add_argument("--gated-gap-s", type=float, default=0.04)
+    ap.add_argument("--noise-seed", type=int, default=NOISE_SEED)
     ap.add_argument("--lead-silence-s", type=float, default=1.0)
     ap.add_argument("--gap-s", type=float, default=0.2, help="short silence between segments")
     ap.add_argument("--long-silence-s", type=float, default=1.0,
@@ -251,12 +262,14 @@ def main():
     levels = [float(v) for v in args.levels.split(",") if v.strip()]
     y = build(levels, args.sweep_dur, args.burst_dur, args.noise_dur, args.burst_decay_tau,
               args.f0, args.f1, args.tilt_knee_hz, args.tilt_db_per_oct,
-              args.lead_silence_s, args.gap_s, args.long_silence_s)
+              args.lead_silence_s, args.gap_s, args.long_silence_s,
+              [float(v) for v in args.gated_freqs.split(",") if v.strip()],
+              args.gated_on_s, args.gated_gap_s, args.noise_seed)
     sf.write(args.output, y, SR, subtype="FLOAT")
     print(f"wrote {args.output}  dur {len(y)/SR:.1f}s  levels={levels}  "
           f"sweep {args.f0}-{args.f1} Hz x {args.sweep_dur}s "
           f"(tilt {args.tilt_db_per_oct:+g} dB/oct above {args.tilt_knee_hz:g} Hz), "
-          f"gated bursts {len(GATED_BURST_FREQS)} freqs, burst {args.burst_dur}s "
+          f"gated bursts {args.gated_freqs} Hz, burst {args.burst_dur}s "
           f"(tau={args.burst_decay_tau}), white noise {args.noise_dur}s, single-sample pop "
           f"per level  peak {np.abs(y).max():.4f}")
 
