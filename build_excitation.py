@@ -133,6 +133,29 @@ def _transient_burst(sec, amp, decay_tau):
     return (amp * y).astype(np.float32)
 
 
+def _gated_tone_bursts(amp, freqs, on_ms, gap_s=0.05):
+    """Hard-gated single-frequency tone bursts: full level from silence with NO fade-in, and a
+    hard cut-off. The shape of a loudly picked note.
+
+    WHY (2026-11-28). A JCM900 w4 run that fit this excitation well still ran away (unlimited
+    peak 1,688) on gated 220/440 Hz tones at 0.8-1.33 V, while a steady tone was clean at 2.0 V.
+    The excitation's own hard attacks (the --sweep-file section) are at most ~0.2 V, and
+    rescaling exactly those attacks to 0.8 V reproduced the runaway (peak 1,676). The chirps and
+    synth bursts that do reach 2 V are smooth or broadband, so nothing supervised a loud attack
+    at one frequency. See tmp/film_check/burst_level_test.py.
+
+    On-times cycle through `on_ms` and the start phase alternates sine (starts at zero) and
+    cosine (starts with a full-height step), so attacks differ from burst to burst.
+    """
+    segs = []
+    gap = np.zeros(int(SR * gap_s), dtype=np.float32)
+    for i, f in enumerate(freqs):
+        t = np.arange(int(SR * on_ms[i % len(on_ms)] / 1000.0)) / SR
+        ph = 0.0 if i % 2 == 0 else np.pi / 2
+        segs += [(amp * np.sin(2 * np.pi * f * t + ph)).astype(np.float32), gap]
+    return np.concatenate(segs)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sweep-file", required=True,
@@ -206,6 +229,24 @@ def main():
                          "Default 0.03s gives crest factor ~8.5.")
     ap.add_argument("--synth-burst-dur", type=float, default=0.5,
                     help="duration (s) of each synthesized transient burst")
+    ap.add_argument("--loud-excerpt-windows", default=None, metavar="START,END;START,END",
+                    help="windows (seconds into --sweep-file) to repeat at higher level. Each "
+                         "window is normalized by ITS OWN peak to every --loud-excerpt-peaks "
+                         "value, so the file's real hard attacks (which sit far below the file "
+                         "peak) are also supervised at boosted-input levels. Read from the "
+                         "untruncated file.")
+    ap.add_argument("--loud-excerpt-peaks", default=None,
+                    help="comma list of peaks (V) for --loud-excerpt-windows")
+    ap.add_argument("--gated-burst-peaks", default=None,
+                    help="comma list of peaks (V) for hard-gated tone bursts (see "
+                         "_gated_tone_bursts). One set of bursts per level.")
+    ap.add_argument("--gated-burst-freqs",
+                    default="82.4,123.5,185,277,330,494,660,988,1320,1976,2637,3520",
+                    help="gated-burst frequencies, Hz. Keep these DIFFERENT from "
+                         "build_film_reference.py's, so the runaway gate stays an independent "
+                         "test of the same kind of sound (default: %(default)s)")
+    ap.add_argument("--gated-burst-on-ms", default="30,60,120,250",
+                    help="on-times cycled across the bursts, ms (default: %(default)s)")
     ap.add_argument("--fade-out-ms", type=float, default=150.0)
     ap.add_argument("--lead-silence-s", type=float, default=3.0,
                     help="silence prepended before any real content, so a slow DC-blocking "
@@ -256,6 +297,33 @@ def main():
             synth_bursts.append(burst)
             parts += [pad, burst]
 
+    loud_windows, loud_peaks, loud_secs = [], [], 0.0
+    if args.loud_excerpt_windows:
+        if not args.loud_excerpt_peaks:
+            raise SystemExit("--loud-excerpt-windows needs --loud-excerpt-peaks")
+        fx, fsr = sf.read(args.sweep_file, dtype="float32")
+        if fx.ndim > 1: fx = fx[:, 0]
+        loud_windows = [tuple(float(v) for v in w.split(",")) for w in args.loud_excerpt_windows.split(";") if w.strip()]
+        loud_peaks = [float(p) for p in args.loud_excerpt_peaks.split(",") if p.strip()]
+        for a in loud_peaks:
+            for w0, w1 in loud_windows:
+                win = fx[int(SR * w0):int(SR * w1)]
+                if len(win) == 0:
+                    raise SystemExit(f"--loud-excerpt-windows {w0},{w1} is empty against {args.sweep_file}")
+                ex = _fade((win / max(np.abs(win).max(), 1e-9) * a).astype(np.float32), 10, 10)
+                parts += [pad, ex]
+                loud_secs += len(ex) / SR
+
+    gated_peaks, gated_freqs, gated_on_ms, gated_secs = [], [], [], 0.0
+    if args.gated_burst_peaks:
+        gated_peaks = [float(p) for p in args.gated_burst_peaks.split(",") if p.strip()]
+        gated_freqs = [float(p) for p in args.gated_burst_freqs.split(",") if p.strip()]
+        gated_on_ms = [float(p) for p in args.gated_burst_on_ms.split(",") if p.strip()]
+        for a in gated_peaks:
+            gb = _gated_tone_bursts(a, gated_freqs, gated_on_ms)
+            parts += [pad, gb]
+            gated_secs += len(gb) / SR
+
     comp = np.concatenate(parts)
     nf = int(SR * args.fade_out_ms / 1000)
     if nf > 0: comp[-nf:] *= np.sin(np.linspace(np.pi / 2, 0, nf)) ** 2
@@ -273,6 +341,11 @@ def main():
         b_rms = np.sqrt(np.mean(burst**2))
         print(f"  synth burst: {len(burst)/SR:.2f}s  peak={b_peak:.3f}  "
               f"crest={b_peak/(b_rms+1e-12):.2f}  (target level {peak:.3f})")
+
+    if loud_windows:
+        print(f"  loud excerpts: {len(loud_windows)} windows x peaks {loud_peaks} = {loud_secs:.1f}s")
+    if gated_peaks:
+        print(f"  gated tone bursts: {len(gated_freqs)} freqs x peaks {gated_peaks} = {gated_secs:.1f}s")
 
     # Recipe sidecar: HOW this excitation was built, not just which bytes it is. Without this,
     # a derived excitation's provenance chain stops at "some file named *_src95.wav" -- the exact
@@ -298,6 +371,11 @@ def main():
             "synth_burst_peaks": synth_peaks or None,
             "synth_burst_decay_tau": args.synth_burst_decay_tau if synth_peaks else None,
             "synth_burst_dur": args.synth_burst_dur if synth_peaks else None,
+            "loud_excerpt_windows": [list(w) for w in loud_windows] or None,
+            "loud_excerpt_peaks": loud_peaks or None,
+            "gated_burst_peaks": gated_peaks or None,
+            "gated_burst_freqs": gated_freqs or None,
+            "gated_burst_on_ms": gated_on_ms or None,
             "fade_out_ms": args.fade_out_ms,
         },
         "source": _audio_provenance(args.sweep_file),
