@@ -1582,6 +1582,17 @@ class ParamLoss(nn.Module):
         return main + self.mrstft_weight * mrstft
 
 
+def apply_no_miopen(device):
+    """--no-miopen: use PyTorch's own convolutions on ROCm. Returns True if it was applied.
+    The switch keeps its CUDA name; on an NVIDIA card it would turn cuDNN off, so only ROCm."""
+    if device.startswith("cuda") and getattr(torch.version, "hip", None):
+        torch.backends.cudnn.enabled = False
+        print("ROCm: MIOpen off for convolutions (--no-miopen)", file=sys.stderr)
+        return True
+    print("--no-miopen ignored: not a ROCm device", file=sys.stderr)
+    return False
+
+
 # ---------------------------------------------------------------------------
 # Training
 # ---------------------------------------------------------------------------
@@ -2777,6 +2788,13 @@ def main():
     ap.add_argument("--clip-norm", type=float, default=1.0,
                     help="Gradient clip norm, joint or per-tier depending on --per-tier-clip "
                          "(default: %(default)s)")
+    ap.add_argument("--no-miopen", action="store_true",
+                    help="ROCm (AMD GPU) only: do not use MIOpen for convolutions (sets "
+                         "torch.backends.cudnn.enabled=False). On an RDNA 4 card MIOpen fell "
+                         "back to a naive solver for the dilated convolution weight gradients; "
+                         "without it a full-precision training step was about 1.9x faster, with "
+                         "matching loss and gradients. Measure on your own card. Ignored, with "
+                         "a notice, on other devices.")
     ap.add_argument("--skip-nonfinite-grad", action="store_true",
                     help="Drop (do not apply) any optimizer step whose pre-clip gradient norm is "
                          "NaN/inf, and count them. Off by default: costs one host sync per step. "
@@ -2948,6 +2966,9 @@ def main():
         # fast path upfront without search.
         torch.backends.cudnn.benchmark = False
         print("ROCm: cudnn.benchmark=False (default solver, no exhaustive search)", file=sys.stderr)
+
+    if args.no_miopen:
+        apply_no_miopen(device)
 
     # ------------------------------------------------------------------
     # Load dataset

@@ -568,3 +568,15 @@ def test_enable_spectral_norm_no_skip_tiers_wraps_every_tier_as_before():
     model.enable_spectral_norm()
     assert hasattr(model.lite.layers[0].conv, "parametrizations")
     assert hasattr(model.full.layers[0].conv, "parametrizations")
+
+
+def test_apply_no_miopen_only_on_rocm(monkeypatch):
+    import torch
+    import param_train
+    monkeypatch.setattr(torch.backends.cudnn, "enabled", True)
+    for device, hip, applied in (("cpu", "7.0", False), ("mps", None, False),
+                                 ("cuda", None, False), ("cuda", "7.0", True)):
+        monkeypatch.setattr(torch.version, "hip", hip, raising=False)
+        torch.backends.cudnn.enabled = True
+        assert param_train.apply_no_miopen(device) is applied
+        assert torch.backends.cudnn.enabled is (not applied)

@@ -582,6 +582,7 @@ def reproduce_command(args, repeats=None, have_config=False):
     if not args.mmap:      c.append('    --no-mmap \\')
     if getattr(args, "knob_boost", None): c.append(f'    --knob-boost "{args.knob_boost}" \\')
     if getattr(args, "per_tier_clip", False): c.append('    --per-tier-clip \\')
+    if getattr(args, "no_miopen", False): c.append('    --no-miopen \\')
     if getattr(args, "clip_norm", 1.0) != 1.0: c.append(f'    --clip-norm {args.clip_norm} \\')
     epochs_part = f'--epochs {args.epochs}'
     if args.epochs == 0:
@@ -907,6 +908,7 @@ def build_train_cmd(args, dataset_dir, epochs, steps_per_epoch_arg):
     if args.param_sensitivity:   train_cmd.append("--param-sensitivity")
     if args.knob_boost:          train_cmd += ["--knob-boost", args.knob_boost]
     if args.per_tier_clip:       train_cmd.append("--per-tier-clip")
+    if getattr(args, "no_miopen", False): train_cmd.append("--no-miopen")
     if args.clip_norm != 1.0:    train_cmd += ["--clip-norm", args.clip_norm]
     if args.spectral_norm:       train_cmd.append("--spectral-norm")
     if args.lora_rank:           train_cmd += ["--lora-rank", str(args.lora_rank)]
@@ -1238,6 +1240,9 @@ def main():
                         "separate from the fp16-overflow/nan issue it was chosen to fix -- see "
                         "param_train.py --help). Forwarded to param_train.py; pass --amp bf16 "
                         "or fp16 to opt into mixed precision.")
+    g.add_argument("--no-miopen",      action="store_true",
+                   help="ROCm only: train without MIOpen convolutions (see param_train.py --help). "
+                        "Forwarded to param_train.py.")
     g.add_argument("--per-tier-clip",  action="store_true",
                    help="Slimmable only: clip_grad_norm_ each tier's own parameters "
                         "separately instead of one joint call over every tier combined "
