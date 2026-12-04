@@ -738,7 +738,7 @@ def build_release(args, fh, timings=None, repeats=None):
                  for _role, disp, row in tiers]
         best_line = "; ".join(parts)
 
-    widths_desc = args.widths or ("4,8" if cpu_path else "3,5,8")
+    widths_desc = args.widths or "4,8"   # both trainers' default
 
     renderer_line = ""
     try:
@@ -932,7 +932,9 @@ def build_train_cmd(args, dataset_dir, epochs, steps_per_epoch_arg):
     # TypeError that --amp off was specifically meant to avoid.
     train_cmd += ["--amp", args.amp]
     if args.init_from:           train_cmd += ["--init-from", args.init_from]
-    if args.param_sensitivity:   train_cmd.append("--param-sensitivity")
+    # pnam-train, like param_train.py, runs the sensitivity check unless told to skip it
+    if args.param_sensitivity and getattr(args, "trainer", "torch") != "cpu":
+        train_cmd.append("--param-sensitivity")
     if args.knob_boost:          train_cmd += ["--knob-boost", args.knob_boost]
     if args.per_tier_clip:       train_cmd.append("--per-tier-clip")
     if getattr(args, "no_miopen", False): train_cmd.append("--no-miopen")

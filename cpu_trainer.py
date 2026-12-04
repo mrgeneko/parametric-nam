@@ -1,6 +1,7 @@
 """run_pipeline.py --trainer cpu: train with `pnam-train`, a standalone C++ command-line trainer, instead of
 param_train.py. It takes param_train.py's option names, reads the same dataset folder and writes the same
-.param.nam files and metrics.csv. Its checkpoints are its own format, and it implements only part of the options.
+.param.nam files, metrics.csv and end-of-run reports. Its checkpoints are its own format, and a few options are
+not implemented.
 """
 import os
 import shutil
@@ -10,13 +11,10 @@ from pathlib import Path
 BINARY = "pnam-train"
 ENV_VAR = "PNAM_TRAIN"
 MIN_CROP_LEN = 2048
+MAX_WIDTH = 32
 
-# What param_train.py does at the end of a run, or what tooling here does with its checkpoints, that a
-# pnam-train run does not provide.
+# What tooling here does with a run's checkpoints that does not work on a pnam-train run.
 SKIPPED_STEPS = (
-    "per-combination ESR report (per_combo_esr_*.csv)",
-    "parameter sensitivity check",
-    "export round-trip check",
     "release_run.sh staging, export_checkpoint.py and checkpoint_infer.py (they read PyTorch .pt checkpoints)",
 )
 
@@ -46,9 +44,7 @@ def find_binary(explicit=None) -> str:
 def unsupported_options(args) -> "list[str]":
     """One line per requested option that pnam-train cannot honour."""
     out = []
-    flags = (("knob_boost", "--knob-boost (or a [knob-boost] table)"), ("per_tier_clip", "--per-tier-clip"),
-             ("spectral_norm", "--spectral-norm"), ("lora_rank", "--lora-rank"), ("cond_hidden", "--cond-hidden"),
-             ("init_from", "--init-from"), ("param_sensitivity", "--param-sensitivity"), ("no_miopen", "--no-miopen"))
+    flags = (("lora_rank", "--lora-rank"), ("no_miopen", "--no-miopen"))
     for dest, name in flags:
         if getattr(args, dest, None):
             out.append(f"{name} is not implemented")
@@ -57,14 +53,16 @@ def unsupported_options(args) -> "list[str]":
     if args.device not in ("auto", "cpu"):
         out.append(f"--device {args.device}: it runs on the CPU only")
     if args.widths:
-        widths = {w.strip() for w in str(args.widths).split(",") if w.strip()}
-        if widths != {"4", "8"}:
-            out.append(f"--widths {args.widths}: only 4,8")
+        widths = [w.strip() for w in str(args.widths).split(",") if w.strip()]
+        if not all(w.isdigit() and 1 <= int(w) <= MAX_WIDTH for w in widths):
+            out.append(f"--widths {args.widths}: widths from 1 to {MAX_WIDTH}")
     if args.crop_len < MIN_CROP_LEN:
         out.append(f"--crop-len {args.crop_len}: at least {MIN_CROP_LEN}")
     steps = args.target_steps / 450.0 if args.target_steps else args.steps_per_epoch
     if round(steps or 0) < 1:
         out.append("--steps-per-epoch must be at least 1")
-    if args.resume and str(args.resume).endswith(".pt"):
-        out.append(f"--resume {args.resume}: it cannot read PyTorch checkpoints (its own are .ckpt)")
+    for dest, name in (("resume", "--resume"), ("init_from", "--init-from")):
+        value = getattr(args, dest, None)
+        if value and str(value).endswith(".pt"):
+            out.append(f"{name} {value}: it cannot read PyTorch checkpoints (its own are .ckpt)")
     return out

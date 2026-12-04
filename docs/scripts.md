@@ -1301,16 +1301,19 @@ python param_train.py --dataset <ds> --output <model.param.nam> --checkpoint-dir
 
 `--trainer torch` (default) trains with `param_train.py`. `--trainer cpu` trains with `pnam-train`, a standalone C++ CPU
 trainer that is not part of this repository. It takes the same option names, reads the same dataset and writes the same
-`.param.nam` files and `metrics.csv`. The binary is `--pnam-train PATH` (config: `pnam_train`), else `$PNAM_TRAIN`, else
+`.param.nam` files, `metrics.csv` and end-of-run reports (parameter sensitivity, per-combination ESR with its
+`per_combo_esr_*.csv` files, export round-trip check). The binary is `--pnam-train PATH` (config: `pnam_train`), else `$PNAM_TRAIN`, else
 `pnam-train` on `PATH`; the config key for the choice is `trainer = "cpu"`.
 
-* **Refused before anything runs** (it does not implement them): `--knob-boost` (also a `[knob-boost]` table),
-  `--per-tier-clip`, `--spectral-norm`, `--lora-rank`, `--cond-hidden`, `--init-from`, `--param-sensitivity`,
-  `--no-miopen`, `--amp` other than `off`, `--device` other than `auto`/`cpu`, `--widths` other than `4,8`,
-  `--crop-len` below 2048, `--steps-per-epoch 0`, and `--resume` from a `.pt` file (its checkpoints are `.ckpt`).
-* **Not produced:** the per-combination ESR report, the parameter sensitivity and export round-trip checks, and `.pt`
-  checkpoints, so `release_run.sh`, `export_checkpoint.py` and `checkpoint_infer.py` cannot be used on such a run. The
-  log and the release `MANIFEST.md` say so.
+* **Refused before anything runs** (it does not implement them): `--lora-rank`, `--no-miopen`, `--amp` other than
+  `off`, `--device` other than `auto`/`cpu`, `--widths` above 32, `--crop-len` below 2048, `--steps-per-epoch 0`, and
+  `--resume` or `--init-from` of a `.pt` file (its checkpoints are `.ckpt`).
+* **Passed through:** `--knob-boost` (also a `[knob-boost]` table), `--per-tier-clip`, `--spectral-norm`,
+  `--cond-hidden`, `--init-from`, `--widths`. A `--cond-hidden` model is parametric `schema_version` 3, which the
+  Python readers here load and C++ players that accept only version 1 refuse. `--param-sensitivity` is not forwarded:
+  the check runs by default.
+* **Not produced:** `.pt` checkpoints, so `release_run.sh`, `export_checkpoint.py` and `checkpoint_infer.py` cannot be
+  used on such a run. The log and the release `MANIFEST.md` say so.
 * **PyTorch:** the pipeline does not import it for this path. The post-training FiLM-runaway scan
   (`--film-reference`) still needs it and is reported as skipped without it. `oracle_check.py`, preflight and
   generation do not need it.

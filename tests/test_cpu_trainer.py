@@ -12,6 +12,7 @@ HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 import cpu_trainer
 import run_pipeline as rp
+from test_run_pipeline import _base_args as base_args
 
 # Writes what a training run leaves behind, and records its arguments.
 FAKE = r"""#!/bin/sh
@@ -47,15 +48,16 @@ def train_args(**kw):
 def test_supported_run_has_no_complaints():
     assert cpu_trainer.unsupported_options(train_args()) == []
     assert cpu_trainer.unsupported_options(train_args(widths="8, 4", device="cpu", resume="ck/latest.ckpt")) == []
+    # options pnam-train implements; --param-sensitivity is its default behaviour
+    assert cpu_trainer.unsupported_options(train_args(
+        knob_boost="Drive=2", per_tier_clip=True, spectral_norm=True, cond_hidden=16, init_from="ck/best.ckpt",
+        param_sensitivity=True, widths="3,5,8")) == []
 
 
 @pytest.mark.parametrize("kw, flag", [
-    (dict(knob_boost="Drive=2"), "--knob-boost"), (dict(per_tier_clip=True), "--per-tier-clip"),
-    (dict(spectral_norm=True), "--spectral-norm"), (dict(lora_rank=4), "--lora-rank"),
-    (dict(cond_hidden=16), "--cond-hidden"), (dict(init_from="best.pt"), "--init-from"),
-    (dict(param_sensitivity=True), "--param-sensitivity"), (dict(no_miopen=True), "--no-miopen"),
-    (dict(amp="bf16"), "--amp"), (dict(device="mps"), "--device"), (dict(widths="3,8"), "--widths"),
-    (dict(crop_len=1024), "--crop-len"), (dict(steps_per_epoch=0), "--steps-per-epoch"),
+    (dict(lora_rank=4), "--lora-rank"), (dict(init_from="best.pt"), "--init-from"), (dict(no_miopen=True), "--no-miopen"),
+    (dict(amp="bf16"), "--amp"), (dict(device="mps"), "--device"), (dict(widths="3,40"), "--widths"),
+    (dict(widths="0,8"), "--widths"), (dict(crop_len=1024), "--crop-len"), (dict(steps_per_epoch=0), "--steps-per-epoch"),
     (dict(resume="ck/latest.pt"), "--resume")])
 def test_each_missing_feature_is_named(kw, flag):
     out = cpu_trainer.unsupported_options(train_args(**kw))
@@ -115,6 +117,13 @@ def test_reproduce_command_for_torch_is_unchanged_unless_asked():
     assert t[t.index("--trainer") + 1] == "torch"
 
 
+@pytest.mark.parametrize("trainer, forwarded", [("cpu", False), ("torch", True)])
+def test_param_sensitivity_flag_is_not_passed_to_pnam_train(trainer, forwarded):
+    args = types.SimpleNamespace(**vars(base_args(param_sensitivity=True, trainer=trainer,
+                                                  pnam_train_bin="/x/pnam-train")))
+    assert ("--param-sensitivity" in [str(c) for c in rp.build_train_cmd(args, "ds", 2, 50)]) is forwarded
+
+
 def test_the_cpu_path_does_not_import_torch_before_training():
     code = ("import sys\n"
             "class Block:\n"
@@ -133,7 +142,7 @@ def pipeline(tmp_path, *extra):
 
 
 @pytest.mark.parametrize("extra, message", [
-    (["--spectral-norm"], "--spectral-norm is not implemented"),
+    (["--no-miopen"], "--no-miopen is not implemented"),
     (["--pnam-train", "/nonexistent/pnam-train"], "no executable")])
 def test_refusal_happens_before_anything_is_written(tmp_path, extra, message):
     ws, cmd = pipeline(tmp_path, "--trainer", "cpu", *extra)
@@ -162,7 +171,7 @@ def test_whole_cpu_run_from_a_config(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(importlib.util, "find_spec", lambda n, *a: None if n == "torch" else real(n, *a))
     rp.main()
     out = capsys.readouterr().out
-    assert "SKIPPED (not produced): per-combination ESR" in out
+    assert "SKIPPED (not produced): release_run.sh" in out
     assert "SKIPPED post-training FiLM-runaway scan" in out
 
     argv = (binary.parent / "argv.txt").read_text().splitlines()
