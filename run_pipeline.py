@@ -88,7 +88,7 @@ def gate_check_outcome(config, ok: bool, msg: str, require_gate: bool) -> "tuple
 
 
 # ---------------------------------------------------------------------------
-# Fleet mode for STEP 3 (docs/implementation-roadmap.md item 9, config-gate-proposal.md's
+# Fleet mode for STEP 2 (docs/implementation-roadmap.md item 9, config-gate-proposal.md's
 # "Should run_pipeline.py decide shard-vs-local" section). --workers/--inventory delegate
 # generation to distribute_pull.py's own scheduling instead of running single-machine --
 # NOT a second copy of that scheduling logic: host resolution reuses gate_config.py's
@@ -106,15 +106,15 @@ def fleet_generate_command(config: Path, dataset_dir, hosts: "list[str]",
                            repo_dirs: "dict[str, str]", chunks: "int | None",
                            chunk_size: "int | None",
                            inventory: "Path | None" = None) -> "list[str]":
-    """The distribute_pull.py --tool gen_dataset invocation for fleet-mode STEP 3.
+    """The distribute_pull.py --tool gen_dataset invocation for fleet-mode STEP 2.
 
     --output is a NAMESPACED REMOTE scratch dir per worker (not tied to this controller's own
     --workspace layout at all -- a worker's home directory, and therefore what `dataset_dir`
     would even mean there, has nothing to do with this run). --collect is the LOCAL
-    `dataset_dir` STEP 4 already expects to find results in, unchanged either way generation
-    ran. --no-combine keeps combine a single code path (STEP 4, run once, always) regardless
-    of whether STEP 3 ran single-machine or fleet. --skip-gate-check: this invocation's own
-    gate check (STEP 3's preamble, above) already ran once for this whole pipeline run;
+    `dataset_dir` STEP 3 already expects to find results in, unchanged either way generation
+    ran. --no-combine keeps combine a single code path (STEP 3, run once, always) regardless
+    of whether STEP 2 ran single-machine or fleet. --skip-gate-check: this invocation's own
+    gate check (STEP 2's preamble, above) already ran once for this whole pipeline run;
     distribute_pull.py re-checking it a second time would be redundant, not safer.
     """
     worker_flags = []
@@ -993,7 +993,7 @@ def main():
     g.add_argument("--input-upsample", type=int, default=0,
                    help="ngspice: upsample input audio N-fold before the filesource write "
                         "(fixes near-Nyquist solver non-convergence). Auto-set per-circuit if omitted.")
-    g.add_argument("--schx",         type=Path, help="Path to .schx (livespice, ngspice; optional "
+    g.add_argument("--schx",         type=Path, help="Path to .schx (livespice, ngspice, acm; acm also: .acmod, or .cir/.asc with its .acmod; optional "
                    "metadata-only for ngspice-deck -- see gen_dataset_from_schx.py's --schx help)")
     g.add_argument("--circuit",      help="Circuit name (cpp)")
     g.add_argument("--gear-make",    default="", help="Gear manufacturer, written into the exported .nam's metadata "
@@ -1170,18 +1170,10 @@ def main():
                         "no horizon), so the 'total steps' it named did not exist -- it reached "
                         "`repeats` through an invented 450-epoch schedule. What it really set was "
                         "steps/epoch. Kept so existing configs behave identically.")
-    g.add_argument("--skip-headroom-check", action="store_true",
-                   help="skip the STEP 1 input-headroom check. It finds the device's saturation "
-                        "onset (--find-peak, at default knob settings) and compares it against the "
-                        "excitation's own peak -- an excitation that stays well under the onset "
-                        "means the trained dataset may never explore the device's nonlinear/breakup "
-                        "region, no matter how dense the knob grid is. WARNS, does not abort (unlike "
-                        "the grid check): a low ratio can be a real gap or a genuine high-headroom "
-                        "device, and telling those apart needs a check at the grid's own hottest "
-                        "knob setting, not just this default-knobs probe. See "
-                        "check_input_headroom.py.")
-    g.add_argument("--headroom-margin", type=float, default=0.8,
-                   help="WARN if excitation peak < margin * saturation onset (default 0.8)")
+    # The input-headroom step is gone (the transient-coverage gate inside generation tests the same thing at the
+    # grid's corners and stops the run). Its two flags are still accepted so old commands and configs keep working.
+    g.add_argument("--skip-headroom-check", action="store_true", help=argparse.SUPPRESS)
+    g.add_argument("--headroom-margin", type=float, default=0.8, help=argparse.SUPPRESS)
     g.add_argument("--skip-gate-check", action="store_true",
                    help="don't check for a gate_config.py sidecar at all (see docs/config-gate-"
                         "proposal.md, docs/implementation-roadmap.md item 3). Default is WARN "
@@ -1195,7 +1187,7 @@ def main():
                         "docs/implementation-roadmap.md item 3. Run `gate_config.py --config "
                         "<config>` to produce a current sidecar.")
     g.add_argument("--fleet-workers", metavar="host1,host2,...",
-                   help="fleet mode (docs/implementation-roadmap.md item 9): STEP 3 dataset "
+                   help="fleet mode (docs/implementation-roadmap.md item 9): STEP 2 dataset "
                         "generation dispatches via distribute_pull.py across these hosts "
                         "instead of rendering single-machine. Requires --config (this reuses "
                         "distribute_pull.py's own --config expansion, not a second copy of "
@@ -1218,8 +1210,8 @@ def main():
                         "when 1 -- see per-item-sharding-proposal.md). Default: the legacy "
                         "--chunks-based path, unchanged, same as distribute_pull.py itself.")
     g.add_argument("--skip-preflight-check", action="store_true",
-                   help="skip the STEP 2 knob-sanity preflight. Probes a handful of short clips "
-                        "through the oracle and ABORTS (like the grid check, unlike the headroom "
+                   help="skip the STEP 1 knob-sanity preflight. Probes a handful of short clips "
+                        "through the oracle and ABORTS (like the grid check "
                         "check) when a knob is dead, moves the wrong way, or the input-level "
                         "calibration is implausible -- see preflight.py. Only runs for "
                         "--backend livespice today: preflight.py has no mode for the schx-translated "
@@ -1369,7 +1361,7 @@ def main():
         timings = {}  # step -> wall seconds (absent = skipped)
 
         # ------------------------------------------------------------------
-        # Step 3: Generate
+        # Step 2: Generate
         # ------------------------------------------------------------------
         run_generate = not args.skip_generate
         verify_reuse = False
@@ -1401,7 +1393,7 @@ def main():
             if abort:
                 sys.exit(2)
 
-        # Oracle preflight: the input-headroom check, preflight and generation all need it,
+        # Oracle preflight: preflight and generation both need it,
         # and all are about to start if run_generate is still true here. Check before
         # any of them, not after the first render fails deep into one -- confirmed
         # that's a raw subprocess FileNotFoundError with no useful message otherwise.
@@ -1415,53 +1407,10 @@ def main():
             check_oracle(args.backend)
 
         # ------------------------------------------------------------------
-        # Step 1: does the excitation actually reach this device's own saturation ceiling?
-        #
-        # A dense knob grid is not the same question as an excitation that gets loud enough. A
-        # model can only learn what's in the data -- if every rendered combination stays in the
-        # device's linear region, dataset and grid can both be perfect and the trained model still
-        # has no idea what the device's breakup/saturation character is. See
-        # check_input_headroom.py's docstring for the TAD Blackface 85 Reverb case that
-        # exposed this gap (2026-07-31): nothing else in the pipeline would have caught it.
-        #
-        # WARN, don't abort: --find-peak probes at DEFAULT (0.5) knob settings, not the grid's own
-        # hottest corner, so a low ratio here can be a real gap OR a genuine high-headroom device --
-        # telling those apart needs a look at the grid's own extreme, which this quick check doesn't
-        # do. Unlike grid_adequacy.py's check (a provable floor; opt-in, run separately), this is a
-        # prompt to go look, not a verdict either way.
-        # ------------------------------------------------------------------
-        if run_generate and args.config and not args.skip_headroom_check:
-            section("STEP 1 / 5 — Input Headroom", fh)
-            log("Checking whether the excitation reaches this device's own saturation onset at "
-                "default knob settings. A WARN here is a prompt to check the grid's own hottest "
-                "corner directly, not an automatic verdict -- see check_input_headroom.py. "
-                "Pass --skip-headroom-check to skip.", fh)
-            cmd = [PYTHON, str(HERE / "check_input_headroom.py"),
-                   "--config", str(args.config), "--margin", str(args.headroom_margin)]
-            log(f"CMD: {' '.join(str(c) for c in cmd)}", fh)
-            fh.write("\n"); fh.flush()
-            proc = subprocess.Popen([str(c) for c in cmd], stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT, text=True, bufsize=1,
-                                    env={**os.environ, "PYTHONUNBUFFERED": "1"})
-            for line in proc.stdout:
-                out = f"[{ts()}] {line.rstrip(chr(10))}\n"
-                print(out, end="", flush=True); fh.write(out); fh.flush()
-            proc.wait()
-            if proc.returncode >= 2:
-                log(f"ERROR: input-headroom check itself failed (exit {proc.returncode}) — "
-                    f"aborting pipeline.", fh)
-                sys.exit(proc.returncode)
-            elif proc.returncode == 1:
-                log("input-headroom check: WARN (see above) — continuing, this does not block "
-                    "the pipeline.", fh)
-            else:
-                log("input-headroom check: OK.", fh)
-
-        # ------------------------------------------------------------------
-        # Step 2: is every knob sane -- none dead, none reversed, input level plausible?
+        # Step 1: is every knob sane -- none dead, none reversed, input level plausible?
         #
         # preflight.py has a mode for --backend livespice and, now that this pipeline can drive
-        # the hand-written-deck path too (see STEP 3 below), for ngspice-deck as well -- there is
+        # the hand-written-deck path too (see STEP 2 below), for ngspice-deck as well -- there is
         # no mode for the schx-translated "ngspice" backend or for "cpp", so this step is a no-op
         # for those today rather than a bad approximation of one.
         #
@@ -1471,7 +1420,7 @@ def main():
         # ------------------------------------------------------------------
         if (run_generate and args.config and args.backend in ("livespice", "acm") and args.schx
                 and args.input and not args.skip_preflight_check):
-            section("STEP 2 / 5 — Preflight", fh)
+            section("STEP 1 / 4 — Preflight", fh)
             log("Checking that every knob is alive and moves the right direction, and that the "
                 "input-level calibration is plausible. Pass --skip-preflight-check to skip.", fh)
             cmd = [PYTHON, str(HERE / "preflight.py"), "--backend", args.backend,
@@ -1491,7 +1440,7 @@ def main():
         elif (run_generate and args.config and args.backend == "ngspice-deck"
                 and args.pedal_dir and args.module and args.input
                 and not args.skip_preflight_check):
-            section("STEP 2 / 5 — Preflight", fh)
+            section("STEP 1 / 4 — Preflight", fh)
             log("Checking that every knob is alive and moves the right direction, and that the "
                 "input-level calibration is plausible. Pass --skip-preflight-check to skip.", fh)
             cmd = [PYTHON, str(HERE / "preflight.py"), "--backend", "ngspice-deck",
@@ -1508,12 +1457,12 @@ def main():
 
         # NOTE: the transient/saturation-coverage check (check_transient_coverage.py) is NOT a
         # separate step here -- it already runs automatically inside gen_dataset_from_schx.py's
-        # own STEP 3 generation (gated by --skip-transient-check/--transient-peak/
+        # own STEP 2 generation (gated by --skip-transient-check/--transient-peak/
         # --transient-margin, all forwarded below), so adding another call here would just run it
         # twice. See gen_dataset_from_schx.py's own transient-check block for the real gate.
 
         if run_generate or verify_reuse:
-            section("STEP 3 / 5 — Dataset Generation", fh)
+            section("STEP 2 / 4 — Dataset Generation", fh)
 
             if (args.fleet_workers or args.inventory) and not verify_reuse:
                 # Fleet mode (docs/implementation-roadmap.md item 9): delegate to
@@ -1618,7 +1567,7 @@ def main():
         check_missing_combinations(dataset_dir, fh, args.allow_missing_combos)
 
         # ------------------------------------------------------------------
-        # Step 4: Combine
+        # Step 3: Combine
         # ------------------------------------------------------------------
         run_combine = not args.skip_combine
         if run_combine and not sig_dir.exists():
@@ -1631,7 +1580,7 @@ def main():
             run_combine = False
 
         if run_combine:
-            section("STEP 4 / 5 — Combine", fh)
+            section("STEP 3 / 4 — Combine", fh)
             timings["combine"] = stream_run([PYTHON, BATCH, "--combine", dataset_dir], fh, "Combine")
 
         # Optional: compare the finished dataset with an independent renderer and record the ESR in its manifest (oracle_check.py).
@@ -1641,10 +1590,10 @@ def main():
             stream_run([PYTHON, str(HERE / "oracle_check.py"), "--dataset", dataset_dir, "--n", str(args.oracle_check)], fh, "Oracle check")
 
         # ------------------------------------------------------------------
-        # Step 5: Train
+        # Step 4: Train
         # ------------------------------------------------------------------
         if not args.skip_train:
-            section("STEP 5 / 5 — Training", fh)
+            section("STEP 4 / 4 — Training", fh)
 
             # ------------------------------------------------------------------
             # THE TRAINING BUDGET IS A DERIVED QUANTITY, AND IT WAS INVISIBLE.

@@ -61,6 +61,7 @@ import numpy as np
 import soundfile as sf
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import acm_circuit
 from gen_dataset_from_schx import parse_schx_controls, _is_convergence_failure
 from measure_truncation import measure, merge_truncation_shards, probe_clips, ref_error_check, score_rows
 from knob_classify import classify  # noqa: E402
@@ -646,6 +647,8 @@ def main() -> None:
             ap.error(f"--schx is required for --backend {args.backend}")
         if not args.schx.exists():
             sys.exit(f"schx not found: {args.schx}")
+        if acm_circuit.is_acm_only(args.schx) and args.backend != "acm":
+            sys.exit(f"{args.schx.name}: only --backend acm renders this kind of circuit")
         controls = parse_schx_controls(str(args.schx))
         if not controls:
             sys.exit(f"no pots/switches found in {args.schx} -- nothing to scaffold a grid for")

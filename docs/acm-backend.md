@@ -13,10 +13,16 @@ it uses a **physical** numerics profile instead of LiveSPICE's.
 
 ## Setup
 
+**First import the circuit:** `acm_import amp.schx amp.acmod` (or `amp.cir`, `amp.asc`). The backend renders the `.acmod`.
+`--schx` takes any of those sources with the `.acmod` beside it, or the `.acmod` itself. Knob names come from the circuit file
+for everything but a `.schx` (the two agree on a `.schx` import). The supply-rail check and the exported input level are read from
+the circuit file too. A source's hash is recorded at import and checked; files it includes (`.include`, `.lib`) are not.
+The other backends still need a `.schx`.
+
 * The renderer is any executable that follows the contract below. Point `--acm-run PATH` or `$ACM_RUN`
   at it (default: `acm_run` on `PATH`).
-* The circuit is `<stem>.acmod` **beside the `.schx`**. It records the SHA-256 of the schematic it
-  was converted from; the backend refuses a file that does not match, at start-up, before any render.
+* The circuit is `<stem>.acmod` **beside its source** (or given directly). It records the SHA-256 of the file it
+  was imported from; the backend refuses a file that does not match, at start-up, before any render.
   Convert the schematic again if you edit it.
 * The transient/saturation coverage gate runs for this backend too, with the saturation onsets measured
   by the same renderer (`--skip-transient-check` to bypass it).
@@ -170,6 +176,11 @@ best single gain, the gain, and the ESR after a cabinet-like low-pass (4th-order
 full-band difference above 6 kHz, which a guitar cabinet removes, so the cabinet figure is the one to read against an audibility threshold.
 On the TS-9 it reads about 1-2e-3 full-band (acm against livespice); on a combo amp (Deluxe, sag ac) with its sized excitation 3-4e-2
 full-band and 4-8e-3 through the cabinet low-pass.
+
+## The release tone chart
+
+`release_run.sh` / `plot_tone_response.py` render the comparison curve with `acm_run` for an `acm` dataset (set `$ACM_RUN`), with
+the dataset's oversample, switch positions, output and tables setting.
 
 ## Not comparable sample-for-sample with `livespice` data
 

@@ -501,38 +501,33 @@ For a hand-written ngspice deck with no `.schx` at all, `--backend ngspice-deck`
 `[knobs]`/`[fixed]`/pedal-dir/module/probe-node TOML convention as `preflight.py`/
 `prepare_excitation.py`.
 
-## `check_input_headroom.py` — warn if the excitation doesn't get loud enough (runs automatically)
+## `check_input_headroom.py` — warn if the excitation doesn't get loud enough (manual)
 
-Runs automatically as `run_pipeline.py`'s **Step 2**, right after grid adequacy — the only one
-of the excitation-coverage scripts on this page that's wired into the pipeline by default.
-Answers a narrower, cheaper question than `check_transient_coverage.py` above: at *default*
-(0.5) knob settings, does the excitation's peak reach this device's own measured saturation
-onset (`preflight.py --find-peak`)?
+Not run by `run_pipeline.py`: `check_transient_coverage.py` above tests the same question at the
+grid's corners and stops the run. This is a quick look at one point. It answers a narrower question:
+at *default* (0.5) knob settings, does the excitation's peak reach this device's own measured
+saturation onset (`preflight.py --find-peak`)?
 
 A dense knob grid (`grid_adequacy.py`) is a completely different question from an excitation
 that gets loud enough — a model can only learn what's in the data, and a perfectly-dense grid
 rendered entirely in the device's linear region still teaches it nothing about saturation. This
 gap went unnoticed on TAD Blackface 85 Reverb (2026-07-31) until someone asked "was this
-checked?" after the config was otherwise fully measured — nothing else in the pipeline would
-have caught it.
+checked?" after the config was otherwise fully measured.
 
 ```bash
 python check_input_headroom.py --config ~/work/parametric-nam-models/pedals/DEVICE/config.toml
 python check_input_headroom.py --config ~/work/parametric-nam-models/pedals/DEVICE/config.toml --margin 0.9
 ```
 
-**WARN, not a gate** — unlike grid adequacy (a provable floor, and `run_pipeline.py` aborts on
-it), a low ratio here can be a real gap *or* a genuine high-headroom device: `--find-peak`
-probes at default knob settings, not the grid's own hottest corner, so a knob that changes how
-hard the excitation drives later stages can have a much lower onset at the grid's extreme than
-at default. TAD Blackface itself is the false-positive case — it turned out to have real, dense
-nonlinear behavior concentrated at **low** Volume rather than at high input level. Treat a WARN
-as "go check the grid's hot corner directly," not an automatic verdict. `run_pipeline.py
---skip-headroom-check` skips it; `--headroom-margin` (default 0.8) controls the threshold.
+**WARN, not a gate:** a low ratio can be a real gap *or* a genuine high-headroom device. The probe
+uses default knob settings, not the grid's own hottest corner, so a knob that changes how hard the
+excitation drives later stages can have a much lower onset at the grid's extreme. TAD Blackface was
+such a false positive: it has dense nonlinear behaviour at **low** Volume rather than at high input
+level. Treat a WARN as "go check the grid's hot corner". `--margin` (default 0.8) sets the threshold.
 
-For the full, every-corner, hard-gate version of this same question, use
-`prepare_excitation.py`/`check_transient_coverage.py` above instead — this script is a cheap
-automatic tripwire, not a substitute for them.
+For the every-corner, hard-gate version of this question, use
+`prepare_excitation.py`/`check_transient_coverage.py` above.
+
 
 ## `shard_ctl.py` — start / status / stop one shard, addressed by its output directory
 
@@ -930,14 +925,14 @@ Include ~/.ssh/config        # everything the inventory doesn't say still applie
 - A worker spec is still `HOST:DIR[:PARALLEL[:ENV]]` split on `:`, so an IPv6 literal or
   `host:port` can't go in the spec -- put those in the inventory (`address`/`port`).
 
-## `run_pipeline.py` fleet mode — STEP 3 dispatched across a fleet
+## `run_pipeline.py` fleet mode — STEP 2 dispatched across a fleet
 
 (2026-09-28, config-gate-proposal.md's "Should run_pipeline.py decide shard-vs-local" section,
 [implementation-roadmap.md](implementation-roadmap.md) item 9.) `--fleet-workers
 host1,host2,...` (a plain host list -- **not** `--workers`, which already means this
 pipeline's own single-machine render concurrency and is forwarded to
 `gen_dataset_from_schx.py` unchanged) or `--inventory [PATH]` (every host
-`fleet_inventory.py --probe-hosts` recorded) switches STEP 3 from rendering single-machine to
+`fleet_inventory.py --probe-hosts` recorded) switches STEP 2 from rendering single-machine to
 dispatching via `distribute_pull.py --tool gen_dataset` across the named hosts. **Requires
 `--config`** — fleet dispatch reuses `distribute_pull.py`'s own `--config` expansion
 (`gen_args_from_config`) rather than re-deriving `gen_cmd`'s ~40 flags a second time, and that
@@ -953,9 +948,9 @@ python run_pipeline.py --config device.config.toml --workspace ~/runs/device_run
 Each worker gets its own namespaced scratch directory under
 `~/.cache/parametric-nam/pipeline-fleet/<config-stem>` (separate from `gate_config.py`'s own
 `gate-fleet` namespace, so the two fleet modes never collide on the same host) --
-**`--collect` is the run's own local `dataset_dir`**, the same directory STEP 4 (Combine)
+**`--collect` is the run's own local `dataset_dir`**, the same directory STEP 3 (Combine)
 already expects results in. `--no-combine` is always passed to the dispatch, so combining
-stays the ONE code path (STEP 4, run once) regardless of whether STEP 3 rendered
+stays the ONE code path (STEP 3, run once) regardless of whether STEP 2 rendered
 single-machine or fleet. `--fleet-chunks`/`--fleet-chunk-size` forward to
 `distribute_pull.py`'s own `--chunks`/`--chunk-size` (per-item dispatch, Phases 1-3) when
 given; omitted, distribute_pull.py's own defaults apply.
@@ -1377,11 +1372,13 @@ tone knob's min/max (the drive knob held low, so the curves reflect frequency sh
 distortion — `--include-drive` charts it anyway), via the real C++ render path
 (`render_parametric`). Draws a grid of magnitude-response curves: rows = tiers, columns =
 swept knobs — self-consistency across tiers by default. Pass `--schx` to also render the
-schematic through the LiveSPICE oracle and overlay it as ground truth, turning the chart
-into a per-knob accuracy check (does the model's Bass/Mid/Treble response actually match the
-circuit?) instead of just tier agreement. Best-effort throughout: falls back to a
-model-only chart if the oracle is unavailable, and exits 0 with a warning (never blocks a
-release) if `render_parametric` itself isn't built.
+circuit **with the renderer the dataset was made with** (`backend` in the dataset's `config.json`:
+`acm_run` for `acm`, `livespice_cli` for `livespice`) and overlay it, turning the chart into a
+per-knob check of the model's Bass/Mid/Treble response against its training target instead of just
+tier agreement. A dataset from another backend gets the model-only chart. `--oracle` names the
+renderer (default `$ACM_RUN` or `$LIVESPICE_CLI`). Best-effort throughout: falls back to a
+model-only chart if the renderer is unavailable or the `.acmod` beside the schematic is missing or
+stale, and exits 0 with a warning (never blocks a release) if `render_parametric` itself isn't built.
 
 ## `release_run.sh` — verify + stage a finished run
 

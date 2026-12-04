@@ -12,6 +12,8 @@ Usage:
 
 import argparse, copy, csv, datetime, faulthandler, json, math, os, signal, sys, time, warnings
 import xml.etree.ElementTree as ET
+
+import acm_circuit
 from pathlib import Path
 
 import numpy as np
@@ -517,6 +519,8 @@ def _schx_input_v0dbfs(schx_path) -> "float | None":
     metadata field is simply omitted rather than exported wrong."""
     if not schx_path:
         return None
+    if acm_circuit.is_acm_only(schx_path):   # the path recorded in config.json; None when it is not on this machine
+        return acm_circuit.input_v0dbfs(schx_path)
     try:
         root = ET.parse(str(schx_path)).getroot()
     except (ET.ParseError, OSError):

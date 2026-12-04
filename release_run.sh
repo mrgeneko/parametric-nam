@@ -401,15 +401,20 @@ cp "$DS/params.csv"    "$STAGE/dataset_params.csv"
 # config.json's own schx=null says so for both, and $SCHX is just this script's schx-path
 # default in that case, not a real file for this run.
 [ "$HAS_SCHX" -eq 1 ] && cp "$SCHX" "$STAGE/"
+# An acm dataset was rendered from the circuit file, not from $SCHX: ship it too (it may be $SCHX itself).
+ACMOD="${SCHX%.*}.acmod"
+if [ "$HAS_SCHX" -eq 1 ] && { [ "$BACKEND" = acm ] || [ "$BACKEND" = cm ]; } && [ "$ACMOD" != "$SCHX" ] && [ -f "$ACMOD" ]; then
+  cp "$ACMOD" "$STAGE/"
+fi
 
 # Tone-response documentation: small-signal magnitude frequency response of the shipped
 # composite, per tier, at each tone knob's min/max -- rendered through the real C++ product
 # path (render_parametric) via Farina deconvolution. With --schx (passed here), it ALSO
-# renders the circuit through the LiveSPICE oracle and overlays each tier's knob effect
-# against that ground truth + reports the per-knob fidelity error. Best-effort: needs the
+# renders the circuit with the dataset's own renderer (acm or livespice) and overlays each
+# tier's knob effect against that render + reports the per-knob fidelity error. Best-effort: needs the
 # C++ binary (set RENDER_PARAMETRIC, or render_parametric on PATH / the fork's build/tools);
-# the schx overlay additionally needs the oracle ($LIVESPICE_CLI / the livespice-cli build). If
-# the render binary is unavailable the tool prints a warning and exits 0; if only the oracle
+# the schx overlay additionally needs that renderer ($ACM_RUN, or $LIVESPICE_CLI). If
+# the render binary is unavailable the tool prints a warning and exits 0; if only the renderer
 # is missing it falls back to the model-only chart. Non-fatal on error too, so a broken
 # chart never blocks a publish.
 # Capture-sourced and deck-sourced runs have no .schx to overlay against -- plot_tone_response.py
@@ -672,9 +677,9 @@ if [ "$TONE_CHART" -eq 1 ]; then
     echo
     echo "Magnitude frequency response of \`${PREFIX}_optimal.param.nam\`, measured through the"
     echo "C++ product path with Farina deconvolution (immune to the sweep's HF energy taper;"
-    echo "distortion products time-separated out). When the LiveSPICE oracle was available, the"
-    echo "chart overlays each tier's knob effect against the REAL CIRCUIT (ground truth) and the"
-    echo "table reports per-knob fidelity error; otherwise it is the model's own per-tier response."
+    echo "distortion products time-separated out). When the dataset's renderer (acm or livespice) was"
+    echo "available, the chart overlays each tier's knob effect against the circuit as that renderer"
+    echo "simulates it and the table reports per-knob error; otherwise it is the model's own response."
     echo "Drive held low so the curves reflect EQ shaping, not distortion. See \`tone_response.svg\`."
     echo
     cat "$STAGE/tone_response.md"

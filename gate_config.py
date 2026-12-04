@@ -289,7 +289,7 @@ def transient_command(cfg: dict, config: Path) -> "tuple[list[str] | None, str]"
 
 
 def preflight_command(cfg: dict) -> "tuple[list[str] | None, str]":
-    """Mirrors run_pipeline.py's STEP 2 exactly (the same arguments, the same skip rules)."""
+    """Mirrors run_pipeline.py's STEP 1 exactly (the same arguments, the same skip rules)."""
     b, inp = cfg.get("backend"), cfg.get("input")
     if b not in PREFLIGHT_BACKENDS:
         return None, f"preflight.py has no mode for backend {b!r}"

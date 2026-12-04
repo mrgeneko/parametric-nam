@@ -231,7 +231,7 @@ def main():
                     choices=["livespice", "acm", "ngspice", "ngspice-deck", "ltspice-deck"])
 
     # livespice-only
-    ap.add_argument("--schx", help="[livespice] path to .schx file")
+    ap.add_argument("--schx", help="[livespice, acm] the .schx; acm also takes an .acmod, or a .cir/.asc with its .acmod")
     ap.add_argument("--steps", action="append", metavar="KNOB=N", help="[acm] a discrete N-position switch whose values are fractions along it")
     ap.add_argument("--speaker", help="[acm] the output the dataset records")
     ap.add_argument("--knobs", default="", help="[livespice] comma-separated knobs to sweep")

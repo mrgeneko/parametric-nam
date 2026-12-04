@@ -316,17 +316,16 @@ Coverage is a property of the input signal and has to be checked against the inp
 ./run_pipeline.py --config my_pedal.config.toml --workspace ~/runs/device_run1
 ```
 
-Everything from here is automatic. This one command runs five stages of its own, and
+Everything from here is automatic. This one command runs four stages of its own, and
 prints each as a banner — these are `run_pipeline.py`'s internal steps, not the six
 walkthrough steps on this page:
 
 | banner it prints | what it does | on failure |
 |---|---|---|
-| `STEP 1 / 5 — Input Headroom` | does the excitation reach saturation at default settings | warns |
-| `STEP 2 / 5 — Preflight` | dead/reversed knobs, input calibration | **aborts** |
-| `STEP 3 / 5 — Dataset Generation` | renders every combination (coverage re-checked inside) | **aborts** |
-| `STEP 4 / 5 — Combine` | assembles `outputs.npy` | |
-| `STEP 5 / 5 — Training` | SGDR warm restarts, open-ended | |
+| `STEP 1 / 4 — Preflight` | dead/reversed knobs, input calibration | **aborts** |
+| `STEP 2 / 4 — Dataset Generation` | renders every combination (coverage re-checked inside) | **aborts** |
+| `STEP 3 / 4 — Combine` | assembles `outputs.npy` | |
+| `STEP 4 / 4 — Training` | SGDR warm restarts, open-ended | |
 | `RELEASE` | models, `.schx`, `MANIFEST.md`, `reproduce.sh` | |
 
 Training with `epochs = 0` runs until you `touch <workspace>/checkpoints/STOP`, exporting

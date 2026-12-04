@@ -118,6 +118,32 @@ The other five are not optional even when they look like it — two of them fail
   3's own regrid, or your own edits — invalidates it. Train on the stale one and the model
   plays clean at knob settings where the real circuit distorts.
 
+#### Rendering with ACM: import the circuit first
+
+The `acm` backend renders a circuit file (`.acmod`), so import your circuit with `acm_import` before
+anything else. It reads LiveSPICE schematics (`.schx`), ngspice netlists (`.cir`, `.net`, `.sp`) and
+LTspice schematics (`.asc`):
+
+```bash
+acm_import "amp.schx" "amp.acmod"      # or amp.cir / amp.asc; keep the .acmod beside the source
+export ACM_RUN=/path/to/acm_run
+python gen_dataset_from_schx.py --backend acm --schx amp.cir --knobs Gain,Tone \
+    --input sweep.wav --output ./training_data --oversample auto
+```
+
+`--schx` takes the source file (despite its name) or the `.acmod` itself, so a circuit needs no
+`.schx` at all. Given the source, the backend refuses an `.acmod` imported from a different version
+of it: import again after an edit. Given the `.acmod` alone, there is nothing to compare it with.
+
+An ngspice or LTspice file has no way of its own to say where the knobs, audio input and output are.
+Mark them with `*#acm` comment lines (`*#acm input in`, `*#acm output out`,
+`*#acm pot Gain a wiper b value=1Meg taper=log`); the import reference in `audio-circuit-modeler`
+(`docs/SPICE_IMPORT.md`) lists them and what the importer supports.
+
+`acm_import` and `acm_run` come from `audio-circuit-modeler`, which is **not yet publicly released**.
+Until it is, use the `livespice` path above, which is still the default. Details:
+[`docs/acm-backend.md`](docs/acm-backend.md).
+
 ### Listen
 
 ```bash
@@ -171,27 +197,26 @@ pre-flight gates, then generate → combine → train; you can also run each scr
 
 ## `run_pipeline.py` — the primary entry point
 
-Runs **six** steps as one command — three pre-flight gates, then generate → combine →
+Runs **four** steps as one command — a pre-flight gate, then generate → combine →
 train — with per-step timing, a durable **release folder**, and macOS/Linux
 **sleep-inhibition** for long runs. Steps auto-skip when their outputs exist
 (`--skip-generate/-combine/-train`, `--force-generate`).
 
 | | | on failure |
 |---|---|---|
-| `STEP 1 / 5 — Input Headroom` | does the excitation reach saturation at default settings | warns |
-| `STEP 2 / 5 — Preflight` | dead/reversed knobs, input calibration | **aborts** |
-| `STEP 3 / 5 — Dataset Generation` | renders every combination | **aborts** |
-| `STEP 4 / 5 — Combine` | per-combination WAVs → `outputs.npy` | |
-| `STEP 5 / 5 — Training` | FiLM-conditioned WaveNet → `.param.nam` | |
+| `STEP 1 / 4 — Preflight` | dead/reversed knobs, input calibration | **aborts** |
+| `STEP 2 / 4 — Dataset Generation` | checks transient coverage, then renders every combination | **aborts** |
+| `STEP 3 / 4 — Combine` | per-combination WAVs → `outputs.npy` | |
+| `STEP 4 / 4 — Training` | FiLM-conditioned WaveNet → `.param.nam` | |
 
 Why each gate exists, and what to do when one fires, is in
 [`docs/checklist.md`](docs/checklist.md).
 
 **Fleet mode** (`--fleet-workers host1,host2` or `--inventory [PATH]`,
-docs/implementation-roadmap.md item 9): STEP 3 dispatches generation across a fleet via
-`distribute_pull.py`'s own scheduling instead of rendering single-machine — Combine (STEP 4)
+docs/implementation-roadmap.md item 9): STEP 2 dispatches generation across a fleet via
+`distribute_pull.py`'s own scheduling instead of rendering single-machine — Combine (STEP 3)
 stays the one code path either way. Requires `--config`. See
-[`docs/scripts.md`](docs/scripts.md#run_pipelinepy-fleet-mode) for the design and what it does
+[`docs/scripts.md`](docs/scripts.md#run_pipelinepy-fleet-mode--step-2-dispatched-across-a-fleet) for the design and what it does
 and doesn't shard.
 
 `--workspace <dir>` puts everything one run produces under a single directory —
@@ -270,7 +295,7 @@ Full per-script reference (usage, flags, design rationale) lives in
 | `build_excitation.py` | Build a training excitation that covers the full input range |
 | `prepare_excitation.py` | Size an excitation from measured saturation onset, automatically |
 | `check_transient_coverage.py` | Gate: does the excitation reach saturation at every knob corner? |
-| `check_input_headroom.py` | Warn if the excitation doesn't reach saturation at default knob settings (runs automatically as `run_pipeline.py` Step 2) |
+| `check_input_headroom.py` | Warn if the excitation doesn't reach saturation at default knob settings (manual; `run_pipeline.py` does not run it) |
 | `pick_dynamic_window.py` | Cut the most-dynamic N-second window out of a long real-playing clip |
 | `apply_output_limiter.py` | Opt-in: soft-limit a rendered training-target WAV so the trainer sees an explicit output ceiling |
 | `gen_dataset_from_schx.py` | Generate the dataset from a `.schx` |

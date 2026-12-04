@@ -33,6 +33,8 @@ Post-processing:
 
 import atexit, argparse, csv, fcntl, hashlib, json, math, os, re, shutil, signal, socket, stat, subprocess, sys, threading, time
 import xml.etree.ElementTree as ET
+
+import acm_circuit
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from itertools import product
@@ -134,24 +136,27 @@ ACM_TABLES = "on"   # acm_run --tables: tabulated tube characteristics (1.12-1.2
 
 
 def _acm_circuit_for(schx: str) -> Path:
-    """The circuit file --backend acm renders: the schematic's own stem with .acmod."""
-    return Path(schx).with_suffix(".acmod")
+    """The circuit file --backend acm renders: `schx` itself when it is one, else the same stem with .acmod."""
+    return acm_circuit.acmod_path(schx)
 
 
 def _acm_circuit_problem(schx: str) -> str:
-    """"" if the .acmod next to this schematic was converted from exactly this schematic, else why not.
+    """"" if the .acmod next to this source was imported from exactly this source, else why not. A `.acmod` given as the
+    circuit is its own source: it only has to be readable.
 
     A stale circuit file would render the OLD circuit and say nothing: it records the schematic's SHA-256
     and that is compared here, at startup, before any render."""
     import hashlib
     acm = _acm_circuit_for(schx)
     if not acm.exists():
-        return f"{acm.name} not found next to {Path(schx).name}: convert the schematic first"
+        return f"{acm.name} not found next to {Path(schx).name}: import it first (acm_import)"
     try:
         from backend_verdicts import flat_view
         recorded = (flat_view(json.loads(acm.read_text())).get("source") or {}).get("sha256", "")
     except (OSError, ValueError, AttributeError):
         return f"{acm.name} is not readable JSON"
+    if acm_circuit.is_acmod(schx):
+        return ""
     actual = hashlib.sha256(Path(schx).read_bytes()).hexdigest()
     if recorded != actual:
         return (f"{acm.name} is STALE: it was converted from a different version of {Path(schx).name} "
@@ -412,6 +417,8 @@ def check_backend(schx: Path, backend: str, ap) -> None:
     from backend_verdicts import read_backend_verdicts
     if backend == "acm":
         return _check_backend_acm(schx, ap)
+    if acm_circuit.is_acm_only(schx):
+        ap.error(f"{Path(schx).name}: only --backend acm renders this kind of circuit; {backend!r} needs a .schx")
     spec_all, source, err = read_backend_verdicts(schx)
     if source is None:
         print(f"note: no {schx.stem}.backends.toml beside this .schx and no `backend_validity` "
@@ -459,8 +466,8 @@ def _acm_verdict_from_json(schx: Path) -> dict | None:
     stale = ""
     sha = (d.get("source") or {}).get("sha256")
     try:
-        if sha and sha != hashlib.sha256(schx.read_bytes()).hexdigest():
-            stale = f" {cj.name} is STALE (source sha256 differs from the .schx); re-run acm_quality."
+        if sha and not acm_circuit.is_acmod(schx) and sha != hashlib.sha256(schx.read_bytes()).hexdigest():
+            stale = f" {cj.name} is STALE (source sha256 differs from {schx.name}); import it again."
     except OSError:
         pass
     if not cells:
@@ -606,6 +613,8 @@ def parse_schx_controls(schx_path: str) -> dict:
 
     Combinations are therefore over CONTROLS: one column per knob, written to every section.
     """
+    if acm_circuit.is_acm_only(schx_path):   # ngspice / LTspice sources and .acmod files: the knobs are the circuit file's
+        return acm_circuit.controls(schx_path)
     tree = ET.parse(schx_path)
     controls = {}
     for comp in tree.getroot().iter("Component"):
@@ -807,6 +816,11 @@ def rail_bound(schx_path: str) -> "float | None":
     uses 1 V, but a few preamps normalise with 100-120 V, and ignoring that would flag them
     wrongly.
     """
+    if acm_circuit.is_acm_only(schx_path):
+        try:
+            return acm_circuit.supply_bound(schx_path)
+        except SystemExit:
+            return None
     try:
         text = Path(schx_path).read_text()
     except Exception:
@@ -3025,7 +3039,8 @@ def main():
                          "if omitted (0).")
 
     # livespice backend
-    ap.add_argument("--schx",  type=Path, help="path to .schx file (livespice, ngspice). Optional "
+    ap.add_argument("--schx",  type=Path, help="the circuit: a .schx (livespice, ngspice, acm). --backend acm also takes an .acmod, "
+                               "or a .cir/.net/.sp/.asc with its imported .acmod beside it. Optional "
                                "for ngspice-deck -- not used for rendering there (the hand-written "
                                "deck is), only for the supply-rail bound and config.json metadata "
                                "if you happen to have one for the same device.")
