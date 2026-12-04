@@ -34,12 +34,12 @@ The backend is selectable wherever a backend is: `run_pipeline.py --backend acm`
 renders of the sizing, coverage, preflight and grid steps go through the same renderer (the saturation onsets they measure
 agree with livespice's to the sweep's resolution). Config keys: `acm_run`, `acm_lead_in`, `acm_tables`, `trunc_target`
 (`oversample = "auto"` is resolved at render time; the probes use 2x, where the onsets do not move). Fleet mode forwards
-`acm_lead_in`, `acm_tables` and `trunc_target` to the workers, each of which finds its own renderer via `$ACM_RUN` or `PATH`.
+`acm_lead_in`, `acm_tables`, `trunc_target`, `steps`, `speaker`, `gang`, `iterations`, `bounds`, `defaults` and `values` to the workers, each of which finds its own renderer via `$ACM_RUN` or `PATH`.
 
 ## The renderer contract
 
 ```
-acm_run CIRCUIT.acmod in.wav out.wav --prepared off --os N --tol-rel 1e-4 --tables off
+acm_run CIRCUIT.acmod in.wav out.wav --prepared auto|off --os N --tol-rel 1e-4 --tables on|off
        --resampler fir-linear --iterations N [--knob Name=V ...] [--output NAME]
        [--lead-in SECONDS] [--metrics FILE.json] [--progress]
 ```
@@ -49,6 +49,12 @@ them, as it does for `livespice`), and writes a metrics JSON with `solves`, `unc
 `divergences`, `rescues`, `rescued`, `max_iterations`, `first_bad_sample` and `dc_converged`.
 Knobs are `--knob Name=V` with V in 0..1 (the taper is in the circuit file); a switch group is one
 knob whose value is the position index.
+
+`acm_run` clamps a pot to 0..1 and rounds a switch value without saying so, so this backend checks every value against the
+circuit file before anything renders and refuses one that does not fit. Mark a switch with `--steps NAME=N` (config:
+`steps = ["Mode=3"]`) to give its grid as fractions along the switch (0, 0.5, 1). The sizing, coverage, preflight, grid and
+stability tools take the same `steps` and `speaker`; a probe that falls between two positions (preflight's 0.2 and 0.8) takes
+the nearest one, and `grid_adequacy.py` does not probe a switch axis.
 
 ## Emitted solver tables (optional)
 
@@ -60,6 +66,8 @@ within the solver tolerance (a pedal at its saved knobs was bit-identical).
 ```
 python run_pipeline.py --backend acm --acm-emitted-lib /path/to/tables.dylib ...   # or $ACM_EMITTED_LIB; `acm_emitted_lib` in a config
 ```
+
+With switches folded, a switch moved from its saved position is crossfaded in at the start, so such a render gets at least a 0.5 s lead-in.
 
 The path is a library file or a directory of `*.dylib` / `*.so` files. When it is set and the renderer knows `--tables-lib`, every render adds
 `--fold-switches --tables-lib ...` (the tables are planned with switches folded into wires); the sizing, coverage and preflight probes use the
@@ -135,6 +143,19 @@ a cold start.
 
 ## What is recorded
 
+What `acm_run` says on a successful render (a node with no DC path, a stale quality table, prepared state or output scale, emitted
+tables that matched nothing) goes into the `warnings` column. `--oversample auto` prints each failed probe and how many knob settings
+a rate was measured without.
+
+`run_pipeline.py` reusing an existing `outputs.npy` first checks these settings (`gen_dataset_from_schx.py --check-settings`) and stops
+on a difference; a different renderer build alone only warns. `--accept-changed-settings` passes through.
+
+Resume keeps a rendered combination by its number, so `config.json` also carries a `render_fingerprint` (every backend): the
+renderer's version, the hashes of the schematic, the `.acmod`, the input audio and the knob grid, and the render settings. A run
+into a directory that holds renders with another fingerprint stops and names what differs. `--accept-changed-settings` resumes
+anyway and records the names as `mixed_settings`; use it only when the difference cannot change the audio. A dataset from before
+fingerprints is compared on the fields its `config.json` does record.
+
 `params.csv` carries each combination's render cost from `acm_run`'s metrics: `proc_time` is the wall seconds of the render
 and `dsp_load` is 100 / the real-time factor (they were -1 before 2026-10-09; the `livespice` path parses the same two from
 its oracle's stdout).
@@ -172,6 +193,11 @@ backend by ESR on the same input, not by identity. Run in the renderer's oracle 
 reproduces `livespice` to 1e-6 or better at the same oversample, which confirms that units, pot tapers, knob mapping and the default speaker agree.
 
 ## Running on a fleet
+
+Before dispatch, a worker is refused when its `acm_run` cannot say what it was built from (`unknown`) or its `.acmod` differs from
+the controller's; a `-dirty` build is accepted with a note. Before merging, `distribute_pull.py` and `distribute_gen.sh` compare the
+shards' `render_fingerprint` (`shard_fingerprints.py`) and refuse shards rendered with different settings. Emitted tables present on
+some shards and not others only warns: the libraries differ between platforms, so their bytes cannot be compared.
 
 `distribute_pull.py` renders `--backend acm` chunks on workers the same way as any backend, with these conditions:
 

@@ -528,12 +528,16 @@ def compare_versions(worker_sha, controller_sha, worker_solver, controller_solve
     """
     if worker_sha is None:
         return False, "could not read the worker's commit SHA (ssh/git failed, or bad output)"
+    if worker_solver and worker_solver.startswith("acm:") and "unknown" in worker_solver:
+        return False, f"acm_run does not say what it was built from ({worker_solver}): rebuild it with a COMMIT file or from git"
     if worker_sha != controller_sha:
         return False, f"commit mismatch: worker {worker_sha[:12]}, controller {controller_sha[:12]}"
     if (worker_solver and controller_solver and worker_solver != controller_solver
             and "UNKNOWN" not in worker_solver and "UNKNOWN" not in controller_solver):
         return False, f"solver mismatch: worker {worker_solver}, controller {controller_solver}"
-    return True, f"commit {worker_sha[:12]} matches; solver {worker_solver or '(undetermined)'}"
+    dirty = (" -- NOTE: a -dirty build: two of these can read the same and differ"
+             if worker_solver and "-dirty" in worker_solver else "")
+    return True, f"commit {worker_sha[:12]} matches; solver {worker_solver or '(undetermined)'}{dirty}"
 
 
 def probe_worker_version(host: str, worker_dir: str, backend: "str | None",
@@ -579,6 +583,50 @@ def verify_workers(workers: "list", backend: "str | None") -> "list":
     return kept
 
 
+def verify_acm_circuits(workers: "list", schx: str, timeout: float = 20.0) -> "list":
+    """The workers whose .acmod beside `schx` (as their own checkout sees it) is the controller's. Run after --sync-file, which
+    may be what puts it there."""
+    from shard_fingerprints import acmod_digest
+    mine = acmod_digest(Path(schx) if Path(schx).expanduser().is_absolute() else Path(__file__).resolve().parent / schx)
+    if mine == "acmod=missing":
+        log("WARNING: this controller has no .acmod beside the schematic -- the workers' circuit files are not compared here "
+            "(the shard merge still compares them).")
+        return workers
+    kept = []
+    for w in workers:
+        pre = f"export {w.env} && " if w.env else ""
+        cmd = (f"{pre}cd {w.dir} && ./.venv/bin/python3 -c "
+               f"'import sys; from shard_fingerprints import acmod_digest; print(acmod_digest(sys.argv[1]))' {shlex.quote(schx)}")
+        try:
+            r = subprocess.run(ssh_target.ssh_argv(w.host, "-o", "BatchMode=yes", "-o", f"ConnectTimeout={int(timeout)}") + [cmd],
+                               capture_output=True, text=True, timeout=timeout + 10)
+            theirs = (r.stdout.strip().splitlines() or ["unreadable"])[-1] if r.returncode == 0 else "unreadable"
+        except (OSError, subprocess.TimeoutExpired):
+            theirs = "unreadable"
+        if theirs == mine:
+            kept.append(w)
+        else:
+            log(f"WARNING: {w.host}: circuit file check FAILED -- worker {theirs}, controller {mine} -- excluding from this run")
+    return kept
+
+
+def check_shard_settings(workers, remote_out, labels) -> bool:
+    """Fetch every shard's config.json and compare their render fingerprints; exits (non-zero) instead of merging unlike ones."""
+    import tempfile
+    from shard_fingerprints import report
+    with tempfile.TemporaryDirectory(prefix="shard_cfg_") as td:
+        got = []
+        for w, out, label in zip(workers, remote_out, labels):
+            dst = Path(td) / f"{label}.config.json"
+            r = subprocess.run(["rsync", "-a", *ssh_target.rsync_e(), f"{w.host}:{out}/config.json", str(dst)],
+                               capture_output=True, text=True)
+            if r.returncode == 0 and dst.exists():
+                got.append(dst)
+        if got and not report(got, log):
+            raise SystemExit("distribute_pull: the shards were NOT merged (see above); each worker still holds its own renders.")
+        return True
+
+
 def gen_args_from_config(config_path: Path, repo_root: Path) -> "list[str]":
     """Expand a per-circuit config.toml into gen_dataset_from_schx.py arguments.
 
@@ -620,6 +668,16 @@ def gen_args_from_config(config_path: Path, repo_root: Path) -> "list[str]":
         out += ["--fixed-params", str(cfg["fixed_params"])]
     if cfg.get("oversample") is not None:
         out += ["--oversample", str(cfg["oversample"])]
+    # Settings that change what a combination renders. Dropping one is silent: a stepped switch without --steps renders the raw
+    # fraction as a position, a missing --speaker records another output.
+    for key, flag in (("gang", "--gang"), ("steps", "--steps"), ("bounds", "--bounds")):
+        v = cfg.get(key) or []
+        for item in ([v] if isinstance(v, str) else v):
+            out += [flag, str(item)]
+    for key, flag in (("speaker", "--speaker"), ("defaults", "--defaults"), ("values", "--values"), ("iterations", "--iterations"),
+                      ("trust_region", "--trust-region"), ("newton_check", "--newton-check")):
+        if cfg.get(key) not in (None, ""):
+            out += [flag, str(cfg[key])]
     # acm backend: the worker finds its own acm_run ($ACM_RUN, then PATH: the controller's path means nothing there), so only the
     # settings that change what is rendered are forwarded
     if cfg.get("acm_lead_in") is not None:
@@ -993,6 +1051,7 @@ def _collect(workers, remote_out, local_dir, config_path=None, extra_args=(), re
         f.unlink()
 
     labels = list(labels) if labels is not None else [w.host for w in workers]
+    check_shard_settings(workers, remote_out, labels)
 
     # 1. params.csv FIRST, to per-entry scratch names -- before anything can overwrite them.
     got = []
@@ -1208,6 +1267,7 @@ def _collect_to_sink(workers, remote_out, sink: Sink, no_combine=False, labels=N
         return False
     scratch = Path(tempfile.mkdtemp(prefix="collect_"))
     try:
+        check_shard_settings(workers, remote_out, labels)
         got = []
         for w, out, label in zip(workers, remote_out, labels):
             dst = scratch / f"{label}.csv"
@@ -1270,11 +1330,13 @@ def _collect_to_sink(workers, remote_out, sink: Sink, no_combine=False, labels=N
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def should_combine(consistent: bool, no_combine: bool):
+def should_combine(consistent: bool, no_combine):
     """None => combine. A string => the reason not to (logged verbatim).
 
     Kept separate from main() so the decision is testable without a fleet.
     """
+    if isinstance(no_combine, str):   # a reason of its own
+        return no_combine
     if no_combine:
         return "--no-combine given; run 'gen_dataset_from_schx.py --combine <dir>' when ready."
     if not consistent:
@@ -1829,6 +1891,10 @@ def main():
         if not workers:
             ap.error("no worker could receive every --sync-file -- nothing to dispatch to "
                      "(see the WARNINGs above).")
+    if not args.skip_version_check and extract_backend(gen_args) == "acm" and "--schx" in gen_args:
+        workers = verify_acm_circuits(workers, gen_args[gen_args.index("--schx") + 1])
+        if not workers:
+            ap.error("no worker has the controller's .acmod -- pass it with --sync-file, or fix the checkout(s)")
     # Per-item dispatch (per-item-sharding-proposal.md, docs/implementation-roadmap.md item 6):
     # --chunk-size 1 replaces the multi-combination --chunks path with K single-item dispatches
     # per worker ("slots"), each into its own <output>/slot-K so K concurrent generations never
@@ -1975,7 +2041,11 @@ def main():
     if args.collect:
         run_collect(job, workers, args.output, args.collect, per_item=per_item,
                     item_count=item_count, config=args.config, extra_args=extra_args,
-                    no_combine=args.no_combine, repair_missing=args.repair_missing,
+                    # after a failed chunk, files in a worker's output dir may be left from an earlier run with other
+                    # settings (it refused to resume them), and they merge cleanly: never build outputs.npy from that
+                    no_combine=(f"{failed_final} chunk(s) failed, so what was collected may be an earlier run's; fix the cause "
+                                "and run again, into a new --output if the settings changed." if failed_final else args.no_combine),
+                    repair_missing=args.repair_missing,
                     inventory=args.inventory, sink_repo=args.sink_repo,
                     no_direct_sink=args.no_direct_sink)
     else:

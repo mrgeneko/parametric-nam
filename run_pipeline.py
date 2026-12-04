@@ -956,6 +956,8 @@ def main():
                         "config, overwriting it")
     g.add_argument("--force-generate", action="store_true",
                    help="Re-run generation even if outputs.npy already exists")
+    g.add_argument("--accept-changed-settings", action="store_true",
+                   help="Forwarded to gen_dataset_from_schx.py: resume, or reuse outputs.npy, although the settings differ")
     g.add_argument("--skip-generate",  action="store_true")
     g.add_argument("--skip-combine",   action="store_true")
     g.add_argument("--skip-train",     action="store_true")
@@ -1370,11 +1372,13 @@ def main():
         # Step 3: Generate
         # ------------------------------------------------------------------
         run_generate = not args.skip_generate
+        verify_reuse = False
         if run_generate and not args.force_generate:
             if outputs_npy.exists() and not sig_dir.exists():
                 log("SKIP generate: outputs.npy exists and no sig/ dir found. "
                     "Use --force-generate to redo.", fh)
                 run_generate = False
+                verify_reuse = not args.accept_changed_settings and (dataset_dir / "config.json").exists()
 
         # ------------------------------------------------------------------
         # Gate check: has gate_config.py verified this circuit/grid/excitation recently?
@@ -1478,6 +1482,11 @@ def main():
                 cmd += ["--knob-kind", args.knob_kind]
             if args.fixed_params:
                 cmd += ["--fixed-params", args.fixed_params]
+            if args.backend == "acm":
+                for s in (args.steps or []):
+                    cmd += ["--steps", s]
+                if args.speaker:
+                    cmd += ["--speaker", args.speaker]
             stream_run(cmd, fh, "Preflight")
         elif (run_generate and args.config and args.backend == "ngspice-deck"
                 and args.pedal_dir and args.module and args.input
@@ -1503,10 +1512,10 @@ def main():
         # --transient-margin, all forwarded below), so adding another call here would just run it
         # twice. See gen_dataset_from_schx.py's own transient-check block for the real gate.
 
-        if run_generate:
+        if run_generate or verify_reuse:
             section("STEP 3 / 5 — Dataset Generation", fh)
 
-            if args.fleet_workers or args.inventory:
+            if (args.fleet_workers or args.inventory) and not verify_reuse:
                 # Fleet mode (docs/implementation-roadmap.md item 9): delegate to
                 # distribute_pull.py's own scheduling instead of the ~40-flag single-machine
                 # gen_cmd below. Requires --config -- this reuses distribute_pull.py's own
@@ -1593,7 +1602,18 @@ def main():
                     gen_cmd += ["--gang", g]
                 for s in (args.steps or []):
                     gen_cmd += ["--steps", s]
-            timings["generate"] = stream_run(gen_cmd, fh, "Generation")
+                if args.accept_changed_settings: gen_cmd += ["--accept-changed-settings"]
+            if verify_reuse:
+                reuse = subprocess.run([str(x) for x in gen_cmd] + ["--check-settings"], capture_output=True, text=True)
+                log((reuse.stderr or "").strip() or "outputs.npy matches these settings.", fh)
+                if reuse.returncode == 3:
+                    log("ERROR: not reusing outputs.npy. Use another --workspace/--dataset-dir, --force-generate to render again, "
+                        "or --accept-changed-settings to use it as it is.", fh)
+                    sys.exit(3)
+                if reuse.returncode != 0:
+                    log("WARNING: the settings of the existing outputs.npy could not be checked (see above); reusing it.", fh)
+            else:
+                timings["generate"] = stream_run(gen_cmd, fh, "Generation")
 
         check_missing_combinations(dataset_dir, fh, args.allow_missing_combos)
 

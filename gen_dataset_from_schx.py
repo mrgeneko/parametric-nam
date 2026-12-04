@@ -159,27 +159,7 @@ def _acm_circuit_problem(schx: str) -> str:
     return ""
 
 
-def acm_switch_value(v: float, n: int, indices: bool = False) -> float:
-    """The position index acm_run wants for a stepped knob value. Normally the value is a fraction along the switch (3 positions:
-    0, 0.5, 1 -> 0, 1, 2), the form the trained model sees. indices: the knob's whole grid is already position indices (it holds
-    a value above 1, as 0, 1, 2 does); then the value is only range-checked."""
-    x = v if indices else v * (n - 1)
-    i = round(x)
-    if not 0 <= i < n or abs(x - i) > 1e-6:
-        raise ValueError(f"stepped value {v:g} is not a position of a {n}-position switch")
-    return float(i)
-
-
-def _acm_stepped_params(params: str) -> str:
-    """params (Name=value,...) with the stepped names' values turned into position indices (see acm_switch_value)."""
-    if not ACM_STEPS:
-        return params
-    out = []
-    for kv in filter(None, params.split(",")):
-        k, _, v = kv.partition("=")
-        n, idx = ACM_STEPS.get(k, (0, False))
-        out.append(f"{k}={acm_switch_value(float(v), n, idx):g}" if n and v else kv)
-    return ",".join(out)
+from acm_knobs import acm_folded_lead_in, acm_knob_args, acm_switch_value  # noqa: E402  (shared with the probes)
 
 
 def _acm_args(schx: str, input_wav, out_wav, oversample: int, iterations: int, params: str, speaker: str = None,
@@ -193,16 +173,15 @@ def _acm_args(schx: str, input_wav, out_wav, oversample: int, iterations: int, p
         args += ["--metrics", str(metrics)]
     if progress:
         args += ["--progress"]
+    from render_backends import acm_emitted_args
+    emitted = acm_emitted_args(ACM_RUN, ACM_EMITTED_LIB)
+    lead_in = acm_folded_lead_in(_acm_circuit_for(schx), lead_in, "--fold-switches" in emitted)
     if lead_in > 0:
         args += ["--lead-in", f"{lead_in:g}"]
-    for kv in filter(None, _acm_stepped_params(params).split(",")):
-        if "=" in kv:
-            k, v = kv.split("=", 1)
-            args += ["--knob", f"{k}={v}"]
+    args += acm_knob_args(_acm_circuit_for(schx), dict(kv.split("=", 1) for kv in (params or "").split(",") if "=" in kv), ACM_STEPS)
     if speaker:
         args += ["--output", speaker]
-    from render_backends import acm_emitted_args
-    args += acm_emitted_args(ACM_RUN, ACM_EMITTED_LIB)
+    args += emitted
     return args
 
 
@@ -257,6 +236,21 @@ def _acm_prepared_state_usable(schx: str) -> bool:
             ok = False
         _acm_prepared_cache[key] = ok
         return ok
+
+
+def _acm_notices(stderr: str, tables_requested: bool = False) -> str:
+    """What acm_run said on a render that succeeded: its warnings and notes (a node with no DC path, a stale quality table, prepared
+    state or output scale), and emitted tables that matched nothing. Paths are shortened to file names."""
+    out = []
+    for line in (stderr or "").splitlines():
+        line = line.strip()
+        if line.startswith(("warning:", "note:")):
+            line = re.sub(r"(?:/[^/\s:]+)+/", "", line)
+        elif not (tables_requested and line.startswith("emitted: 0 of ")):
+            continue
+        if line not in out:
+            out.append(line)
+    return " | ".join(out)[:600]
 
 
 def _acm_stats(metrics_path) -> dict:
@@ -616,7 +610,7 @@ def parse_schx_controls(schx_path: str) -> dict:
     controls = {}
     for comp in tree.getroot().iter("Component"):
         t = comp.get("_Type", "")
-        if not any(x in t for x in ("Potentiometer", "VariableResistor", "SPDT")):
+        if not any(x in t for x in ("Potentiometer", "VariableResistor", "SPDT", "SP3T", "SP4T", "SP5T")):
             continue
         group = (comp.get("Group") or "").strip()
         name = (comp.get("Name") or "").strip()
@@ -1746,6 +1740,7 @@ def _render_once(idx: int, params: dict, out_dir: Path, input_wav: Path,
                     return _r
                 warned = "" if not (nstats["unconverged"] or nstats["rescues"]) else (f"acm: unconverged={nstats['unconverged']} severe={nstats['severe']} rescued={nstats['rescued']}/{nstats['rescues']} "
                           f"max_iterations={nstats['max_iterations']}")
+                warned = " | ".join(x for x in (warned, _acm_notices(stderr, "--tables-lib" in args)) if x)
             if nstats and NEWTON_CHECK != "off":
                 _nf = _newton_failure(nstats, oversample)
                 if _nf and NEWTON_CHECK == "fail":
@@ -1753,7 +1748,7 @@ def _render_once(idx: int, params: dict, out_dir: Path, input_wav: Path,
                     _r.newton_unconverged = nstats["unconverged"]
                     return _r
                 if _nf:
-                    warned = (_nf + " | " + warned)[:300]
+                    warned = (_nf + " | " + warned)[:900]
             dsp = proc_t = -1.0
             if backend == "acm" and nstats:   # acm_run's metrics: render seconds and the DSP load as 100 / realtime factor
                 proc_t = nstats.get("wall_seconds", -1.0)
@@ -1965,6 +1960,53 @@ def combine(out_dir: Path, output_peak: float = DEFAULT_OUTPUT_PEAK, normalize: 
 # post-generation dataset quality checks
 # ---------------------------------------------------------------------------
 
+
+
+def _file_sha256(path) -> "str | None":
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except (OSError, TypeError):
+        return None
+
+
+def render_fingerprint(args, schx, knobs, combos, param_map, steps_map, renderer: dict, input_prov: dict) -> dict:
+    """Everything that decides what combination number N sounds like. Resume skips a combination by its number alone, so a run may
+    only continue a directory whose fingerprint is its own. Paths and worker counts are left out: they do not change the audio."""
+    fp = {"backend": args.backend, "renderer": {k: renderer.get(k) for k in ("name", "version", "profile")},
+          "schx_sha256": _file_sha256(schx) if schx else None, "input_audio_sha1": input_prov.get("audio_sha1"),
+          "knobs": knobs, "combos_sha256": hashlib.sha256(json.dumps(combos, sort_keys=True).encode()).hexdigest(),
+          "param_map": param_map, "steps": steps_map, "fixed_params": args.fixed_params, "speaker": args.speaker,
+          "oversample": args.oversample, "iterations": args.iterations, "capture_chain": _capture_cfg(args)}
+    if args.backend == "acm":
+        lib = ACM_EMITTED_LIB or os.environ.get("ACM_EMITTED_LIB")
+        fp["acm"] = {"circuit_sha256": _file_sha256(_acm_circuit_for(schx)), "tables": ACM_TABLES,
+                     "lead_in": getattr(args, "acm_lead_in", None), "emitted_tables": bool(lib)}
+    elif args.backend in ("livespice", "cpp"):
+        fp["solver"] = {"trust_region": getattr(args, "trust_region", 0.0), "circuit": getattr(args, "circuit", None)}
+    elif args.backend == "ngspice":
+        fp["solver"] = {k: getattr(args, k, None) for k in ("conv", "method", "input_upsample", "koren", "ot_damp", "ot_snub", "nfb_comp")}
+    else:
+        deck = Path(args.pedal_dir) / f"{args.module}.py" if getattr(args, "pedal_dir", None) else None
+        fp["solver"] = {"module_sha256": _file_sha256(deck), "maxstep": args.maxstep, "probe_node": args.probe_node}
+    return json.loads(json.dumps(fp))   # as it reads back from config.json
+
+
+def resume_conflicts(old: dict, fp: dict, config: dict) -> list:
+    """Names of the settings in which an existing dataset's config.json (`old`) differs from this run (`fp`, and `config`, the
+    config.json it would write). A config.json written before fingerprints is compared on the fields it does record."""
+    if "render_fingerprint" in old:
+        was = old["render_fingerprint"]
+        return sorted(k for k in set(was) | set(fp) if was.get(k) != fp.get(k))
+    new = json.loads(json.dumps(config))
+    out = [k for k in ("backend", "knobs", "steps", "bounds", "param_map", "fixed_params", "speaker", "oversample", "iterations",
+                       "combination_count", "capture_chain") if k in old and old[k] != new.get(k)]
+    a, b = (old.get("renderer") or {}).get("version"), (new.get("renderer") or {}).get("version")
+    if a and b and a != b:
+        out.append("renderer")
+    a, b = (old.get("input") or {}).get("audio_sha1"), (new.get("input") or {}).get("audio_sha1")
+    if a and b and a != b:
+        out.append("input")
+    return out
 
 
 def input_provenance(wav: Path) -> dict:
@@ -2337,6 +2379,18 @@ def choose_oversample(schx: str, knobs: list, combos: list, input_wav: Path,
         #
         # Same shape of error, same way to measure it. Refusing `auto` for ngspice was an artificial
         # limit created by hardcoding LIVESPICE_CLI here, not by anything about ngspice.
+        failures: dict = {}   # what a probe said -> how often; a failed probe leaves its setting unmeasured at that rate
+        failures_lock = threading.Lock()
+
+        def probe_failed(p, os_, why):
+            msg = (why or "").strip().splitlines()
+            msg = msg[-1][:200] if msg else "no output"
+            with failures_lock:
+                failures[msg] = failures.get(msg, 0) + 1
+                if failures[msg] == 1:
+                    print(f"    probe render FAILED at oversample={os_}, {', '.join(f'{k}={x:g}' for k, x in sorted(p.items()))}: "
+                          f"{msg}", file=sys.stderr)
+
         def render(clip, p, os_):
             key = (str(clip), tuple(sorted(p.items())), os_)
             if key in cache:
@@ -2368,11 +2422,22 @@ def choose_oversample(schx: str, knobs: list, combos: list, input_wav: Path,
                           f"{', '.join(f'{k}={x:g}' for k, x in sorted(p.items()))}: "
                           f"{getattr(fail, 'error', 'no output')}", file=sys.stderr)
             elif backend == "acm":
-                r = subprocess.run(_acm_args(schx, clip, w, os_, iterations, allp, speaker, progress=False),
+                mj = w.with_suffix(".json")
+                r = subprocess.run(_acm_args(schx, clip, w, os_, iterations, allp, speaker, metrics=mj, progress=False),
                                    capture_output=True, text=True)
+                why = r.stderr
                 if r.returncode == 0 and w.exists():
-                    d, _ = sf.read(str(w))
-                    v = np.asarray(d, dtype=np.float64)
+                    try:
+                        st = _acm_stats(mj)
+                    except (OSError, ValueError):
+                        st = {"divergences": 0, "dc_converged": 1}
+                    if st["divergences"] or not st["dc_converged"]:
+                        why = "the solver diverged" if st["divergences"] else "start-up DC point did not converge"
+                    else:
+                        d, _ = sf.read(str(w))
+                        v = np.asarray(d, dtype=np.float64)
+                if v is None:
+                    probe_failed(p, os_, why)
             else:
                 a = [str(LIVESPICE_CLI), "--input", str(clip), "--output", str(w),
                      "--circuit", schx, "--params", allp,
@@ -2420,6 +2485,8 @@ def choose_oversample(schx: str, knobs: list, combos: list, input_wav: Path,
                 errs = _livespice_batch(schx, jobs, workers, speaker)
                 for wpath, key in keymap.items():
                     v = None
+                    if errs.get(wpath) is not None:
+                        probe_failed(dict(key[1]), key[2], str(errs[wpath]))
                     if errs.get(wpath) is None and Path(wpath).exists():
                         d, _ = sf.read(wpath)
                         v = np.asarray(d, dtype=np.float64)
@@ -2441,6 +2508,7 @@ def choose_oversample(schx: str, knobs: list, combos: list, input_wav: Path,
             # Pool across windows (whole-file ESR estimate), take the WORST knob setting --
             # "all knobs at max" is not reliably the stiff one, so we probed both ends of each.
             worst, worst_at = 0.0, None
+            unmeasured = 0
             for p in uniq:
                 num = den = 0.0
                 for clip in clips:
@@ -2455,6 +2523,8 @@ def choose_oversample(schx: str, knobs: list, combos: list, input_wav: Path,
                     sk = max(m // 10, lead_n + int(0.02 * sr))
                     num += float(np.sum((a[sk:m] - b[sk:m]) ** 2))
                     den += float(np.sum(b[sk:m] ** 2))
+                if any(render(c, p, os_) is None or render(c, p, ref_os) is None for c in clips):
+                    unmeasured += 1
                 if den > 0 and num / den >= worst:
                     worst, worst_at = num / den, p
 
@@ -2471,6 +2541,9 @@ def choose_oversample(schx: str, knobs: list, combos: list, input_wav: Path,
                     f"fix the convergence (or pass an explicit --oversample) rather than trusting a "
                     f"number that was never computed.")
 
+            if unmeasured:
+                print(f"    WARNING: at {os_}x, {unmeasured} of {len(uniq)} knob settings have failed probes ({sum(failures.values())} "
+                      f"failed render(s) so far): the figure below leaves them out, and the pick is NOT verified for them.", file=sys.stderr)
             # the fall per doubling, whatever the step between the two rates (the error goes as the step squared, so a 2 -> 3 step is worth 2.25x)
             ratio = ((prev_d / worst) ** (1.0 / math.log2(os_ / prev_os))) if (prev_d and worst > 0 and prev_os) else None
             note = f"   (falling {ratio:.1f}x per doubling)" if ratio else ""
@@ -3153,6 +3226,12 @@ def main():
                          "20-40x slower than typical without ever actually diverging. Raise this "
                          "(e.g. 2.0-3.0) to retry combinations that timed out but were plausibly just "
                          "slow, not stuck -- confirm with a direct timed re-render first.")
+    ap.add_argument("--check-settings", action="store_true",
+                    help="render nothing: exit 3 when --output's config.json records other settings than these (a renderer-only "
+                         "difference just warns). For a pipeline that is about to reuse a combined dataset.")
+    ap.add_argument("--accept-changed-settings", action="store_true",
+                    help="resume a dataset directory although its settings differ from this run's (the differing names are recorded "
+                         "as mixed_settings in config.json). Only when the difference cannot change the audio.")
     ap.add_argument("--speaker",      help="speaker name to capture (e.g. S1, S2); default: sum all speakers")
     ap.add_argument("--random",  type=int,  help="N random combinations instead of grid")
     ap.add_argument("--bounds",  action="append", metavar="KNOB=lo,hi",
@@ -3368,6 +3447,17 @@ def main():
         idx = any(c.get(kname, 0) > 1.0 for c in combos)
         for t in (tgt if isinstance(tgt, (list, tuple)) else [tgt]):
             ACM_STEPS[t] = (n, idx)
+    if args.backend == "acm":   # every knob value the run will render, checked once, before anything is probed or rendered
+        try:
+            _fixed = dict(kv.strip().split("=", 1) for kv in (args.fixed_params or "").split(",") if "=" in kv)
+            acm_knob_args(_acm_circuit_for(schx), _fixed, ACM_STEPS)
+            for k in knobs:
+                tgt = (param_map or {}).get(k, k)
+                for t in (tgt if isinstance(tgt, (list, tuple)) else [tgt]):
+                    for v in sorted({c[k] for c in combos if k in c}):
+                        acm_knob_args(_acm_circuit_for(schx), {t: v}, ACM_STEPS)
+        except ValueError as e:
+            ap.error(str(e))
 
     wav_info = sf.info(str(in_wav))
     audio_frames = wav_info.frames
@@ -3375,6 +3465,13 @@ def main():
     # --oversample auto: MEASURE it, before anything downstream depends on the number.
     # A guessed oversample is a guessed target, and the model can only ever be as right as
     # the target it is fitted to. See choose_oversample() and internal engineering notes.
+    if args.check_settings:   # compare only: no probes, no coverage gate
+        args.skip_transient_check = True
+        if str(args.oversample).strip().lower() == "auto":   # what auto picked then is what is compared now
+            try:
+                args.oversample = json.loads((Path(args.output) / "config.json").read_text())["oversample"]
+            except (OSError, ValueError, KeyError):
+                args.oversample = 2
     _auto_os = str(args.oversample).strip().lower() == "auto"
     if _auto_os:
         if args.backend == "cpp":
@@ -3496,7 +3593,7 @@ def main():
         # saturation onset against the excitation's transient peak, and an onset measured on
         # the raw node is not the onset of the signal that actually becomes the target.
         _gate = check_coverage_acm if args.backend == "acm" else check_coverage
-        _gate_extra = dict(corner_workers=4) if args.backend == "acm" else {}
+        _gate_extra = dict(corner_workers=4, steps=dict(ACM_STEPS), speaker=args.speaker) if args.backend == "acm" else {}
         result = _gate(schx, values_per_knob, fixed_kv,
                        args.oversample, transient_peak, margin=args.transient_margin,
                        sample_grid=sample_grid, capture=_capture_cfg(args),
@@ -3629,7 +3726,7 @@ def main():
             ap.error(f"--defaults {kname}={val} is outside its swept range [{lo}, {hi}]")
         knob_defaults[kname] = val
 
-    (out_dir / "config.json").write_text(json.dumps({
+    config = {
         "backend": args.backend,
         "renderer": renderer_identity(args.backend),
         "circuit": circuit_label,
@@ -3654,7 +3751,42 @@ def main():
         "capture_chain": _capture_cfg(args),
         **({"pedal_dir": str(args.pedal_dir), "probe_node": args.probe_node,
             "maxstep": args.maxstep} if args.backend == "ngspice-deck" else {}),
-    }, indent=2))
+    }
+    fingerprint = render_fingerprint(args, schx, knobs, combos, param_map, steps_map, config["renderer"], config["input"])
+    cfg_path = out_dir / "config.json"
+    try:
+        old = json.loads(cfg_path.read_text())
+    except (OSError, ValueError):
+        old = None
+    if args.check_settings:
+        if old is None:
+            print(f"NOTE: no readable config.json in {out_dir}: its settings cannot be checked.", file=sys.stderr)
+            sys.exit(0)
+        changed = resume_conflicts(old, fingerprint, config)
+        if set(changed) - {"renderer"}:
+            print(f"SETTINGS DIFFER: {out_dir} was rendered with other settings ({', '.join(changed)}).", file=sys.stderr)
+            sys.exit(3)
+        if changed:
+            print(f"WARNING: {out_dir} was rendered by another renderer build.", file=sys.stderr)
+        sys.exit(0)
+    rendered = (out_dir / "sig").exists() and any((out_dir / "sig").rglob("*.npy"))
+    if rendered and old is None:
+        print(f"WARNING: {out_dir} holds renders but no readable config.json: they are kept, and nothing can check what made them.",
+              file=sys.stderr)
+    elif rendered:
+        changed = resume_conflicts(old, fingerprint, config)
+        if changed and not args.accept_changed_settings:
+            ap.error(f"{out_dir} holds renders made with other settings ({', '.join(changed)}). Resume keeps a combination by its "
+                     "number, so they would stay in the dataset under the new settings. Use another --output, delete its sig/ and "
+                     "params.csv to render again, or pass --accept-changed-settings if the difference cannot change the audio.")
+        mixed = sorted(set(old.get("mixed_settings", [])) | set(changed))
+        if mixed:
+            config["mixed_settings"] = mixed
+        if "render_fingerprint" not in old and not changed:
+            print("NOTE: this dataset predates render fingerprints; its recorded settings match, but the circuit file and the exact "
+                  "knob values cannot be checked.", file=sys.stderr)
+    config["render_fingerprint"] = fingerprint
+    cfg_path.write_text(json.dumps(config, indent=2))
     from capture_chain import describe as _cc_describe
     print(f"  {_cc_describe(_capture_cfg(args))}")
 

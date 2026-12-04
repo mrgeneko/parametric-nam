@@ -140,9 +140,13 @@ def _build_backend(args):
         control_map = parse_schx_controls(args.schx)
         resolve_knobs(knobs, control_map)  # hard-fails on a typo'd knob name
         if args.backend == "acm":   # the .acmod beside the schematic is part of what is probed
-            backend = AcmBackend(args.schx, oversample=args.oversample, iterations=args.iterations)
+            from acm_knobs import acm_steps
+            from render_backends import require_current_acm_circuit
+            require_current_acm_circuit(args.schx)
+            steps = acm_steps(args.steps)
+            backend = AcmBackend(args.schx, oversample=args.oversample, iterations=args.iterations, steps=steps, speaker=args.speaker)
             identity = Path(args.schx).read_bytes() + Path(args.schx).with_suffix(".acmod").read_bytes()
-            cache_extra = (f"backend=acm|os={args.oversample}|it={args.iterations}|maxv={args.peak_max_v}"
+            cache_extra = (f"backend=acm|steps={sorted(steps.items())}|speaker={args.speaker}|os={args.oversample}|it={args.iterations}|maxv={args.peak_max_v}"
                            f"|solver={solver_identity('acm')}") + cache_tag(_capture)
         else:
             backend = LiveSpiceBackend(args.schx, oversample=args.oversample, iterations=args.iterations)
@@ -228,6 +232,8 @@ def main():
 
     # livespice-only
     ap.add_argument("--schx", help="[livespice] path to .schx file")
+    ap.add_argument("--steps", action="append", metavar="KNOB=N", help="[acm] a discrete N-position switch whose values are fractions along it")
+    ap.add_argument("--speaker", help="[acm] the output the dataset records")
     ap.add_argument("--knobs", default="", help="[livespice] comma-separated knobs to sweep")
     ap.add_argument("--fixed-params", default="", help="[livespice] e.g. 'Volume=1.0' — held during probing")
     ap.add_argument("--oversample", type=int, default=8, help="[livespice]")

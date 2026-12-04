@@ -47,6 +47,7 @@ from gen_dataset_from_schx import LIVESPICE_CLI, _run_ngspice  # noqa: E402
 
 from ngspice_spicelib import load_input, render_grid  # noqa: E402
 import ltspice_spicelib  # noqa: E402
+from acm_knobs import acm_folded_lead_in, acm_knob_args, acm_steps  # noqa: E402,F401
 from scipy.io import wavfile  # noqa: E402
 
 
@@ -224,6 +225,15 @@ ACM_UNCONVERGED_WARN_FRACTION = 1e-5
 ACM_ALLOW_UNCONVERGED = os.environ.get("ACM_ALLOW_UNCONVERGED", "") == "1"
 
 
+def require_current_acm_circuit(schx) -> None:
+    """Exit unless the .acmod beside `schx` exists and was converted from this version of it: a probe tool must not size or
+    verify against a circuit the dataset generator would refuse."""
+    from gen_dataset_from_schx import _acm_circuit_problem
+    why = _acm_circuit_problem(str(schx))
+    if why:
+        raise SystemExit(why)
+
+
 class AcmBackend:
     """Renders via an acm_run-compatible executable (one subprocess per render) from the .acmod beside the .schx.
 
@@ -231,7 +241,9 @@ class AcmBackend:
     renderer the dataset will use. A short silent lead-in (acm_run --lead-in, discarded from the output) lets
     the supply settle before the probe tone, as a cold start would otherwise ring into the first cycles."""
 
-    def __init__(self, schx, oversample=2, iterations=256, workers=None, lead_in=2.0, emitted_lib=None):
+    def __init__(self, schx, oversample=2, iterations=256, workers=None, lead_in=2.0, emitted_lib=None, steps=None, speaker=None):
+        self.steps = steps or {}   # acm_steps(): probes take the same switch positions as the dataset
+        self.speaker = speaker     # ... and the same output
         self.circuit = str(Path(schx).with_suffix(".acmod"))
         self.oversample = oversample
         self.iterations = iterations
@@ -245,13 +257,19 @@ class AcmBackend:
         out = f"{scratch}/pf_{tag}.wav"
         args = [_find_acm_run_exe(), self.circuit, in_wav, out, "--prepared", "off", "--os", str(self.oversample),
                 "--tol-rel", "1e-4", "--tables", "on", "--resampler", "fir-linear", "--iterations", str(self.iterations)]
-        if self.lead_in > 0:
-            args += ["--lead-in", f"{self.lead_in:g}"]
-        args += acm_emitted_args(lib=self.emitted_lib)
+        emitted = acm_emitted_args(lib=self.emitted_lib)
+        lead_in = acm_folded_lead_in(self.circuit, self.lead_in, "--fold-switches" in emitted)
+        if lead_in > 0:
+            args += ["--lead-in", f"{lead_in:g}"]
+        args += emitted
         metrics = f"{scratch}/pf_{tag}.metrics.json"
         args += ["--metrics", metrics]
-        for k, v in params.items():
-            args += ["--knob", f"{k}={v}"]
+        try:
+            args += acm_knob_args(self.circuit, params, self.steps, snap=True)
+        except ValueError as e:
+            raise SystemExit(f"[{tag}] {e}")
+        if self.speaker:
+            args += ["--output", self.speaker]
         r = subprocess.run(args, capture_output=True, text=True)
         tail = " | ".join((r.stderr or "").strip().splitlines()[-2:])
         detail = f"  [acm_run: {tail[:200]}]" if tail else ""

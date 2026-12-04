@@ -313,6 +313,15 @@ if [ "$OUTFLAG" = "--outdir" ]; then
 else
   # ---- schx path (gen_dataset_from_schx.py) --------------------------------------------
   mkdir -p "$LOCAL_DIR/sig"
+  # refuse to merge shards rendered with different settings (shard_fingerprints.py)
+  FP_DIR="$(mktemp -d)"
+  for i in "${!WORKER_ARR[@]}"; do
+    rsync -az "${WORKER_ARR[$i]}:${REMOTE_OUT[$i]}/config.json" "$FP_DIR/$i.json" 2>/dev/null || true
+  done
+  if ls "$FP_DIR"/*.json >/dev/null 2>&1; then
+    python3 "$(dirname "$0")/shard_fingerprints.py" "$FP_DIR"/*.json || { rm -rf "$FP_DIR"; exit 1; }
+  fi
+  rm -rf "$FP_DIR"
   first=1
   for i in "${!WORKER_ARR[@]}"; do
     w="${WORKER_ARR[$i]}"

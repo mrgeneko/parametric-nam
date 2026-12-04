@@ -217,10 +217,11 @@ class Renderer:
 
     def __init__(self, schx, inp, oversample, iterations, fixed, td, probe_s, n_windows=4,
                 backend="livespice", pedal_dir=None, module=None, probe_node="OUT",
-                lead_silence_s=None, no_disk_cache=False,
+                lead_silence_s=None, no_disk_cache=False, speaker=None,
                 ngspice_deck_maxstep=3e-6, ltspice_deck_maxstep=3e-6,
                 ltspice_out_scale=0.05, ltspice_timeout=None, capture=None, conv=None):
         self.schx, self.os_, self.it = schx, oversample, iterations
+        self.speaker = speaker
         self.fixed, self.td, self.backend = fixed, td, backend
         self.lead_silence_s = lead_silence_s
         # --backend ngspice device-model override (e.g. a real transistor fit's bjt_vaf/
@@ -348,6 +349,8 @@ class Renderer:
                     from render_backends import acm_solver_identity
                     h.update(Path(self.schx).with_suffix(".acmod").read_bytes())
                     h.update(acm_solver_identity().encode())
+                    import gen_dataset_from_schx as gds
+                    h.update(f"|steps={sorted(gds.ACM_STEPS.items())}|speaker={self.speaker}".encode())
                 h.update(f"|{backend}|{self.os_}|{self.it}|{self.fixed}|{_cc_cache_tag(self.capture)}"
                         f"{conv_cache_tag(self.conv)}|".encode())
                 for c in self.clips:
@@ -513,7 +516,7 @@ class Renderer:
                     out.append(None)
                 continue
             if self.backend == "acm":
-                r = subprocess.run(_acm_args(str(self.schx), clip, w, self.os_, self.it, allp, progress=False),
+                r = subprocess.run(_acm_args(str(self.schx), clip, w, self.os_, self.it, allp, speaker=self.speaker, progress=False),
                                    capture_output=True, text=True)
             else:
                 r = subprocess.run(
@@ -557,6 +560,16 @@ def cell_error(render, knobs: dict, axis: str, lo: float, hi: float, others: dic
     return num / den if den > 0 else float("nan")
 
 
+SWITCH_AXES: set = set()   # --backend acm: knobs marked in the config's `steps`. A switch has positions only: nothing lies between two to probe
+
+
+def switch_axes(cfg: dict) -> set:
+    if cfg.get("backend") != "acm":
+        return set()
+    from acm_knobs import acm_steps
+    return set(acm_steps(cfg.get("steps")))
+
+
 def build_jobs(knobs: dict) -> list[tuple]:
     """Every (axis, lo, hi, other-knobs-slice) cell probe this grid needs -- the FULL,
     unsharded list, in a stable, deterministic order (iteration order of `knobs`, then cells
@@ -576,6 +589,8 @@ def build_jobs(knobs: dict) -> list[tuple]:
     # would have missed it.)
     jobs = []
     for axis, vals in knobs.items():
+        if axis in SWITCH_AXES:
+            continue
         other_axes = {k: v for k, v in knobs.items() if k != axis}
         # Three reference slices: the other knobs at their low / mid / high value. Index each
         # axis at ITS OWN position -- axes have different lengths (e.g. Gain 9, Middle 3), so the
@@ -636,6 +651,10 @@ def aggregate_report(res: list[tuple], knobs: dict, target: float) -> tuple[dict
     worst_by_axis: dict = {}
     n_coarse = n_over = 0
     for axis, vals in knobs.items():
+        if axis in SWITCH_AXES:
+            worst_by_axis[axis] = {}
+            print(f"  {axis}: a switch, positions only -- not probed")
+            continue
         rows = [r for r in res if r[0] == axis]
         worst = {}
         for lo, hi in zip(vals, vals[1:]):
@@ -696,6 +715,8 @@ def suggest_axis(values: list, worst: dict, target: float, densify_only: bool = 
     function to only ever emit a SUPERSET of `values`, which the plain (default) behaviour above
     does not guarantee -- it can and does drop points it judges redundant.
     """
+    if not worst:   # a switch: its positions are the grid
+        return list(values)
     out = [values[0]]
     i = 0
     while i < len(values) - 1:
@@ -899,6 +920,8 @@ def main() -> None:
 
     cfg = load_config(args.config)
     knobs: dict = cfg["knobs"]
+    SWITCH_AXES.clear()
+    SWITCH_AXES.update(switch_axes(cfg))
 
     if args.merge:
         # No rendering at all -- schx/input/backend are never touched, only `knobs` (for the
@@ -981,9 +1004,20 @@ def main() -> None:
     # params, oversample, iterations).
     with tempfile.TemporaryDirectory() as tds:
         td = Path(tds)
+        if backend == "acm":
+            from gen_dataset_from_schx import _acm_circuit_problem
+            why = _acm_circuit_problem(str(schx))
+            if why:
+                sys.exit(why)
+        if backend == "acm":   # the same switch positions and output as the dataset
+            import gen_dataset_from_schx as gds
+            from acm_knobs import acm_steps
+            gds.ACM_STEPS.clear()
+            gds.ACM_STEPS.update(acm_steps(cfg.get("steps"), cfg.get("knobs")))
         render = Renderer(schx, inp, oversample, args.iterations, fixed, td, args.probe_s,
                           backend=backend, pedal_dir=pedal_dir, module=module,
                           probe_node=probe_node, lead_silence_s=args.lead_silence_s, no_disk_cache=args.no_disk_cache,
+                          speaker=cfg.get("speaker") if backend == "acm" else None,
                           ngspice_deck_maxstep=args.ngspice_deck_maxstep,
                           ltspice_deck_maxstep=args.ltspice_deck_maxstep,
                           ltspice_out_scale=args.ltspice_out_scale,

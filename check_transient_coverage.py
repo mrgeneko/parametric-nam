@@ -507,15 +507,19 @@ def check_coverage_acm(schx: str, knob_ranges: dict, fixed: dict, oversample: in
                       full_hypercube: "bool | None" = None, max_corners: "int | None" = None,
                       sample_grid: int = 0, capture: dict = None, workers: int = 8,
                       min_start_v: float = 1e-9, start_v: float = 0.005,
-                      corner_workers: int = 1, shard: str = None, emit_onsets: str = None) -> "dict | None":
+                      corner_workers: int = 1, shard: str = None, emit_onsets: str = None,
+                      steps: dict = None, speaker: str = None) -> "dict | None":
     """[--backend acm] The same check as check_coverage(), with the onsets measured by the acm_run-compatible
     renderer (the .acmod beside the .schx) instead of livespice-cli: the saturation onset is then the one
     of the solver the dataset is rendered with, and the probes cost a fraction of livespice's."""
-    from render_backends import _find_acm_run_exe
-    backend = AcmBackend(schx, oversample=oversample, iterations=iterations)
+    from render_backends import require_current_acm_circuit
+    require_current_acm_circuit(schx)
+    from render_backends import acm_solver_identity
+    backend = AcmBackend(schx, oversample=oversample, iterations=iterations, steps=steps, speaker=speaker)
     identity = Path(schx).read_bytes() + Path(schx).with_suffix(".acmod").read_bytes()
     cache_extra = (f"backend=acm|os={oversample}|it={iterations}|maxv={peak_max_v}|minv={min_start_v}"
-                   f"|startv={start_v}|solver=acm:{Path(_find_acm_run_exe()).name}") + cache_tag(capture)
+                   f"|startv={start_v}|solver={acm_solver_identity()}"
+                   f"|steps={sorted((steps or {}).items())}|speaker={speaker}") + cache_tag(capture)
     return _check_corners(backend, identity, cache_extra, knob_ranges, fixed, transient_peak,
                            capture=capture, min_start_v=min_start_v, start_v=start_v,
                            label=Path(schx).name, margin=margin, peak_max_v=peak_max_v,
@@ -837,7 +841,9 @@ def main():
         schx = str(cfg["schx"])
         oversample = args.oversample or cfg.get("oversample", 2)
         oversample = 2 if str(oversample).lower() == "auto" else int(oversample)   # "auto" in a config: probe at 2x
+        from acm_knobs import acm_steps
         result = check_coverage_acm(schx, knob_ranges, fixed, oversample, transient_peak,
+                                    steps=acm_steps(cfg.get("steps"), knob_ranges), speaker=cfg.get("speaker"),
                                    margin=args.margin, iterations=args.iterations,
                                    peak_max_v=args.peak_max_v, no_cache=args.no_cache,
                                    min_start_v=args.min_start_v, start_v=args.sweep_start_v,

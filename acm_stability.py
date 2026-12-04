@@ -22,17 +22,18 @@ import os
 import subprocess
 import sys
 import tempfile
-import tomllib
 from pathlib import Path
 
 import soundfile as sf
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from check_transient_coverage import _corners, _sample_interior, resolve_sample_grid  # noqa: E402
+from acm_knobs import acm_knob_args, acm_steps  # noqa: E402
 from render_backends import _find_acm_run_exe  # noqa: E402
+from run_pipeline import load_config  # noqa: E402
 
 
-def render_corner(circuit, in_wav, scratch, idx, params, oversample, iterations, lead_in):
+def render_corner(circuit, in_wav, scratch, idx, params, oversample, iterations, lead_in, steps=None, speaker=None):
     out = os.path.join(scratch, f"c{idx}.wav")
     metrics = os.path.join(scratch, f"c{idx}.json")
     args = [_find_acm_run_exe(), circuit, in_wav, out, "--prepared", "off", "--os", str(oversample),
@@ -40,13 +41,15 @@ def render_corner(circuit, in_wav, scratch, idx, params, oversample, iterations,
             "--metrics", metrics]
     if lead_in > 0:
         args += ["--lead-in", f"{lead_in:g}"]
-    for k, v in params.items():
-        args += ["--knob", f"{k}={v}"]
+    args += acm_knob_args(circuit, params, steps)
+    if speaker:
+        args += ["--output", speaker]
     r = subprocess.run(args, capture_output=True, text=True)
     rec = {"rc": r.returncode, "params": params, "stderr_tail": " | ".join((r.stderr or "").strip().splitlines()[-2:])}
     try:
         m = json.load(open(metrics))
         rec.update({k: m[k] for k in ("solves", "unconverged", "severe", "divergences", "peak", "realtime_factor")})
+        rec["dc_converged"] = m.get("dc_converged", 1)
     except (OSError, ValueError, KeyError):
         rec["error"] = "no metrics written"
     try:
@@ -61,6 +64,8 @@ def render_corner(circuit, in_wav, scratch, idx, params, oversample, iterations,
 def verdict(rec, max_unconverged):
     if "error" in rec and "solves" not in rec:
         return "FAIL", rec["error"]
+    if not rec.get("dc_converged", 1):
+        return "FAIL", "DC operating point did not converge"
     if rec.get("divergences", 0) > 0:
         return "FAIL", f"{rec['divergences']} divergence(s)"
     if not rec.get("finite", False):
@@ -79,20 +84,33 @@ def main():
     ap.add_argument("--config", required=True, type=Path)
     ap.add_argument("--input", type=Path, help="excitation to render (default: the config's input)")
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--oversample", type=int, help="default: the config's, 2 for auto or none")
     ap.add_argument("--iterations", type=int, default=256)
     ap.add_argument("--lead-in", type=float, default=2.0, help="as AcmBackend's default")
     ap.add_argument("--max-unconverged", type=float, default=1e-4)
     ap.add_argument("-o", "--output", type=Path)
     args = ap.parse_args()
 
-    with open(args.config, "rb") as f:
-        cfg = tomllib.load(f)
+    cfg = load_config(args.config)
     schx = Path(cfg["schx"]).expanduser()
     circuit = str(schx.with_suffix(".acmod"))
-    in_wav = str(args.input or cfg["input"])
-    oversample = cfg.get("oversample", 8)
-    fixed = cfg.get("fixed", {})
-    knob_ranges = {k: [float(x) for x in v] for k, v in cfg["knobs"].items()}
+    in_wav = str(args.input or Path(cfg["input"]).expanduser())
+    oversample = args.oversample or cfg.get("oversample", 2)
+    if str(oversample).lower() == "auto":   # the generator measures it; the screen runs at its default
+        oversample = 2
+        print("config says oversample = auto: screening at 2x (pass --oversample for the factor the dataset picked)")
+    knob_ranges = {}
+    for entry in cfg.get("ranges", []):
+        name, vals = entry.split("=", 1)
+        knob_ranges[name.strip()] = [float(v) for v in vals.split(",")]
+    if not knob_ranges:
+        sys.exit("config has no [knobs] table")
+    fixed = {k.strip(): float(v) for k, v in (kv.split("=", 1) for kv in (cfg.get("fixed_params") or "").split(",") if "=" in kv)}
+    steps, speaker = acm_steps(cfg.get("steps"), knob_ranges), cfg.get("speaker")
+    from gen_dataset_from_schx import _acm_circuit_problem
+    why = _acm_circuit_problem(str(schx))
+    if why:
+        sys.exit(why)
 
     corners = _corners(knob_ranges, full_hypercube=None, max_corners=None)
     corners = _sample_interior(knob_ranges, corners, resolve_sample_grid(None, knob_ranges))
@@ -107,7 +125,8 @@ def main():
 
     results = [None] * len(jobs)
     with cf.ThreadPoolExecutor(max_workers=args.workers) as ex:
-        futs = {ex.submit(render_corner, circuit, in_wav, scratch, i, p, oversample, args.iterations, args.lead_in): i
+        futs = {ex.submit(render_corner, circuit, in_wav, scratch, i, p, oversample, args.iterations, args.lead_in,
+                          steps, speaker): i
                 for i, _, p in jobs}
         for fut in cf.as_completed(futs):
             results[futs[fut]] = fut.result()

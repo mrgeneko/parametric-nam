@@ -480,9 +480,14 @@ def _setup(args):
             sys.exit("no [knobs]/--range entries -- nothing to check corners over")
         if is_acm:   # the .acmod beside the schematic is part of what is measured
             oversample = 2 if str(oversample).lower() == "auto" else int(oversample)   # a config says "auto": the onset does not move with the rate, probe at 2x
-            backend = AcmBackend(schx, oversample=oversample, iterations=args.iterations)
+            from render_backends import require_current_acm_circuit
+            require_current_acm_circuit(schx)
+            from acm_knobs import acm_steps
+            _cfg = cfg if args.config else {}
+            steps, speaker = acm_steps(_cfg.get("steps"), knob_ranges), _cfg.get("speaker")
+            backend = AcmBackend(schx, oversample=oversample, iterations=args.iterations, steps=steps, speaker=speaker)
             identity = Path(schx).read_bytes() + Path(schx).with_suffix(".acmod").read_bytes()
-            cache_extra = (f"backend=acm|os={oversample}|it={args.iterations}|maxv={args.peak_max_v}"
+            cache_extra = (f"backend=acm|steps={sorted(steps.items())}|speaker={speaker}|os={oversample}|it={args.iterations}|maxv={args.peak_max_v}"
                            f"|minv={args.min_start_v}|startv={args.sweep_start_v}"
                            f"|solver={solver_identity('acm')}") + cache_tag(_capture)
         else:

@@ -121,6 +121,12 @@ def main() -> int:
                "--peak-max-v", str(args.peak_max_v), "--json", str(json_path)]
         if fixed:
             cmd += ["--fixed-params", fixed]
+        if backend == "acm":
+            steps = cfg.get("steps") or []
+            for spec in ([steps] if isinstance(steps, str) else steps):
+                cmd += ["--steps", spec]
+            if cfg.get("speaker"):
+                cmd += ["--speaker", cfg["speaker"]]
         # Stream, don't capture_output=True: preflight.py --find-peak now reports per-amplitude
         # sweep progress as it renders (up to 20 real backend renders, each potentially tens of
         # seconds on a stiff circuit) -- capturing and printing it all at once after the whole
