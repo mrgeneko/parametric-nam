@@ -114,7 +114,7 @@ def test_build_train_cmd_includes_optional_flags_when_set():
     assert "--no-mmap" in cmd
     assert cmd[cmd.index("--resume") + 1] == Path("/tmp/ckpt/latest.pt")
     assert cmd[cmd.index("--init-from") + 1] == Path("/tmp/base.pt")
-    assert "--param-sensitivity" in cmd
+    assert "--param-sensitivity" not in cmd   # param_train.py has no such option
     assert cmd[cmd.index("--knob-boost") + 1] == "drive=2.0"
     assert "--per-tier-clip" in cmd
     assert "--spectral-norm" in cmd

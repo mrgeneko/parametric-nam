@@ -1310,8 +1310,8 @@ trainer that is not part of this repository. It takes the same option names, rea
   `--resume` or `--init-from` of a `.pt` file (its checkpoints are `.ckpt`).
 * **Passed through:** `--knob-boost` (also a `[knob-boost]` table), `--per-tier-clip`, `--spectral-norm`,
   `--cond-hidden`, `--init-from`, `--widths`. A `--cond-hidden` model is parametric `schema_version` 3, which the
-  Python readers here load and C++ players that accept only version 1 refuse. `--param-sensitivity` is not forwarded:
-  the check runs by default.
+  Python readers here load and C++ players that accept only version 1 refuse. `--param-sensitivity` has no effect with
+  either trainer: the check runs by default.
 * **Not produced:** `.pt` checkpoints, so `release_run.sh`, `export_checkpoint.py` and `checkpoint_infer.py` cannot be
   used on such a run. The log and the release `MANIFEST.md` say so.
 * **PyTorch:** the pipeline does not import it for this path. The post-training FiLM-runaway scan

@@ -932,9 +932,6 @@ def build_train_cmd(args, dataset_dir, epochs, steps_per_epoch_arg):
     # TypeError that --amp off was specifically meant to avoid.
     train_cmd += ["--amp", args.amp]
     if args.init_from:           train_cmd += ["--init-from", args.init_from]
-    # pnam-train, like param_train.py, runs the sensitivity check unless told to skip it
-    if args.param_sensitivity and getattr(args, "trainer", "torch") != "cpu":
-        train_cmd.append("--param-sensitivity")
     if args.knob_boost:          train_cmd += ["--knob-boost", args.knob_boost]
     if args.per_tier_clip:       train_cmd.append("--per-tier-clip")
     if getattr(args, "no_miopen", False): train_cmd.append("--no-miopen")
@@ -1259,7 +1256,8 @@ def main():
     g.add_argument("--skip-film-runaway-check", action="store_true",
                    help="skip the post-training FiLM-runaway scan even when --film-reference is set")
     g.add_argument("--seed",           type=int,   default=42)
-    g.add_argument("--param-sensitivity", action="store_true")
+    g.add_argument("--param-sensitivity", action="store_true",
+                   help="No effect: the trainer runs the parameter sensitivity check by default")
     g.add_argument("--val-split",      type=float, default=0.05,
                    help="Val fraction (was 0.1 -- see param_train.py --help for why 0.05)")
     g.add_argument("--amp",            choices=["off", "fp16", "bf16"], default="off",

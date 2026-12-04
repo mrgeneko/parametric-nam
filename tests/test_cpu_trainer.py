@@ -117,11 +117,12 @@ def test_reproduce_command_for_torch_is_unchanged_unless_asked():
     assert t[t.index("--trainer") + 1] == "torch"
 
 
-@pytest.mark.parametrize("trainer, forwarded", [("cpu", False), ("torch", True)])
-def test_param_sensitivity_flag_is_not_passed_to_pnam_train(trainer, forwarded):
+@pytest.mark.parametrize("trainer", ["cpu", "torch"])
+def test_param_sensitivity_flag_is_never_forwarded(trainer):
+    # neither trainer accepts it: both run the check unless told to skip it
     args = types.SimpleNamespace(**vars(base_args(param_sensitivity=True, trainer=trainer,
                                                   pnam_train_bin="/x/pnam-train")))
-    assert ("--param-sensitivity" in [str(c) for c in rp.build_train_cmd(args, "ds", 2, 50)]) is forwarded
+    assert "--param-sensitivity" not in [str(c) for c in rp.build_train_cmd(args, "ds", 2, 50)]
 
 
 def test_the_cpu_path_does_not_import_torch_before_training():
