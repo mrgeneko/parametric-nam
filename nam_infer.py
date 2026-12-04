@@ -27,6 +27,7 @@ from param_train import (ParametricA2, check_parametric_schema, K_PARAM_SCHEMA_V
                          parametric_ctor_kwargs)
 
 CHUNK = 131072  # process in chunks to avoid MPS memory pressure
+CONTEXT = 8192  # real audio prepended to each chunk; must exceed the model's receptive field
 
 
 def load_model(nam_path: str, device: torch.device, quality: str = "full"):
@@ -98,13 +99,14 @@ def process(model, audio: np.ndarray, param_values: list[float],
             device: torch.device) -> np.ndarray:
     cond = torch.tensor([param_values], dtype=torch.float32, device=device)
     out = np.zeros(len(audio), dtype=np.float32)
-    i = 0
-    while i < len(audio):
-        chunk = torch.from_numpy(audio[i:i+CHUNK]).float().to(device)
+    for i in range(0, len(audio), CHUNK):
+        # The model is causal, so with CONTEXT samples of history every output sample is
+        # the one a single full-length pass would give.
+        start = max(0, i - CONTEXT)
+        seg = torch.from_numpy(audio[start:i+CHUNK]).float().to(device)
         with torch.no_grad():
-            pred = model(chunk.unsqueeze(0).unsqueeze(0), cond)
-        out[i:i+len(chunk)] = pred.squeeze().cpu().numpy()
-        i += CHUNK
+            pred = model(seg.reshape(1, 1, -1), cond)
+        out[i:i+CHUNK] = pred.reshape(-1)[i - start:].cpu().numpy()
     return out
 
 

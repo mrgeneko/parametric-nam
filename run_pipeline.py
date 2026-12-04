@@ -536,6 +536,9 @@ def reproduce_command(args, repeats=None, have_config=False):
     caller has none to give.
     """
     trainer = getattr(args, "trainer", "torch")
+    # --workspace is mandatory; it may have come from the command line, so always repeat it.
+    ws = getattr(args, "workspace", None)
+    workspace = [f'    --workspace      "{portable(ws)}"'] if ws is not None else []
     if have_config:
         # The config sits next to this script in the release; $0 makes it location-independent.
         # --trainer is repeated because it may have come from the command line.
@@ -543,6 +546,7 @@ def reproduce_command(args, repeats=None, have_config=False):
         return " \\\n".join([
             'HIP_VISIBLE_DEVICES=0 "$PY" run_pipeline.py',
             '    --config         "$(cd "$(dirname "$0")" && pwd)/config.toml"',
+            *workspace,
             f'    --dataset-dir    "{portable(args.dataset_dir)}"',
             f'    --nam-output     "{portable(args.nam_output)}"',
             f'    --checkpoint-dir "{portable(args.checkpoint_dir)}"',
@@ -553,6 +557,7 @@ def reproduce_command(args, repeats=None, have_config=False):
          f'    --nam-output     "{portable(args.nam_output)}" \\',
          f'    --checkpoint-dir "{portable(args.checkpoint_dir)}" \\',
          f'    --backend {args.backend} \\']
+    c += [line + ' \\' for line in workspace]
     if trainer != "torch":
         c.append(f'    --trainer {trainer} \\')
         if getattr(args, "pnam_train", None):

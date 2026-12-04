@@ -78,3 +78,12 @@ class TestConfigFormIsPreferred:
     def test_expanded_form_used_when_no_config_present(self):
         cmd = reproduce_command(_args(config=None), have_config=False)
         assert "--knobs" in cmd and "--config" not in cmd
+
+
+@pytest.mark.parametrize("have_config", [True, False])
+def test_workspace_is_passed(have_config):
+    """--workspace is mandatory, so a script without it stops before doing anything."""
+    cmd = reproduce_command(_args(workspace=Path("/data/my ws")), have_config=have_config)
+    toks = shlex.split(cmd.replace("\\\n", " "))
+    assert toks[toks.index("--workspace") + 1] == "/data/my ws"
+    assert toks[-1] != "\\"
