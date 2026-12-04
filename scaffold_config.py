@@ -2,13 +2,18 @@
 """
 scaffold_config.py -- generate a starting config.toml for a new circuit.
 
-Cuts the three most mechanical steps out of writing a new device's config.toml by hand:
+Setting up is fast and renders nothing: it writes the config with every control discovered, a placeholder
+knob grid and guessed knob roles, for you to edit. The excitation is sized afterwards, once, against the grid
+you settled on (the command is printed). `--all-in-one` also measures oversample (livespice) and builds an
+excitation for the placeholder grid, which has to be rebuilt after any grid change.
+
+It cuts the mechanical steps out of writing a new device's config.toml by hand:
 
   1. DISCOVER CONTROLS. Every real control (pot/switch, ganged pots collapsed to one) is
      read straight from the .schx via parse_schx_controls() -- the same discovery
      `gen_dataset_from_schx.py --schx X` (no --knobs) prints, reused here instead of
      hand-typing names into [knobs].
-  2. MEASURE OVERSAMPLE. Runs measure_truncation.py's own measure() against a small set
+  2. MEASURE OVERSAMPLE (--all-in-one only). Runs measure_truncation.py's own measure() against a small set
      of candidate oversamples and prints the same kind of table it does, so you start
      from a real number instead of a guess -- but it does NOT pick one for you; see WHY
      NOT below.
@@ -40,18 +45,18 @@ not a derived one) and prints the full table so you can apply the same judgment 
 docs walk through, by hand.
 
 Usage:
-    python scaffold_config.py --schx path/to/circuit.schx
-    python scaffold_config.py --schx path/to/circuit.schx --input my_sweep.wav \\
-        --output my_device/config.toml --grid-points 4
-
-Then:
-    python grid_adequacy.py --config <output> --apply
+    python scaffold_config.py --schx path/to/circuit.schx --input my_sweep.wav \
+        --output my_device/config.toml
+    # edit [knobs], [knob-kind] and fixed settings, then size the excitation (command printed above)
+    python prepare_excitation.py --backend <backend> --config my_device/config.toml \
+        --sweep-file my_sweep.wav --output my_device/config_excitation.wav
 """
 from __future__ import annotations
 
 import argparse
 import os as _os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -608,8 +613,14 @@ def main() -> None:
                          "--ref-os are still validated against what the shards were actually "
                          "measured with (a mismatch is a WARNING, not an error: the shards' "
                          "own values win).")
+    ap.add_argument("--all-in-one", action="store_true",
+                    help="also measure oversample (livespice) and build an excitation for the PLACEHOLDER "
+                         "grid now. This renders for minutes to hours, and the excitation has to be rebuilt "
+                         "after any grid change. Default: write the config only, render nothing.")
+    ap.add_argument("--force", action="store_true",
+                    help="overwrite an existing --output config (it is refused otherwise, as it may hold your edits)")
     ap.add_argument("--skip-prepare-excitation", action="store_true",
-                    help="leave `input` pointed at the raw --input clip as-is, instead of "
+                    help="with --all-in-one: leave `input` pointed at the raw --input clip as-is, instead of "
                          "the default of building a properly-calibrated excitation from it "
                          "via prepare_excitation.py (measures this circuit's real "
                          "saturation onset across the knob grid, sizes the excitation from "
@@ -626,6 +637,13 @@ def main() -> None:
                          f"samples dynamics/perceptual variety; the chirps provide "
                          f"saturation coverage). No effect if --skip-prepare-excitation.")
     args = ap.parse_args()
+    # Asking for something only a render can produce implies the rendering path.
+    measure_os = args.all_in_one or bool(args.oversample_results) or args.write_backend_sidecar or args.write_backend_validity
+
+    def refuse_overwrite(path):
+        if path.exists() and not args.force:
+            sys.exit(f"{path} exists and may hold your edits: not overwriting it (--force to replace it, "
+                     f"or --output another path). After editing a grid, only prepare_excitation.py needs re-running.")
 
     if args.backend == "ngspice-deck":
         if not (args.pedal_dir and args.module):
@@ -642,6 +660,7 @@ def main() -> None:
         if args.schx is not None and not args.schx.exists():
             sys.exit(f"schx not found: {args.schx}")
         output = args.output or Path(f"{args.module}.config.toml")
+        refuse_overwrite(output)
     else:
         if args.schx is None:
             ap.error(f"--schx is required for --backend {args.backend}")
@@ -655,6 +674,7 @@ def main() -> None:
         names = sorted(set(controls.values()))
         print(f"  {len(names)} control(s) discovered in {args.schx.name}: {', '.join(names)}")
         output = args.output or Path(f"{args.schx.stem}.config.toml")
+        refuse_overwrite(output)
 
     text = TEMPLATE.read_text()
     if args.backend == "ngspice-deck":
@@ -683,6 +703,8 @@ def main() -> None:
             "# oversample does not apply to --backend ngspice-deck (no supersample+decimate "
             "step in this path, unlike the schx-translated ngspice backend) -- maxstep above "
             "is the equivalent knob.")
+    elif args.backend == "livespice" and not measure_os:
+        text = _replace_line(text, "oversample", "oversample = 8   # NOT MEASURED -- check with measure_truncation.py (or set up with --all-in-one)")
     elif args.backend == "livespice":
         cands = tuple(int(c) for c in args.candidates.split(","))
         try:
@@ -742,6 +764,32 @@ def main() -> None:
           f"{tot} combinations)")
 
     _excitation_backends = ("livespice", "acm", "ngspice-deck")
+    _onset_args = []
+    if args.onset_floor_v is not None:
+        _onset_args += ["--min-start-v", f"{args.onset_floor_v:g}"]
+    if args.onset_start_v is not None:
+        _onset_args += ["--sweep-start-v", f"{args.onset_start_v:g}"]
+    if args.onset_oversample is not None:
+        _onset_args += ["--oversample", str(args.onset_oversample)]
+
+    if not args.all_in_one:
+        print(f"\n  next:\n    1. edit {output}: knob order, [knob-kind], grid values, fixed settings")
+        if args.backend in _excitation_backends:
+            cmd = ["python", "prepare_excitation.py", "--backend", args.backend]
+            if args.backend == "ngspice-deck":
+                cmd += ["--pedal-dir", str(args.pedal_dir), "--module", args.module, "--probe-node", args.probe_node,
+                        "--maxstep", f"{args.maxstep:g}"]
+                for name in names:
+                    cmd += ["--range", f"{name}=" + ",".join(str(v) for v in _grid_for_kind(classify(name)[0], args.grid_points))]
+            cmd += ["--config", str(output), "--sweep-file", str(args.input),
+                    "--output", str(output.with_name(f"{output.stem}_excitation.wav"))] + _onset_args
+            if Path(args.input).exists() and sf.info(str(args.input)).duration > args.sweep_dur_cap:
+                cmd += ["--sweep-dur", f"{args.sweep_dur_cap:g}"]
+            note = "  (edit the --range values to match your grid)" if args.backend == "ngspice-deck" else ""
+            print(f"    2. size the excitation against YOUR grid{note}:\n       {shlex.join(cmd)}")
+            print(f"    optional, before 2: python grid_adequacy.py --config {output} --apply   # refine the grid")
+        return
+
     if args.backend in _excitation_backends and not args.skip_prepare_excitation and not Path(args.input).exists():
         print(f"  WARNING: --input {args.input} not found -- skipping the calibrated-excitation "
               f"build, leaving `input` pointed at the raw path as given.")
@@ -759,13 +807,6 @@ def main() -> None:
                                      backend="ngspice-deck", deck_args=deck_args,
                                      knob_ranges=knob_ranges, chain=_chain)
         else:
-            _onset_args = []
-            if args.onset_floor_v is not None:
-                _onset_args += ["--min-start-v", f"{args.onset_floor_v:g}"]
-            if args.onset_start_v is not None:
-                _onset_args += ["--sweep-start-v", f"{args.onset_start_v:g}"]
-            if args.onset_oversample is not None:
-                _onset_args += ["--oversample", str(args.onset_oversample)]
             ok = _prepare_excitation(output, Path(args.input), excitation_wav,
                                      args.sweep_dur_cap, n_knobs=len(names), workers=args.workers,
                                      backend=("acm" if args.backend == "acm" else "livespice"),

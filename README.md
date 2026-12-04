@@ -113,9 +113,8 @@ The other five are not optional even when they look like it — two of them fail
 - **Step 2 — review the scaffold's knob order and kinds.** The order is baked into the
   dataset and the model, so fixing it later means re-rendering everything. A misclassified
   knob passes every automated check downstream, dead or not.
-- **Step 4 — re-size the excitation after the grid is settled (or after you hand-edit it).**
-  Step 1 sizes one against a placeholder grid; whatever changes that grid afterward — step
-  3's own regrid, or your own edits — invalidates it. Train on the stale one and the model
+- **Step 4 — size the excitation after the grid is settled.**
+  Whatever changes the grid afterward — step 3's regrid, or your own edits — invalidates it. Train on the stale one and the model
   plays clean at knob settings where the real circuit distorts.
 
 #### Rendering with ACM: import the circuit first

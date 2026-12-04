@@ -816,6 +816,28 @@ def load_shard_results(paths: list[Path]) -> tuple[list[tuple], int]:
     return res, n_failed
 
 
+def provisional_excitation(config: Path, backend: str, sweep: Path) -> Path:
+    """An excitation sized for the config's current grid, for probing only. The config itself is not touched:
+    prepare_excitation.py is given a copy, because it repoints `input` in whatever config it reads."""
+    wav = config.with_name(f"{config.stem}_provisional_excitation.wav")
+    if wav.exists() and wav.with_suffix(".recipe.json").exists() and wav.stat().st_mtime >= config.stat().st_mtime:
+        print(f"  probing with the provisional excitation {wav.name}")
+        return wav
+    copy = config.with_name(f".{config.name}.provisional")
+    copy.write_text(config.read_text())
+    print(f"  {sweep.name} is not a calibrated excitation: building a provisional one for the current grid "
+          f"(--use-config-input to skip). Size the real one after the grid is settled.", flush=True)
+    try:
+        r = subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "prepare_excitation.py"),
+                            "--backend", backend, "--config", str(copy), "--sweep-file", str(sweep),
+                            "--output", str(wav), "--sweep-dur", str(min(60.0, sf.info(str(sweep)).duration))])
+    finally:
+        copy.unlink(missing_ok=True)
+    if r.returncode != 0 or not wav.exists():
+        sys.exit("could not build a provisional excitation (see above); --use-config-input probes with the input as it is")
+    return wav
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -889,6 +911,10 @@ def main() -> None:
                     help="with --shard, write this shard's raw per-cell measurements here "
                          "(JSON) instead of printing a table. Required whenever --shard is "
                          "given.")
+    ap.add_argument("--use-config-input", action="store_true",
+                    help="probe with the config's `input` even when it is not a calibrated excitation. Default: "
+                         "build a provisional one first, because a raw sweep may never saturate the circuit and "
+                         "a clipping region would then look smooth.")
     _cc_add_cli_args(ap)
     ap.add_argument("--conv", default=None,
                     help="[ngspice] device-model convergence/fidelity overrides key=val,... "
@@ -951,6 +977,12 @@ def main() -> None:
             sys.exit(2)
         sys.exit(0)
     inp = Path(_os.path.expanduser(cfg["input"]))
+    if not (args.use_config_input or args.shard) and cfg.get("backend", "livespice") in ("livespice", "acm") \
+            and not inp.with_suffix(".recipe.json").exists():
+        inp = provisional_excitation(args.config, cfg.get("backend", "livespice"), inp)
+    elif args.shard and not inp.with_suffix(".recipe.json").exists():
+        print(f"  WARNING: {inp.name} has no recipe sidecar (not a calibrated excitation); every shard must probe "
+              f"with the same input, so none is built here")
     fixed = ",".join(f"{k}={v}" for k, v in (cfg.get("fixed") or {}).items())
     backend = cfg.get("backend", "livespice")
     pedal_dir = module = probe_node = None

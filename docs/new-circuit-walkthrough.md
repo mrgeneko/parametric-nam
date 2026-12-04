@@ -14,14 +14,14 @@ the repo root.
 For what each script does in detail see [scripts.md](scripts.md); for the gates the pipeline
 applies and what each one aborts on, [checklist.md](checklist.md).
 
-**Budget the time.** These steps simulate a circuit thousands of times; only step 2 is quick.
+**Budget the time.** These steps simulate a circuit thousands of times; only steps 1 and 2 are quick.
 Rough shape, on a many-core desktop:
 
 | step | cost | what drives it |
 |---|---|---|
-| 1 — scaffold | minutes for a simple pedal, **can run over an hour for a full amp** | measured at 3m26s for a 3-knob pedal (most of it the excitation build), but 70+ minutes for a 6-knob full tube amp with a sag supply (2026-09-21, Ceriatone Muchless Captain Reverb) — the oversample-measurement sub-step (`measure_truncation.py`) scales with knob-setting count AND per-render cost, both far higher for a multi-tube amp than a pedal. As of 2026-09-21 this sub-step CAN be sharded across machines, same shape as step 6: dispatch with `distribute_pull.py --tool measure_truncation --worker HOST:DIR:PARALLEL ... --collect DIR` (small `--chunks`, since the grid here is knob *settings* — `probe_settings(knobs)`, ~2× knob count — not combinations: 64 chunks over ~15 settings starves most workers), then pass the collected `shard_*.json` files to `scaffold_config.py --oversample-results shard_*.json` instead of `--input`'s local sweep |
+| 1 — scaffold | seconds; with `--all-in-one`, minutes for a simple pedal and **over an hour for a full amp** | measured at 3m26s for a 3-knob pedal (most of it the excitation build), but 70+ minutes for a 6-knob full tube amp with a sag supply (2026-09-21, Ceriatone Muchless Captain Reverb) — the oversample-measurement sub-step (`measure_truncation.py`) scales with knob-setting count AND per-render cost, both far higher for a multi-tube amp than a pedal. As of 2026-09-21 this sub-step CAN be sharded across machines, same shape as step 6: dispatch with `distribute_pull.py --tool measure_truncation --worker HOST:DIR:PARALLEL ... --collect DIR` (small `--chunks`, since the grid here is knob *settings* — `probe_settings(knobs)`, ~2× knob count — not combinations: 64 chunks over ~15 settings starves most workers), then pass the collected `shard_*.json` files to `scaffold_config.py --oversample-results shard_*.json` instead of `--input`'s local sweep |
 | 3 — grid refine (**optional**) | minutes to tens of minutes | knob-*axis* count, not combination count; cached between runs. Skip if grid density is a budget call, not an ESR-target call -- see its own section |
-| 4 — re-size excitation | minutes | corner count × per-render cost |
+| 4 — size excitation | minutes | corner count × per-render cost |
 | 6 — generate + train | **hours to days** | combinations × clip length × oversample, then training |
 
 `--oversample` and the backend move all of these by large factors — `ngspice` is markedly
@@ -55,7 +55,13 @@ contains sharp attacks rather than only steady tones. Whatever you use, pass its
                      --write-backend-sidecar
 ```
 
-Does four things you would otherwise do by hand:
+It renders nothing and takes seconds. It will not overwrite an existing config (`--force` replaces it). At the end
+it prints the command that sizes the excitation (step 4), which you run once your grid is settled.
+
+Add `--all-in-one` to also measure oversample and build an excitation for the placeholder grid straight away
+(minutes to hours). That excitation has to be rebuilt after any grid change.
+
+It does these things you would otherwise do by hand (oversample and excitation only with `--all-in-one`):
 
 - **Discovers every control** from the `.schx` (ganged pots collapsed to one knob).
 - **Measures oversample** against a reference, rather than taking argparse's default of 2,
@@ -73,7 +79,7 @@ Does four things you would otherwise do by hand:
   artifact, not a real number) and reports them separately in the printed table rather than
   letting them stand in for the actual worst case.
 - **Guesses each knob's kind** (`drive`/`hi`/`lo`/`mid`/`rms`) from its name.
-- **Builds a first excitation** via `prepare_excitation.py` and points `input` at it.
+- **Builds a first excitation** (`--all-in-one`) via `prepare_excitation.py` and points `input` at it.
   This one is **provisional** — it is sized against the placeholder grid written moments
   earlier, which step 3 is about to change. Step 4 replaces it. The scaffold says so when
   it finishes.
@@ -202,6 +208,10 @@ nothing downstream penalises skipping it.
 
 Two ways to use it, depending on which question you're actually asking:
 
+If the config's `input` is not yet a calibrated excitation, it first builds a provisional one beside the config
+(`<name>_provisional_excitation.wav`), because a raw sweep may never saturate the circuit and a clipping region
+would then look smooth. The config's `input` is left alone. `--use-config-input` skips this.
+
 ```bash
 ./grid_adequacy.py --config my_pedal.config.toml               # measure only, change nothing
 ./grid_adequacy.py --config my_pedal.config.toml --apply        # measure AND rewrite the grid
@@ -227,7 +237,7 @@ so re-running this tool on the same circuit is near-instant either way.
 > if it isn't. Restoring a midpoint by hand is cheap insurance; if you do, say so in a
 > comment, because a later `--apply` will otherwise re-cut it.
 
-## 4. Re-size the excitation against the final grid
+## 4. Size the excitation against the final grid
 
 ```bash
 ./prepare_excitation.py --backend livespice \
@@ -236,10 +246,9 @@ so re-running this tool on the same circuit is near-instant either way.
                         --workspace ~/runs/device_run1
 ```
 
-**Do not skip this because step 1 already built one.** Step 1's excitation was sized against
-the *placeholder* grid. If step 3 changed the grid, or you hand-edited it yourself (skipping
-step 3 entirely is legitimate — see its own section), either one changes the corner set,
-which changes the worst-case saturation onset the excitation has to reach.
+**This is where the excitation is built**, once, against the grid you settled on (step 1 builds one only with
+`--all-in-one`, against the placeholder grid). If you change the grid afterwards, run it again: the corner set
+changes, and with it the worst-case saturation onset the excitation has to reach. There is no need to re-run step 1.
 
 **Why the excitation has to be scaled to the circuit.** A model can only learn behaviour the
 training data contains. If the input never drives the circuit hard enough to clip at some

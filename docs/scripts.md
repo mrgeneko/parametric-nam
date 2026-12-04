@@ -13,8 +13,12 @@ python scaffold_config.py --schx path/to/circuit.schx
 Discovers the circuit's real controls (ganged pots collapsed to one, same logic
 `gen_dataset_from_schx.py --schx X` with no `--knobs` uses to list them) and writes a
 `config.toml` with a `[knobs]` entry per control, copying the rest of
-`examples/template.config.toml` verbatim. For the `livespice` backend (default) it also
-*measures* a starting `oversample` — runs `measure_truncation.py`'s own candidate sweep
+`examples/template.config.toml` verbatim.
+
+**Setting up renders nothing.** Edit the config, then size the excitation once against your grid with the
+`prepare_excitation.py` command it prints. An existing config is never overwritten without `--force`.
+`--all-in-one` does what setup used to do by default: it also builds an excitation for the placeholder grid
+(rebuild it after any grid change) and, for the `livespice` backend (default), *measures* a starting `oversample` — runs `measure_truncation.py`'s own candidate sweep
 and prints the same kind of table, but doesn't pick a value out of it automatically: a
 "stalled" candidate in that table can mean a render problem, not convergence, and the
 docs treat it as something to investigate by hand, not a green light. So it writes the
@@ -31,8 +35,8 @@ silently skips `preflight.py`'s role-aware EQ-check protection for every OTHER k
 direction check. Override a bad guess with `preflight.py --knob-kind NAME=kind,...`, or just
 edit the table before your first real run.
 
-The `[knobs]` grid it writes is a **placeholder** (run `grid_adequacy.py --config
-<output> --apply` next to turn it into a measured one) but a role-aware one, not a naive
+The `[knobs]` grid it writes is a **placeholder** (edit it; `grid_adequacy.py --config
+<output> --apply` can turn it into a measured one) but a role-aware one, not a naive
 `linspace(0,1)` for every knob: a tone/EQ knob (`hi`/`lo`/`mid`) stays evenly spaced but
 narrowed to `[0.2, 0.8]` (`--grid-points` points, default 3) — the fully-CCW/CW extremes
 rarely hold a tone stack's interesting behavior. A gain/volume knob (`drive`/`rms`) is NOT
