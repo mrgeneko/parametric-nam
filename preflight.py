@@ -67,7 +67,7 @@ import soundfile as sf
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from gen_dataset_from_schx import parse_schx_controls, resolve_knobs  # noqa: E402
-from param_train import _schx_input_v0dbfs, _input_level_dbu  # noqa: E402
+from input_level import _schx_input_v0dbfs, _input_level_dbu  # noqa: E402
 
 from capture_chain import (add_cli_args as _cc_add_cli_args, resolve as _cc_resolve,  # noqa: E402
                            cache_tag)

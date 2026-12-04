@@ -26,8 +26,9 @@ Example — full boutique dual-channel amp clean pipeline:
         --mmap --epochs 200
 """
 
-import argparse, csv, json, math, os, platform, re, shutil, subprocess, sys, time, tomllib
+import argparse, csv, importlib.util, json, math, os, platform, re, shutil, subprocess, sys, time, tomllib
 from capture_chain import add_cli_args as _cc_add_cli_args, resolve as _cc_resolve
+import cpu_trainer
 from datetime import datetime
 from pathlib import Path
 
@@ -47,7 +48,7 @@ from gen_dataset_from_schx import check_oracle, latest_rows
 # argparse dests whose config values are filesystem paths (argparse's type=Path is
 # only applied to CLI strings, not to set_defaults values, so we convert here).
 _CONFIG_PATH_DESTS = {"dataset_dir", "nam_output", "checkpoint_dir", "release_dir",
-                      "log", "schx", "input", "resume", "workspace", "pedal_dir"}
+                      "log", "schx", "input", "resume", "workspace", "pedal_dir", "pnam_train"}
 
 
 # Where each artifact lands under --workspace. A run produces files from four different
@@ -424,7 +425,7 @@ def env_info():
     return ["?", "?", "?"]
 
 
-def hw_info():
+def hw_info(probe_torch=True):
     """(cpu_model, logical_cores, accelerator) — best-effort, cross-platform
     (Linux /proc/cpuinfo, macOS sysctl; GPU/MPS via the venv's torch)."""
     system = platform.system()
@@ -442,6 +443,9 @@ def hw_info():
                 cpu = r.stdout.strip()
     except Exception:
         pass
+
+    if not probe_torch:
+        return cpu, os.cpu_count(), "none (CPU trainer)"
 
     # Accelerator actually available to the training interpreter.
     code = ("import torch\n"
@@ -531,20 +535,28 @@ def reproduce_command(args, repeats=None, have_config=False):
     `repeats` is the DERIVED value from main(); falls back to args.repeats only when a
     caller has none to give.
     """
+    trainer = getattr(args, "trainer", "torch")
     if have_config:
         # The config sits next to this script in the release; $0 makes it location-independent.
-        return "\n".join([
-            'HIP_VISIBLE_DEVICES=0 "$PY" run_pipeline.py \\',
-            '    --config         "$(cd "$(dirname "$0")" && pwd)/config.toml" \\',
-            f'    --dataset-dir    "{portable(args.dataset_dir)}" \\',
-            f'    --nam-output     "{portable(args.nam_output)}" \\',
+        # --trainer is repeated because it may have come from the command line.
+        extra = [f'    --trainer        {trainer}'] if trainer != "torch" or getattr(args, "trainer_explicit", False) else []
+        return " \\\n".join([
+            'HIP_VISIBLE_DEVICES=0 "$PY" run_pipeline.py',
+            '    --config         "$(cd "$(dirname "$0")" && pwd)/config.toml"',
+            f'    --dataset-dir    "{portable(args.dataset_dir)}"',
+            f'    --nam-output     "{portable(args.nam_output)}"',
             f'    --checkpoint-dir "{portable(args.checkpoint_dir)}"',
+            *extra,
         ])
     c = ['HIP_VISIBLE_DEVICES=0 "$PY" run_pipeline.py \\',
          f'    --dataset-dir    "{portable(args.dataset_dir)}" \\',
          f'    --nam-output     "{portable(args.nam_output)}" \\',
          f'    --checkpoint-dir "{portable(args.checkpoint_dir)}" \\',
          f'    --backend {args.backend} \\']
+    if trainer != "torch":
+        c.append(f'    --trainer {trainer} \\')
+        if getattr(args, "pnam_train", None):
+            c.append(f'    --pnam-train "{portable(args.pnam_train)}" \\')
     if args.schx:          c.append(f'    --schx "{portable(args.schx)}" \\')
     if args.circuit:       c.append(f'    --circuit "{args.circuit}" \\')
     # QUOTED: knob names routinely contain spaces ("OR Gain", "Or Master"), so an
@@ -698,10 +710,18 @@ def build_release(args, fh, timings=None, repeats=None):
     ])
     if timings:
         timing_md += f"\n- **Total (timed steps)**: {fmt_dur(sum(timings.values()))}"
-    cpu, cores, gpu = hw_info()
+    cpu_path = getattr(args, "trainer", "torch") == "cpu"
+    cpu, cores, gpu = hw_info(probe_torch=not cpu_path)
 
     # --- provenance ---
-    py, tv, hip = env_info()
+    if cpu_path:
+        env_line = (f"- Python {platform.python_version()}; training by {cpu_trainer.BINARY} (C++, CPU), "
+                    "PyTorch not used for training")
+        skipped_md = "\n\n## Not produced by the CPU trainer path\n" + "\n".join(f"- {s}" for s in cpu_trainer.SKIPPED_STEPS)
+    else:
+        py, tv, hip = env_info()
+        env_line = f"- Python {py}, PyTorch {tv} (HIP {hip})"
+        skipped_md = ""
     repo_rev = git_rev(HERE)
     schx_repo_rev = git_rev(args.schx.parent) if args.schx else None
     knob_spec = args.knobs or "(none)"
@@ -713,7 +733,7 @@ def build_release(args, fh, timings=None, repeats=None):
                  for _role, disp, row in tiers]
         best_line = "; ".join(parts)
 
-    widths_desc = args.widths or "3,5,8"  # matches param_train.py's own default
+    widths_desc = args.widths or ("4,8" if cpu_path else "3,5,8")
 
     renderer_line = ""
     try:
@@ -747,7 +767,7 @@ Full per-epoch ESR history: `metrics.csv`.
 - Accelerator: {gpu}
 
 ## Environment
-- Python {py}, PyTorch {tv} (HIP {hip})
+{env_line}
 - Repo `parametric-nam` @ {repo_rev}
 - Schematic repo @ {schx_repo_rev}
 - Schematic: `{args.schx.name if args.schx else '(cpp backend)'}`{renderer_line}
@@ -763,7 +783,7 @@ Full per-epoch ESR history: `metrics.csv`.
 ## Training
 - slimmable ({args.widths or '4,8'}ch), FiLM conditioning
 - epochs {args.epochs}, repeats {args.repeats}, crop_len {args.crop_len}, batch {args.batch_size}, lr {args.lr}, seed {args.seed}
-- {best_line}
+- {best_line}{skipped_md}
 
 ## Replicate
 Run `./reproduce.sh`.
@@ -852,12 +872,14 @@ def check_missing_combinations(dataset_dir: Path, fh, allow_missing: bool) -> No
 
 
 def build_train_cmd(args, dataset_dir, epochs, steps_per_epoch_arg):
-    """The param_train.py invocation for the training step. Pulled out of main() so the
+    """The training invocation: param_train.py, or pnam-train (--trainer cpu), which takes the same option names;
+    main() has already refused the options it lacks. Pulled out of main() so the
     flag-forwarding logic (easy to silently break when adding a new pipeline flag -- see the
     --amp comment below for a real incident) is directly testable without running an actual
     dataset-gen + train pipeline."""
+    head = [args.pnam_train_bin] if getattr(args, "trainer", "torch") == "cpu" else [PYTHON, TRAIN]
     train_cmd = [
-        PYTHON, TRAIN,
+        *head,
         "--dataset",         dataset_dir,
         "--output",          args.nam_output,
         "--checkpoint-dir",  args.checkpoint_dir,
@@ -1240,6 +1262,13 @@ def main():
                         "separate from the fp16-overflow/nan issue it was chosen to fix -- see "
                         "param_train.py --help). Forwarded to param_train.py; pass --amp bf16 "
                         "or fp16 to opt into mixed precision.")
+    g.add_argument("--trainer",        choices=["torch", "cpu"], default="torch",
+                   help="torch (default): param_train.py. cpu: pnam-train, a standalone C++ CPU trainer; it implements "
+                        "only part of the training options (an unsupported one stops the run before anything starts) and "
+                        "writes no per-combination ESR or .pt checkpoints. Settable as `trainer` in a config.")
+    g.add_argument("--pnam-train",     type=Path, default=None, metavar="PATH",
+                   help="cpu trainer: the pnam-train binary (default: $PNAM_TRAIN, then pnam-train on PATH); "
+                        "settable as `pnam_train` in a config.")
     g.add_argument("--no-miopen",      action="store_true",
                    help="ROCm only: train without MIOpen convolutions (see param_train.py --help). "
                         "Forwarded to param_train.py.")
@@ -1312,6 +1341,19 @@ def main():
     _cli = set(sys.argv[1:])
     args.epochs_explicit  = any(a == "--epochs"  or a.startswith("--epochs=")  for a in _cli)
     args.repeats_explicit = any(a == "--repeats" or a.startswith("--repeats=") for a in _cli)
+    args.trainer_explicit = any(a == "--trainer" or a.startswith("--trainer=") for a in _cli)
+
+    # Everything the CPU trainer cannot do is refused here, before any dataset work.
+    if args.trainer not in ("torch", "cpu"):   # argparse does not check a value that came from the config
+        ap.error(f"trainer must be torch or cpu, not {args.trainer!r}")
+    if args.trainer == "cpu" and not args.skip_train:
+        refused = cpu_trainer.unsupported_options(args)
+        if refused:
+            ap.error("--trainer cpu cannot do this run:\n  " + "\n  ".join(refused))
+        try:
+            args.pnam_train_bin = cpu_trainer.find_binary(args.pnam_train)
+        except ValueError as e:
+            ap.error(str(e))
 
 
     # --workspace is MANDATORY (2026-09-10) -- not enforced via argparse's own required=True,
@@ -1732,6 +1774,9 @@ def main():
                                         int(round(steps_per_epoch)))
             timings["train"] = stream_run(train_cmd, fh, "Training")
 
+        if args.trainer == "cpu":
+            log("CPU trainer: these are SKIPPED (not produced): " + "; ".join(cpu_trainer.SKIPPED_STEPS) + ".", fh)
+
         # ------------------------------------------------------------------
         # Post-training: scan the published .nam for the FiLM/LeakyReLU runaway instability.
         #
@@ -1757,6 +1802,10 @@ def main():
             elif not Path(args.nam_output).exists():
                 log(f"Skipping post-training FiLM-runaway scan: {args.nam_output} does not exist.",
                     fh)
+            elif args.trainer == "cpu" and importlib.util.find_spec("torch") is None:
+                # without this the scan's ImportError exits 1, which reads as "flagged windows"
+                log("SKIPPED post-training FiLM-runaway scan: it needs PyTorch, which this Python does not have. "
+                    "Run scan_film_runaway.py on the exported model where PyTorch is installed.", fh)
             else:
                 section("Post-training — FiLM Runaway Scan", fh)
                 log("Scanning the exported model for the FiLM/LeakyReLU runaway instability "

@@ -1297,6 +1297,24 @@ python param_train.py --dataset <ds> --output <model.param.nam> --checkpoint-dir
   — that same run improved its all-time-best ESR on both tiers as late as its 6th 50-epoch
   cycle (~9 hours of wall time in), so don't read an early plateau as convergence.
 
+## `run_pipeline.py --trainer cpu` — train with `pnam-train`
+
+`--trainer torch` (default) trains with `param_train.py`. `--trainer cpu` trains with `pnam-train`, a standalone C++ CPU
+trainer that is not part of this repository. It takes the same option names, reads the same dataset and writes the same
+`.param.nam` files and `metrics.csv`. The binary is `--pnam-train PATH` (config: `pnam_train`), else `$PNAM_TRAIN`, else
+`pnam-train` on `PATH`; the config key for the choice is `trainer = "cpu"`.
+
+* **Refused before anything runs** (it does not implement them): `--knob-boost` (also a `[knob-boost]` table),
+  `--per-tier-clip`, `--spectral-norm`, `--lora-rank`, `--cond-hidden`, `--init-from`, `--param-sensitivity`,
+  `--no-miopen`, `--amp` other than `off`, `--device` other than `auto`/`cpu`, `--widths` other than `4,8`,
+  `--crop-len` below 2048, `--steps-per-epoch 0`, and `--resume` from a `.pt` file (its checkpoints are `.ckpt`).
+* **Not produced:** the per-combination ESR report, the parameter sensitivity and export round-trip checks, and `.pt`
+  checkpoints, so `release_run.sh`, `export_checkpoint.py` and `checkpoint_infer.py` cannot be used on such a run. The
+  log and the release `MANIFEST.md` say so.
+* **PyTorch:** the pipeline does not import it for this path. The post-training FiLM-runaway scan
+  (`--film-reference`) still needs it and is reported as skipped without it. `oracle_check.py`, preflight and
+  generation do not need it.
+
 ## `checkpoint_infer.py` — inference from a training checkpoint (Python, no C++)
 
 ```bash
