@@ -806,6 +806,45 @@ else
   STABILITY_NOTE="scanned clean against $(basename "$STABILITY_REF") on every trained combination"
 fi
 
+# ---------------------------------------------------------------------------
+# 5.6 STRICT GATE (docs/release-criterion.md). Limiter OFF, every tier, every trained corner,
+# both reference clips: a model fails if any raw output window exceeds 1.0. The release rule
+# is that a model which passes only with the output limiter on has failed, so the limiter is
+# disabled here regardless of what the bundle declares. Same --skip-stability override as 5.5.
+# Exit status 2 from strict_gate.py means it could not run (no trained grid, bad bundle); that
+# is a refusal, not a pass.
+# ---------------------------------------------------------------------------
+STRICT_REFS=("$HERE/reference/film_runaway_reference.wav" "$HERE/reference/film_runaway_reference_v2.wav")
+if [ "$stability" -eq 0 ]; then
+  echo "==> STRICT GATE SKIPPED (--skip-stability) -- this bundle is NOT known to be strict-stable"
+  STRICT_NOTE="not run (--skip-stability)"
+else
+  for r in "${STRICT_REFS[@]}"; do
+    if [ ! -f "$r" ]; then
+      echo "==> strict gate: reference clip missing: $r" >&2
+      echo "    Refusing to pass a bundle as strict-stable without both clips. Use --skip-stability" >&2
+      echo "    to publish anyway, deliberately." >&2
+      exit 1
+    fi
+  done
+  echo "==> strict gate: limiter off, $(basename "${STRICT_REFS[0]}") + $(basename "${STRICT_REFS[1]}"), every trained corner ..."
+  STRICT_OUT="$TMPD/strict.txt"
+  strict_rc=0
+  "$PY_BIN" "$HERE/strict_gate.py" --nam "$STAGE/${PREFIX}_optimal.param.nam" \
+      --reference "${STRICT_REFS[0]}" --reference "${STRICT_REFS[1]}" > "$STRICT_OUT" 2>&1 || strict_rc=$?
+  sed 's/^/    /' "$STRICT_OUT" | tail -40
+  case "$strict_rc" in
+    0) echo "==> strict gate PASSED -- every trained corner, both clips, limiter off"
+       STRICT_NOTE="strict gate passed (limiter off, both reference clips, every trained corner)" ;;
+    1) echo "==> STRICT GATE FAILED: raw output exceeds 1.0 at a trained combination with the" >&2
+       echo "    limiter off. A model that needs the limiter to pass has failed (release criterion)." >&2
+       echo "    To publish regardless, re-run with --skip-stability." >&2
+       exit 1 ;;
+    *) echo "==> STRICT GATE could not run (exit $strict_rc) -- see the output above." >&2
+       exit 1 ;;
+  esac
+fi
+
 echo "==> bundle ready at $STAGE:"
 ls -1 "$STAGE" | sed 's/^/      /'
 
