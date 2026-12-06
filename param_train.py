@@ -821,7 +821,10 @@ class ParametricA2(nn.Module):
             param_defs.append(entry)
         has_lora = self.lora_rank > 0
         has_cond = self.cond_enc is not None
-        has_bound = self.gamma_bound != 0 or self.beta_bound > 0
+        # Schema 4 carries either FiLM soft bounds or the activation bound (or both). An activation-only
+        # model must still be tagged 4: the reader refuses activation_bound under any lower schema.
+        has_film_bound = self.gamma_bound != 0 or self.beta_bound > 0
+        has_bound = has_film_bound or self.act_bound > 0
         has_limit = self.out_ceiling > 0
         if has_limit:
             schema_version = K_PARAM_SCHEMA_VERSION_LIMIT
@@ -869,10 +872,10 @@ class ParametricA2(nn.Module):
                 "output": "concat",           # cond = [params, mlp(params)]
                 "cond_size": self.cond_enc.out_dim,
             }
-        if has_bound:
+        if has_film_bound:
             parametric_config["film_bound"] = {
                 "gamma": self.gamma_bound,    # gamma = 1 + G*tanh((raw-1)/G); 0 = unbounded;
-                                              # <0 = positive-only sigmoid form (Python readers only)
+                                              # <0 = positive-only sigmoid form (C++ reader, schema 4, too)
                 "beta": self.beta_bound,      # beta  = B*tanh(raw/B);         0 = unbounded
             }
         if self.act_bound > 0:
