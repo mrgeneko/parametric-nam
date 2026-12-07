@@ -92,9 +92,9 @@ release criterion should be decided explicitly.
 
 ## Code caveats
 
-- On `main`, `parametric_ctor_kwargs` in `param_train.py` drops `activation_bound`. `scan_film_runaway.py`,
-  `checkpoint_infer.py` and `release_run.sh` run from `main` therefore evaluate act-bound models as if the
-  act-bound were absent. Any result for act-bound models must come from `act-bound-and-new-data` or later.
+- Before PR #1, `main`'s `parametric_ctor_kwargs` in `param_train.py` dropped `activation_bound`, so
+  `scan_film_runaway.py`, `checkpoint_infer.py` and `release_run.sh` evaluated act-bound models as if the
+  act-bound were absent. `main` at `e1e0d86` or later includes the fix.
 - Encoder-off evaluations were first run from `main` by mistake. Those outputs were discarded and redone
   from the snapshot of this branch. The earlier bounded and no-bounds evaluations ran before the switch to
   `main` (Dec 3, 20:08) and are unaffected.
