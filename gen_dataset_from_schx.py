@@ -165,6 +165,7 @@ def _acm_circuit_problem(schx: str) -> str:
 
 
 from acm_knobs import acm_folded_lead_in, acm_knob_args, acm_switch_value  # noqa: E402  (shared with the probes)
+from make_training_signal import ensure_default_input
 
 
 def _acm_args(schx: str, input_wav, out_wav, oversample: int, iterations: int, params: str, speaker: str = None,
@@ -3404,6 +3405,7 @@ def main():
     if not args.input:
         ap.error("--input <wav> is required")
 
+    ensure_default_input(args.input)
     in_wav = Path(args.input)
     if not in_wav.exists():
         ap.error(f"input WAV not found: {in_wav}")

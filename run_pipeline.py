@@ -22,7 +22,7 @@ Example — full boutique dual-channel amp clean pipeline:
         --range clean_master=0.1,0.3,0.5,0.7,0.9 \\
         --fixed-params "Rock=0" \\
         --speaker S1 \\
-        --input examples/T3K-sweep-v3.wav \\
+        --input examples/training_signal_v1.wav \\
         --mmap --epochs 200
 """
 
@@ -44,6 +44,7 @@ DEFAULT_STEPS_PER_EPOCH = 50
 TRAIN   = HERE / "param_train.py"
 
 from gen_dataset_from_schx import check_oracle, latest_rows
+from make_training_signal import ensure_default_input
 
 # argparse dests whose config values are filesystem paths (argparse's type=Path is
 # only applied to CLI strings, not to set_defaults values, so we convert here).
@@ -1323,6 +1324,7 @@ def main():
         ap.set_defaults(**load_config(_cfg_ns.config))
 
     args = ap.parse_args()
+    ensure_default_input(args.input)
     # Bound unconditionally so every downstream reader has a value. It is REASSIGNED below
     # when target-steps derives it; without this initialiser the derived value is unbound on
     # paths that skip that branch (--release-only, target-steps unset), and build_release

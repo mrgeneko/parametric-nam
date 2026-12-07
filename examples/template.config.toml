@@ -9,8 +9,9 @@
 
 schx       = "path/to/your-circuit.schx"   # a LiveSPICE circuit, yours or one you have the rights to use
 
-input      = "examples/T3K-sweep-v3.wav"   # NOT bundled -- download it first, see README
-                                       # sweep/DI. A good one covers the top of the band
+input      = "examples/training_signal_v1.wav"   # synthesized on first use (make_training_signal.py)
+                                       # Or any 48 kHz sweep/DI, e.g. T3K-sweep-v3.wav
+                                       # (see README). A good one covers the top of the band
                                        # (real playing alone rarely does) and includes real
                                        # transient attacks, not just steady tones.
 backend    = "livespice"

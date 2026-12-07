@@ -16,15 +16,22 @@ step, and square bursts that start abruptly) is placed at even intervals, so tha
 
 Each segment draws its own peak level, from near silence to full scale. No recorded audio is used.
 
+This is the pipeline's default input. The tools write it to examples/training_signal_v1.wav the first time they need it;
+any other 48 kHz sweep or DI recording can be passed instead. The same machine always writes the same bytes; another
+platform can differ by a rounding step, so a run spread over several machines should send them one copy (--sync-file).
+
 usage: make_training_signal.py OUT.wav [--minutes 3.17] [--seed 1]
 """
 import argparse
+import os
+from pathlib import Path
 
 import numpy as np
-import soundfile as sf
+from scipy.io import wavfile
 from scipy.signal import butter, lfilter, sosfilt
 
 SR = 48000
+DEFAULT_INPUT = "examples/training_signal_v1.wav"  # the version in the name changes whenever the audio does
 # share of the total length given to each kind of segment
 SHARES = {"sweeps": 0.13, "noise": 0.19, "strings": 0.40, "tones": 0.17, "transients": 0.09, "silence": 0.02}
 
@@ -221,6 +228,20 @@ def training_signal(minutes=3.17, seed=1):
     return np.clip(x[:total], -0.99, 0.99).astype(np.float32)
 
 
+def ensure_default_input(path):
+    """Write the default input if `path` names it and it does not exist yet; any other path is left alone."""
+    if path is None:
+        return
+    p = Path(path).expanduser()
+    if p.exists() or p.resolve() != (Path(__file__).resolve().parent / DEFAULT_INPUT).resolve():
+        return
+    p.parent.mkdir(parents=True, exist_ok=True)
+    partial = p.with_name(f"{p.stem}.{os.getpid()}.part.wav")  # parallel jobs may arrive together
+    wavfile.write(partial, SR, training_signal())
+    os.replace(partial, p)
+    print(f"Wrote the default training input to {p}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("out")
@@ -228,7 +249,7 @@ def main():
     parser.add_argument("--seed", type=int, default=1)
     args = parser.parse_args()
     x = training_signal(args.minutes, args.seed)
-    sf.write(args.out, x, SR, subtype="FLOAT")
+    wavfile.write(args.out, SR, x)  # float32; unlike libsndfile, stamps no time into the file
     print(f"{args.out}: {len(x) / SR:.1f} s, peak {np.max(np.abs(x)):.2f}, "
           f"rms {20 * np.log10(np.sqrt(np.mean(x.astype(float) ** 2))):.1f} dBFS")
 
