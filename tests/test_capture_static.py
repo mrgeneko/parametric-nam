@@ -8,6 +8,8 @@ using the identical derivation (_schx_input_v0dbfs + _input_level_dbu).
 import json
 from pathlib import Path
 
+import pytest
+
 import capture_static
 
 # A minimal schx with a Circuit.Input carrying V0dBFS -- just enough structure for
@@ -110,3 +112,49 @@ def test_patch_input_level_dbu_leaves_weights_and_architecture_untouched(tmp_pat
     assert after["weights"] == before["weights"]
     assert after["architecture"] == before["architecture"]
     assert after["sample_rate"] == before["sample_rate"]
+
+
+# --trainer cpu: run_pnam_train against a stand-in binary that speaks the --progress json protocol.
+_FAKE_PNAM = """#!/usr/bin/env python3
+import json, sys, time
+from pathlib import Path
+a = sys.argv[1:]
+opt = lambda name: a[a.index(name) + 1]
+say = lambda **e: print(json.dumps(e), flush=True)
+if opt("--widths") == "9":
+    say(event="error", message="boom")
+    sys.exit(1)
+stop, epoch = Path(opt("--checkpoint-dir")) / "STOP", 0
+while epoch < int(opt("--epochs")) and not stop.exists():
+    epoch += 1
+    esr = [0.1 / epoch, 0.01 / epoch]
+    say(event="epoch", epoch=epoch, best_esr=esr)
+    time.sleep(0.2)
+Path(opt("--output")).write_text("{}")
+say(event="done", epoch=epoch, best_esr=esr)
+"""
+
+
+def _run_fake(tmp_path, widths, **kw):
+    import numpy as np
+    import soundfile as sf
+    fake = tmp_path / "pnam-train"
+    fake.write_text(_FAKE_PNAM)
+    fake.chmod(0o755)
+    wav = tmp_path / "x.wav"
+    sf.write(str(wav), np.zeros(48000 * 20, dtype="float32"), 48000, subtype="FLOAT")
+    return capture_static.run_pnam_train(
+        str(fake), wav, wav, tmp_path / "work", tmp_path / "work" / "m.nam", widths,
+        max_epochs=30, min_epochs=3, val_seconds=2.0, **kw)
+
+
+def test_cpu_trainer_stops_when_every_width_reaches_the_threshold(tmp_path):
+    r = _run_fake(tmp_path, [4, 8], threshold_esr=0.02)   # the narrow width gets there at epoch 5
+    assert r["stopped_early"] and 5 <= r["epochs"] < 30
+    assert r["best_esr"] == r["best_esr_per_width"][4] <= 0.02
+    assert not (tmp_path / "work" / "checkpoints" / "STOP").exists()
+
+
+def test_cpu_trainer_failure_reports_the_trainers_message(tmp_path):
+    with pytest.raises(SystemExit, match="boom"):
+        _run_fake(tmp_path, [9])

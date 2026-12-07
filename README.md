@@ -307,7 +307,7 @@ Full per-script reference (usage, flags, design rationale) lives in
 | `render_ngspice_deck.py` | Render a hand-written ngspice deck's knob sweep |
 | `render_ltspice_deck.py` | Render an LTspice deck's knob sweep |
 | `gen_dataset_from_captures.py` | Build a dataset from real hardware captures, no `.schx` needed |
-| `capture_static.py` | Capture a *static* (non-parametric) NAM at one fixed knob setting via the official upstream `neural-amp-modeler` trainer |
+| `capture_static.py` | Capture a *static* (non-parametric) NAM at one fixed knob setting of an `.acmod` or `.schx`, trained on the CPU by `pnam-train` (default) or by the upstream `neural-amp-modeler` trainer (`--trainer nam`) |
 | `param_train.py` | Train a parametric NAM |
 | `merge_tiers.py` | Assemble a multi-tier `SlimmableContainer .param.nam` from one or more existing `.param.nam` files' submodels |
 | `checkpoint_infer.py` | Inference (Python, no C++), from a training checkpoint, multiple knob-setting `--params` sets per run |

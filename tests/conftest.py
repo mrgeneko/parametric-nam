@@ -58,3 +58,10 @@ def _isolate_ssh_target(tmp_path, monkeypatch):
     ssh_target.reset()
     yield
     ssh_target.reset()
+
+
+# The few tests that need neural-amp-modeler (a dev dep) find it in its own checkout's venv. Appended, so this
+# environment's packages still come first.
+from pathlib import Path as _Path  # noqa: E402
+
+sys.path.extend(str(p) for p in (_Path.home() / "work" / "neural-amp-modeler" / "venv" / "lib").glob("python*/site-packages"))
