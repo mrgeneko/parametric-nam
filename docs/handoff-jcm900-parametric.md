@@ -10,6 +10,8 @@ numbers. Verify any path or branch before relying on it: state changes between s
   Sensitivity, Master Volume B) at width 4 that does not run away (volume spikes, peaks into the
   thousands on some high-drive inputs) and has good ESR.
 - Status: research phase, nothing released. No model has shipped, so no schema bump is needed.
+- Release candidate (decided by the user): encoder-on, seed 62 (`jcm900_g_w4_act16_s62`,
+  file `jcm900_g_w4_act16_s62.best_full.param.nam`). Recorded Dec 7, 2026.
 - Open decisions are listed in section 9. Do not train, push, or commit without the user's approval.
 
 ## 2. Repositories, branches, worktrees
@@ -172,9 +174,9 @@ Raw output: set `m.out_ceiling = 0`. Limited: restore it. Inputs in float32, sha
    fix from `act-bound-and-new-data`, or pick one branch for all future work. Ask the user first.
 2. **Set the release criterion in writing**: strict gate (limiter off, both clips) plus the existing stability gate.
    The user has said a model that needs the limiter to pass has failed.
-3. **Choose the release model**. Candidates: encoder-on seed 62 (lowest bounded ESR, passes strict gate on
-   both clips), or an encoder-off seed (passes strict gate on 8 of 8 sweeps, worse ESR). This is a trade-off the
-   user must decide.
+3. **Release candidate: decided.** Encoder-on seed 62 (see section 1). Passes the strict gate on both
+   clips (peaks ~0.85) and the existing stability scan (0.851, clean). Encoder-off is the fallback
+   if runaway robustness is later judged more important than ESR. Revisit only with the user.
 4. **Test the limiter at the knee**: 343-corner sweep on limelight.wav, and a hotter real DI recording if one exists.
 5. **Gate stimulus**: the reference clip is bright (centroid 8.9 kHz); spikes vanish with a 4 kHz lowpass.
    Decide whether they matter for real playing; if so, build a guitar-realistic gate clip.
