@@ -37,7 +37,7 @@ WHERE the worst was. "All knobs at max" is not reliably the stiff setting: the r
 is ReverseLinear, so all-max is MINIMUM drive.
 
 Usage:
-    ./measure_truncation.py --input examples/T3K-sweep-v3.wav \
+    ./measure_truncation.py --input examples/training_signal_v1.wav \
         --config ../parametric-nam-models/pedals/mypedal/config.toml
 
 `--config` is the same TOML `run_pipeline.py`/`grid_adequacy.py` take (schx + knobs come straight
@@ -47,7 +47,7 @@ re-deriving the shared oversample floor, or auditing every device after a measur
 change; see internal engineering notes) and is just as easy from the outside:
 
     for f in ../parametric-nam-models/*/*/config.toml*; do
-        ./measure_truncation.py --input examples/T3K-sweep-v3.wav --config "$f"
+        ./measure_truncation.py --input examples/training_signal_v1.wav --config "$f"
     done
 
 RESUMING AN INTERRUPTED RUN (--checkpoint).
@@ -87,6 +87,7 @@ import numpy as np
 import soundfile as sf
 
 from gen_dataset_from_schx import _livespice_batch, check_oracle, write_probe_clip
+from make_training_signal import ensure_default_input
 
 
 def esr_terms(a: np.ndarray, b: np.ndarray, lead_n: int, sr: int) -> tuple[float, float]:
@@ -633,6 +634,7 @@ def main() -> None:
                          "candidates/ref_os disagreement -- each of which would otherwise "
                          "yield a silently wrong table.")
     args = ap.parse_args()
+    ensure_default_input(args.input)
 
     cands = tuple(int(c) for c in args.candidates.split(","))
     if max(cands) >= args.ref_os:

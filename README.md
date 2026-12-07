@@ -69,10 +69,15 @@ exists for, and it needs two things the clone does not bring:
 
 1. **The oracle** (`livespice-cli`) — a small public sibling repo that simulates the circuit.
    Needs the .NET SDK to build.
-2. **An input file** — download `T3K-sweep-v3.wav`, the standard TONE3000 capture sweep, from
-   **<https://www.tone3000.com/create/capture>** into `examples/`. You can substitute your own
-   sweep or DI recording; a good one covers the top of the band and contains sharp attacks
-   rather than only steady tones.
+2. **An input file** — nothing to download. The default, `examples/training_signal_v1.wav`, is
+   synthesized by `make_training_signal.py` the first time a tool needs it: about three minutes
+   of sweeps, noise, plucked-string tones and hard transients, with no recorded audio.
+   You can pass any other 48 kHz sweep or DI recording with `--input` instead, for example
+   `T3K-sweep-v3.wav`, the standard TONE3000 capture sweep from
+   **<https://www.tone3000.com/create/capture>**. A good file covers the top of the band and
+   contains sharp attacks rather than only steady tones. One exception: **recordings of real
+   hardware** must be paired with the file you actually played through the device, so
+   `gen_dataset_from_captures.py` asks for `--input` there.
 
 ```bash
 git clone https://github.com/mrgeneko/parametric-nam
