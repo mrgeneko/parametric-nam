@@ -71,6 +71,34 @@ def _alive(pid: int) -> bool:
     return "Z" not in _proc_state(pid)
 
 
+def _group_has_live_members(pgid: int) -> bool:
+    """True if any process in the group is still running (zombies do not count).
+
+    os.killpg(pgid, 0) succeeds while a zombie is the group's only member, so it would report a
+    stop that did its job as a survivor. On Linux, read /proc and look for a non-zombie member.
+    Elsewhere, fall back to the signal probe."""
+    try:
+        os.killpg(pgid, 0)
+    except (ProcessLookupError, PermissionError):
+        return False
+    if not sys.platform.startswith("linux"):
+        return True
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = (entry / "stat").read_text()
+        except OSError:
+            continue  # exited between listing and reading
+        # Format: "pid (comm) state ppid pgrp ..."; comm may contain spaces or parens, so split
+        # after the LAST ')'.
+        fields = stat[stat.rfind(")") + 2:].split()
+        state, pgrp = fields[0], int(fields[2])
+        if pgrp == pgid and state != "Z":
+            return True
+    return False
+
+
 def _proc_state(pid: int) -> str:
     """Process state flags ('Z' for zombie), '' if unknown. Best effort, never raises."""
     try:
@@ -191,11 +219,8 @@ def cmd_stop(args, _passthrough):
 
     time.sleep(1)
     survivors = []
-    try:
-        os.killpg(pgid, 0)
+    if _group_has_live_members(pgid):
         survivors.append(pgid)
-    except (ProcessLookupError, PermissionError):
-        pass
     if survivors:
         print(f"WARNING: process group {pgid} still present after SIGKILL -- inspect by hand")
         return 3
