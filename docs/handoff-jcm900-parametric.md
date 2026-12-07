@@ -10,13 +10,15 @@ numbers. Verify any path or branch before relying on it: state changes between s
   Sensitivity, Master Volume B) at width 4 that does not run away (volume spikes, peaks into the
   thousands on some high-drive inputs) and has good ESR.
 - Status: research phase, nothing released. No model has shipped, so no schema bump is needed.
+- Release candidate (decided by the user): encoder-on, seed 62 (`jcm900_g_w4_act16_s62`,
+  file `jcm900_g_w4_act16_s62.best_full.param.nam`). Recorded Dec 7, 2026.
 - Open decisions are listed in section 9. Do not train, push, or commit without the user's approval.
 
 ## 2. Repositories, branches, worktrees
 
 | Location | What it is | State |
 |---|---|---|
-| `/Users/gene/work/parametric-nam` | Trainer repo (`param_train.py`, `scan_film_runaway.py`, `release_run.sh`, `per_combo_esr.py`, `checkpoint_infer.py`) | Checked out on **`main`** (user switched it Dec 3 20:08). `main` LACKS the act-bound code. |
+| `/Users/gene/work/parametric-nam` | Trainer repo (`param_train.py`, `scan_film_runaway.py`, `release_run.sh`, `per_combo_esr.py`, `checkpoint_infer.py`) | Checked out on **`main`**, up to date. Includes the act-bound code, strict gate and release criterion (PR #1, merged at `e1e0d86`). |
 | same repo, branch `act-bound-and-new-data` | The act-bound code. Commits `5e7bb27` (act-bound, overshoot penalty, options), `6f0c779` (loud-attack data, second gate clip `reference/film_runaway_reference_v2.wav`) | Ahead of `8e3b2a6`. Not pushed. |
 | `/Users/gene/work/parametric-nam-results` (git worktree, branch `results-encoder-stability`) | Worktree from `act-bound-and-new-data` | Commit `48da49e` adds `docs/jcm900-parametric-results.md`. This handoff doc may be uncommitted here. |
 | `/Users/gene/work/tmp/trainer_actbound` | `git archive` snapshot of `act-bound-and-new-data` (NOT a git repo) | Used to run training and all act-bound evaluations and scans. Has `reference/` with both gate clips. |
@@ -24,7 +26,7 @@ numbers. Verify any path or branch before relying on it: state changes between s
 | `/Users/gene/work/NeuralAmpModelerCore` | C++ core fork | READ ONLY here. Reader supports schema 1 only (`kMaxParametricSchemaVersion = 1`). |
 
 Rule: an evaluation or scan must use `trainer_actbound` (or any checkout of `act-bound-and-new-data`).
-Using `main` silently ignores `activation_bound`. This already caused invalid results once.
+Before PR #1, `main` silently ignored `activation_bound`, which caused invalid results once. Since `e1e0d86`, `main` reads it. Check that `main` contains `e1e0d86` before trusting evaluations.
 
 Python: use `/Users/gene/work/parametric-nam/.venv/bin/python` for all trainer and eval scripts. Run
 scripts with the snapshot directory as cwd. Use `python -I` only for reading untrusted files.
@@ -39,15 +41,15 @@ scripts with the snapshot directory as cwd. Use `python -I` only for reading unt
   window peak AND > 3 V. Needs `dataset_params.csv` and `dataset_config.json` (with `input.peak`) beside the
   `.nam`. Without them it scans a 0/1 hypercube and reports extrapolation as instability.
 - `release_run.sh`. Runs the stability gate at step 5.5 (`STABILITY_REF` defaults to
-  `reference/film_runaway_reference.wav`). Also runs on `main`, which is currently wrong for act-bound models.
+  `reference/film_runaway_reference.wav`). Runs on `main` since PR #1, which includes the loader fix.
 - `per_combo_esr.py --checkpoint ckpt/best.pt --dataset <ds> --tier full [--max-s S] -o out.csv`.
   Writes `Preamp Volume,Gain Sensitivity,Master Volume B,esr` rows. `--max-s 248.1` for the 248 s recording.
-- `checkpoint_infer.py`. Loads checkpoints; passes `act_bound` (missing on `main`).
+- `checkpoint_infer.py`. Loads checkpoints; passes `act_bound` (on `main` since PR #1).
 - `film_check/` scripts (in `/Users/gene/work/tmp/film_check/`):
   - `run_tier_sweep.sh MODEL WIDTH`: strict gate sweep, 8 chunks. Prints one `=== chunk N` block per chunk.
     Uses `GATE_REF` env to choose the clip. It hides stderr, so a failed run shows `0/8 chunks`, not an error.
   - `onoff_tier.py`: one chunk. It imports `scan_film_runaway` from `/Users/gene/work/parametric-nam`
-    (main), so this copy in `film_check/` is WRONG for act-bound models. Use `film_check_ab/` instead.
+    (main, which has the act-bound fix since PR #1). `film_check_ab/` imports the snapshot and also works.
   - `film_check_ab/`: copies of `onoff_tier.py` and `run_tier_sweep.sh` that import from the snapshot. Use these.
   - `gate.py LOG...`: prints PASS or FAIL per log (ceiling 1.0, needs all 8 chunks).
 - `compare.py` (in `/Users/gene/work/tmp/jcm900_cond32/eval/`): `compare.py NAME BASE.csv RUN.csv ...`,
@@ -64,7 +66,7 @@ scripts with the snapshot directory as cwd. Use `python -I` only for reading unt
   343 cells on a 7x7x7 grid (knob values 0.1, 0.25, ..., 1.0 per the bounds in config.json; the trainer normalizes knobs to 0-1).
 - Gate clips (in `parametric-nam/reference/` on the branch, and in the snapshot):
   - `film_runaway_reference.wav` (clip A)
-  - `film_runaway_reference_v2.wav` (clip B; NOT on `main`)
+  - `film_runaway_reference_v2.wav` (clip B; on `main` since PR #1)
 - Held-out set: `/Users/gene/work/tmp/heldout_jcm900/` (`dataset/`, `heldout_excitation.wav`, 64 off-grid corners,
   new synthetic audio, render with `--transient-peak 1.2`). Per-combo results in `pc/`.
 - Real-guitar test audio: `~/Library/Mobile Documents/com~apple~CloudDocs/Downloads/limelight.wav`
@@ -168,13 +170,12 @@ Raw output: set `m.out_ceiling = 0`. Limited: restore it. Inputs in float32, sha
 
 ## 9. Open decisions and next steps (in suggested order)
 
-1. **Fix `main`** so the release script, scanner, and `checkpoint_infer.py` handle `activation_bound`: port the
-   fix from `act-bound-and-new-data`, or pick one branch for all future work. Ask the user first.
+1. **Fix `main`: done.** PR #1 merged the act-bound fix into `main` at `e1e0d86`, so the release script, scanner and `checkpoint_infer.py` now handle `activation_bound`.
 2. **Set the release criterion in writing**: strict gate (limiter off, both clips) plus the existing stability gate.
    The user has said a model that needs the limiter to pass has failed.
-3. **Choose the release model**. Candidates: encoder-on seed 62 (lowest bounded ESR, passes strict gate on
-   both clips), or an encoder-off seed (passes strict gate on 8 of 8 sweeps, worse ESR). This is a trade-off the
-   user must decide.
+3. **Release candidate: decided.** Encoder-on seed 62 (see section 1). Passes the strict gate on both
+   clips (peaks ~0.85) and the existing stability scan (0.851, clean). Encoder-off is the fallback
+   if runaway robustness is later judged more important than ESR. Revisit only with the user.
 4. **Test the limiter at the knee**: 343-corner sweep on limelight.wav, and a hotter real DI recording if one exists.
 5. **Gate stimulus**: the reference clip is bright (centroid 8.9 kHz); spikes vanish with a 4 kHz lowpass.
    Decide whether they matter for real playing; if so, build a guitar-realistic gate clip.
@@ -182,8 +183,7 @@ Raw output: set `m.out_ceiling = 0`. Limited: restore it. Inputs in float32, sha
 7. **More seeds only if a decision depends on it**: about 24 h per run, needs approval.
 8. **Plugin**: the C++ reader supports schema 1 only. Needed before any model ships.
 9. **Claude Docs findings doc** (project `9d7ca852-6783-420d-ab91-27c598200857`, node `cc1cd897-a0e5`, URL
-   https://claude.ai/artifact/LSwF7zDc8zp5R1Kt94it94): only the encoder section (rev 7) is current.
-   Add limiter, stability gate, and caveats, or point it to `docs/jcm900-parametric-results.md`.
+   https://claude.ai/artifact/LSwF7zDc8zp5R1Kt94it94): current through the release candidate, limiter, and stability sections. The main caveats are in `docs/jcm900-parametric-results.md`.
 
 ## 10. Known gotchas
 
