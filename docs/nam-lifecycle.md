@@ -63,11 +63,16 @@ These don't produce a new artifact — they inspect or validate one that already
 ## The other path entirely: static captures
 
 `capture_static.py` is **not** a variant of the flow above — it trains a completely different
-kind of model, via the official upstream `neural-amp-modeler` trainer (`nam-full`), not this
-repo's own FiLM-conditioned `param_train.py`. The output is a standard static NAM tied to one
+kind of model, not this repo's own FiLM-conditioned `param_train.py`. It renders one setting of
+an `.acmod` (ACM) or `.schx` (LiveSPICE) and trains it with `pnam-train --static` (default: CPU
+only, no PyTorch) or the official upstream `neural-amp-modeler` trainer (`--trainer nam`). The output is a standard static NAM tied to one
 fixed knob/switch setting from the start, not something `export_checkpoint.py`/`bake_nam.py`
-ever touches. Reach for it when you want a single-setting model trained the same way the rest
-of the NAM ecosystem trains one, not a knob-driven `.param.nam`.
+ever touches. Reach for it when you want a single-setting model, not a knob-driven `.param.nam`;
+use `--trainer nam` to train it exactly as the rest of the NAM ecosystem does.
+
+```bash
+./capture_static.py --circuit pedal.acmod --setting Gain=0.7,Tone=0.5 --output runs/pedal
+```
 
 Don't confuse it with `capture_common.py`, despite the similar name: `capture_common.py` is a
 shared filename-parsing helper library used only by `gen_dataset_from_captures.py` (building a

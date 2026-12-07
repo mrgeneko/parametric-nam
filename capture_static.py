@@ -1,7 +1,20 @@
 #!/usr/bin/env python3
-"""Capture a static (non-parametric) NAM model from a LiveSpice circuit at one fixed
-knob/switch setting, training through the OFFICIAL upstream `neural-amp-modeler`
-trainer (`nam-full`) instead of this repo's own FiLM-conditioned `param_train.py`.
+"""Capture a static (non-parametric) NAM model from a circuit at one fixed knob/switch
+setting. An .acmod circuit is rendered with ACM (`acm_run`, from $ACM_RUN or PATH), a
+.schx with LiveSPICE (--backend overrides). Training is one of:
+
+  --trainer cpu  (default) `pnam-train --static`, a standalone C++ trainer: no GPU and no
+                 PyTorch. Found through --pnam-train, $PNAM_TRAIN or PATH.
+  --trainer nam  the official upstream `neural-amp-modeler` trainer (`nam-full`), which
+                 uses a GPU if there is one.
+
+    python capture_static.py --circuit pedal.acmod --setting Gain=0.7,Tone=0.5 --output run1
+
+For switches in an .acmod, the value is the position number (0, 1, 2, ...).
+Ctrl-C during CPU training finishes the epoch and keeps the best model.
+
+The notes on DELAY below apply to --trainer nam. With --trainer cpu the delay is 0: a
+simulated render is sample-aligned with its input.
 
 WHY A SEPARATE PATH, NOT "BAKE A PARAMETRIC MODEL". See internal engineering notes:
 this repo's own ParametricA2 architecture is residual-only (the head reads only the
@@ -86,6 +99,7 @@ import argparse
 import glob
 import json
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -98,17 +112,23 @@ import soundfile as sf
 REPO_ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(REPO_ROOT))
 from gen_dataset_from_schx import parse_schx_controls, resolve_knobs, input_provenance  # noqa: E402
-from param_train import _input_level_dbu, _schx_input_v0dbfs  # noqa: E402
+from input_level import _input_level_dbu, _schx_input_v0dbfs  # noqa: E402  (not param_train: it imports torch)
+import acm_circuit  # noqa: E402
+import cpu_trainer  # noqa: E402
+from acm_knobs import acm_circuit_controls  # noqa: E402
+from make_training_signal import DEFAULT_INPUT, ensure_default_input  # noqa: E402
 from find_saturation_point import find_saturation_point  # noqa: E402
 from capture_chain import (add_cli_args as _cc_add_cli_args,  # noqa: E402
                           resolve as _cc_resolve, describe as _cc_describe)
-from render_backends import LiveSpiceBackend  # noqa: E402
+from render_backends import AcmBackend, LiveSpiceBackend  # noqa: E402
 
 NAM_VENV = Path.home() / "work" / "neural-amp-modeler" / "venv"
 NAM_FULL = NAM_VENV / "bin" / "nam-full"
 NAM_SITE_PACKAGES = next((NAM_VENV / "lib").glob("python*/site-packages"), None)
-if NAM_SITE_PACKAGES:
-    sys.path.insert(0, str(NAM_SITE_PACKAGES))
+
+CROP, BATCH = 8192, 16
+# (--max-epochs, --min-epochs) when not given
+EPOCH_DEFAULTS = {"cpu": (100, 50), "nam": (1000, 500)}
 
 # The fleet's real "A2" architecture (param_train.py K_KERNEL_SIZES/K_DILATIONS),
 # copied as literals -- NOT imported from param_train.py, so this script carries no
@@ -141,7 +161,7 @@ def setting_to_filename(setting: dict, gear_model: str = "") -> str:
     return f"{name}.nam"
 
 
-def validate_setting_complete(schx: str, setting: dict):
+def validate_setting_complete(schx: str, setting: dict) -> dict:
     """Every real control must be pinned -- a static capture has no 'left at
     default' concept; each control's value is part of the run's identity."""
     controls = parse_schx_controls(schx)
@@ -153,20 +173,30 @@ def validate_setting_complete(schx: str, setting: dict):
     if missing:
         raise SystemExit(f"--setting is missing control(s): {', '.join(sorted(missing))}\n"
                           f"Every real control must be pinned for a static capture.")
+    return {resolved[k]: v for k, v in setting.items()}   # the circuit's own spelling of each name
+
+
+def switch_positions(schx: str, backend: str) -> dict:
+    """{switch name: number of positions} of the circuit ACM renders; {} for LiveSPICE."""
+    if backend != "acm":
+        return {}
+    return {k: n for k, n in acm_circuit_controls(acm_circuit.acmod_path(schx)).items() if n}
 
 
 def render(schx: str, setting: dict, input_wav: str, oversample: str,
-           trunc_target: float, output_dir: Path, capture: dict = None) -> dict:
+           trunc_target: float, output_dir: Path, capture: dict = None,
+           backend: str = "livespice") -> dict:
     """Shell out to gen_dataset_from_schx.py's documented single-combination workaround:
     pin every control but one via --fixed-params, sweep that one remaining control
     with a single value via --knobs/--values. Produces exactly 1 combination through
     the harness's normal render/retry/spike-detection/normalization path, unmodified."""
-    items = list(setting.items())
+    switches = switch_positions(schx, backend)
+    items = sorted(setting.items(), key=lambda kv: kv[0] in switches)   # sweep a pot if there is one
     sweep_knob, sweep_val = items[0]
     fixed = ",".join(f"{k}={v}" for k, v in items[1:])
 
     cmd = [sys.executable, str(REPO_ROOT / "gen_dataset_from_schx.py"),
-           "--backend", "livespice", "--schx", schx,
+           "--backend", backend, "--schx", schx,
            "--knobs", sweep_knob, "--values", str(sweep_val),
            "--input", input_wav, "--output", str(output_dir),
            "--skip-transient-check"]
@@ -197,7 +227,8 @@ def render(schx: str, setting: dict, input_wav: str, oversample: str,
 
 def ensure_adequate_excitation(schx: str, setting: dict, input_wav: str, work_dir: Path,
                                 margin: float = 1.2, probe_oversample: int = 8,
-                                probe_iterations: int = 256, capture: dict = None) -> tuple:
+                                probe_iterations: int = 256, capture: dict = None,
+                                backend: str = "livespice") -> tuple:
     """Check whether `input_wav` actually drives this circuit (at the exact pinned
     `setting`) past its own saturation onset -- and if not, scale it up until it does.
     See the module docstring's EXCITATION ADEQUACY section for why this exists and why
@@ -218,7 +249,7 @@ def ensure_adequate_excitation(schx: str, setting: dict, input_wav: str, work_di
               "onset_99pct_v": None, "ceiling_v": None, "scale_applied": None}
 
     if v0dbfs is None:
-        print("[capture_static] WARNING: schx has no V0dBFS -- skipping the "
+        print("[capture_static] WARNING: the circuit has no V0dBFS -- skipping the "
               "excitation-adequacy check (can't reliably interpret levels).")
         return report, input_wav
 
@@ -227,14 +258,19 @@ def ensure_adequate_excitation(schx: str, setting: dict, input_wav: str, work_di
           f"setting={setting} ...")
     def _progress(done, total, elapsed):
         print(f"  {done}/{total} amplitude probes rendered ({elapsed:.0f}s)", flush=True)
-    backend = LiveSpiceBackend(schx, oversample=probe_oversample, iterations=probe_iterations)
+    if backend == "acm":
+        # position numbers, not fractions: otherwise position 1 of a 3-position switch is probed as the last one
+        steps = {k: (n, True) for k, n in switch_positions(schx, backend).items()}
+        renderer = AcmBackend(schx, oversample=min(probe_oversample, 4), iterations=probe_iterations, steps=steps)
+    else:
+        renderer = LiveSpiceBackend(schx, oversample=probe_oversample, iterations=probe_iterations)
     with tempfile.TemporaryDirectory() as scratch:
         # THROUGH THE SAME CAPTURE CHAIN THE RENDER USES. This probe finds the onset by
         # watching output RMS stop rising; measured on the raw node, a circuit with
         # sub-audio bias wander has that RMS dominated by the wander, so the "onset" is
         # the wander's behaviour and the excitation gets sized against a signal that
         # never reaches the trainer. Duke of Tone (Distortion) is exactly that circuit.
-        sat = find_saturation_point(backend, setting, scratch, progress=_progress,
+        sat = find_saturation_point(renderer, setting, scratch, progress=_progress,
                                      capture=capture)
     report["checked"] = True
     report["excitation_peak_v"] = peak_v
@@ -274,10 +310,10 @@ def ensure_adequate_excitation(schx: str, setting: dict, input_wav: str, work_di
     return report, str(scaled_path)
 
 
-def extract_wet_wav(output_dir: Path, out_path: Path) -> Path:
+def extract_wet_wav(output_dir: Path, out_path: Path, subtype: str = None) -> Path:
     data = np.load(output_dir / "outputs.npy")
     assert data.shape[0] == 1, f"expected exactly 1 combination, got {data.shape[0]}"
-    sf.write(str(out_path), data[0].astype(np.float32), 48000)
+    sf.write(str(out_path), data[0].astype(np.float32), 48000, subtype=subtype)
     return out_path
 
 
@@ -628,6 +664,83 @@ def run_nam_full(data_cfg: Path, model_cfg: Path, learning_cfg: Path, outdir: Pa
     return result
 
 
+def find_pnam_train(explicit=None) -> str:
+    """The pnam-train binary, checked for --static before anything slow is rendered."""
+    try:
+        path = cpu_trainer.find_binary(explicit)
+    except ValueError as e:
+        raise SystemExit(f"{e}\nOr train with the upstream neural-amp-modeler trainer instead: --trainer nam")
+    if "--static" not in subprocess.run([path, "--help"], capture_output=True, text=True).stdout:
+        raise SystemExit(f"{path} has no --static mode: update pnam-train, or use --trainer nam")
+    return path
+
+
+def run_pnam_train(binary: str, input_wav: Path, wet_wav: Path, work_dir: Path, nam_path: Path,
+                   widths: list, max_epochs: int, min_epochs: int, val_seconds: float,
+                   threshold_esr: float = None, gear: dict = None, threads: int = None) -> dict:
+    """Train with `pnam-train --static`. Stops once every width's best ESR is at or under
+    threshold_esr (after min_epochs), or on Ctrl-C/SIGTERM; both keep the best weights."""
+    ds, ckpt = work_dir / "train_ds", work_dir / "checkpoints"
+    for d in (ds, ckpt, nam_path.parent):
+        d.mkdir(parents=True, exist_ok=True)
+    x, sr = sf.read(str(input_wav), dtype="float32")
+    sf.write(str(ds / "input.wav"), x[:, 0] if x.ndim > 1 else x, sr, subtype="FLOAT")
+    (ds / "target.wav").write_bytes(wet_wav.read_bytes())
+    (ds / "config.json").write_text(json.dumps({"name": nam_path.stem, **(gear or {})}))
+
+    duration = len(x) / sr
+    if val_seconds >= duration / 2:
+        raise SystemExit(f"--val-seconds {val_seconds:g} is too long for a {duration:.0f} s input")
+    steps = max(1, int((duration - val_seconds) * sr) // CROP // BATCH)
+    cmd = [binary, "--static", "--dataset", str(ds), "--output", str(nam_path),
+           "--checkpoint-dir", str(ckpt), "--widths", ",".join(map(str, widths)),
+           "--epochs", str(max_epochs), "--steps-per-epoch", str(steps),
+           "--batch-size", str(BATCH), "--crop-len", str(CROP), "--grid-sampling",
+           "--holdout-frac", f"{val_seconds / duration:.4f}", "--progress", "json"]
+    if threads:
+        cmd += ["--threads", str(threads)]
+
+    stop_file = ckpt / "STOP"
+    stop_file.unlink(missing_ok=True)
+    stop = {"user": False, "threshold": False}
+
+    def on_signal(signum, frame):
+        stop["user"] = True
+        stop_file.touch()
+
+    print(f"[capture_static] training: {' '.join(cmd)}")
+    t0, done, error = time.time(), None, None
+    previous = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True)
+        for line in proc.stdout:
+            event = json.loads(line)
+            if event["event"] == "epoch" and threshold_esr is not None and event["epoch"] >= min_epochs:
+                best = event["best_esr"]
+                if all(e is not None and e <= threshold_esr for e in best) and not stop["threshold"]:
+                    print(f"[capture_static] every width is at or under ESR {threshold_esr:g} "
+                          f"at epoch {event['epoch']} -- stopping")
+                    stop["threshold"] = True
+                    stop_file.touch()
+            elif event["event"] == "done":
+                done = event
+            elif event["event"] == "error":
+                error = event["message"]
+        code = proc.wait()
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        stop_file.unlink(missing_ok=True)
+    if code or done is None:
+        raise SystemExit(f"pnam-train failed: {error or f'exit code {code}'}")
+
+    per_width = dict(zip(widths, done["best_esr"]))
+    known = [e for e in per_width.values() if e is not None]
+    return {"nam_path": nam_path, "wall_s": time.time() - t0, "epochs": done["epoch"],
+            "best_esr": max(known) if known else None, "best_esr_per_width": per_width,
+            "stopped_early": stop["threshold"], "stopped_by_user": stop["user"]}
+
+
 def patch_input_level_dbu(nam_path: Path, schx: str) -> "float | None":
     """Set input_level_dbu on every metadata block in an already-exported .nam (top-level
     AND per-submodel, if it's a container -- param_train.py's export_composite_nam writes
@@ -643,7 +756,7 @@ def patch_input_level_dbu(nam_path: Path, schx: str) -> "float | None":
     v0dbfs = _schx_input_v0dbfs(schx)
     input_level_dbu = _input_level_dbu(v0dbfs) if v0dbfs else None
     if input_level_dbu is None:
-        print("[capture_static] WARNING: schx has no V0dBFS -- input_level_dbu will be "
+        print("[capture_static] WARNING: the circuit has no V0dBFS -- input_level_dbu will be "
               "omitted from the .nam (same as the parametric side's behavior).")
 
     def patch(obj):
@@ -664,9 +777,18 @@ def patch_input_level_dbu(nam_path: Path, schx: str) -> "float | None":
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--schx", required=True)
+    ap.add_argument("--circuit", "--schx", dest="schx", required=True, help=".acmod or .schx")
+    ap.add_argument("--backend", choices=["acm", "livespice"], default=None,
+                     help="renderer (default: acm for an .acmod, livespice for a .schx)")
+    ap.add_argument("--trainer", choices=["cpu", "nam"], default="cpu",
+                     help="cpu (default): pnam-train, no GPU or PyTorch needed. nam: upstream nam-full")
+    ap.add_argument("--pnam-train", type=Path, default=None, metavar="PATH",
+                     help="the pnam-train binary (default: $PNAM_TRAIN, then pnam-train on PATH)")
+    ap.add_argument("--threads", type=int, default=None, help="--trainer cpu: worker threads (default: all)")
     ap.add_argument("--setting", required=True, help="'Gain=0.7,Bass=0.5,...' -- every real control, no omissions")
-    ap.add_argument("--input", required=True)
+    ap.add_argument("--input", default=str(REPO_ROOT / DEFAULT_INPUT),
+                     help=f"input signal (default: {DEFAULT_INPUT}, synthesized on first use); "
+                          "any other 48 kHz sweep or DI recording works")
     ap.add_argument("--oversample", default="auto")
     _cc_add_cli_args(ap)
     ap.add_argument("--trunc-target", type=float, default=1e-3)
@@ -685,18 +807,33 @@ def main():
                           "a strong wide tier mask a still-undertrained narrow one -- see "
                           "_worst_tier_esr's docstring). Set to 0/negative to disable and "
                           "just run --max-epochs.")
-    ap.add_argument("--min-epochs", type=int, default=500,
-                     help="don't act on --threshold-esr before this many epochs (default "
-                          "500) -- a crossing in the first handful of epochs is far more "
+    ap.add_argument("--min-epochs", type=int, default=None,
+                     help="don't act on --threshold-esr before this many epochs (default: "
+                          "50 for cpu, 500 for nam) -- a crossing in the first handful of epochs is far more "
                           "likely to be an early noisy dip than genuine convergence")
-    ap.add_argument("--max-epochs", type=int, default=1000,
-                     help="ceiling, not the primary stop condition when --threshold-esr is "
-                          "set (default) -- training stops at whichever comes first")
-    ap.add_argument("--val-seconds", type=float, default=9.0)
+    ap.add_argument("--max-epochs", type=int, default=None,
+                     help="ceiling (default: 100 for cpu, 1000 for nam) -- training stops at "
+                          "this or at --threshold-esr, whichever comes first")
+    ap.add_argument("--val-seconds", type=float, default=9.0,
+                     help="audio held out for the ESR: cpu takes 8 pieces spread over the recording, "
+                          "nam the end of it, so the two trainers' ESR figures are not comparable")
     ap.add_argument("--gear-make", default="")
     ap.add_argument("--gear-model", default="")
     ap.add_argument("--gear-type", default="pedal")
     args = ap.parse_args()
+    sys.stdout.reconfigure(line_buffering=True)   # keep our lines in order with the subprocesses
+
+    args.schx = str(Path(args.schx).expanduser())
+    backend = args.backend or ("acm" if acm_circuit.is_acm_only(args.schx) else "livespice")
+    max_default, min_default = EPOCH_DEFAULTS[args.trainer]
+    args.max_epochs = args.max_epochs or max_default
+    args.min_epochs = min_default if args.min_epochs is None else args.min_epochs
+    # find the trainer before rendering, so a missing one fails in seconds
+    if args.trainer == "cpu":
+        pnam = find_pnam_train(args.pnam_train)
+    elif NAM_SITE_PACKAGES:
+        sys.path.insert(0, str(NAM_SITE_PACKAGES))
+    ensure_default_input(args.input)
 
     out = Path(args.output).expanduser()
     ds_dir = out / "ds"
@@ -708,8 +845,7 @@ def main():
     if not widths:
         raise SystemExit("--widths produced no valid channel counts")
 
-    setting = parse_setting(args.setting)
-    validate_setting_complete(args.schx, setting)
+    setting = validate_setting_complete(args.schx, parse_setting(args.setting))
 
     # ONE value, used for both the onset probe and the render. Deriving it twice would let
     # them diverge silently, which is the whole failure this wiring prevents.
@@ -717,38 +853,46 @@ def main():
     print(f"[capture_static] {_cc_describe(capture)}")
 
     excitation_report, effective_input = ensure_adequate_excitation(
-        args.schx, setting, args.input, out, capture=capture)
+        args.schx, setting, args.input, out, capture=capture, backend=backend)
 
     cfg = render(args.schx, setting, effective_input, args.oversample, args.trunc_target,
-                 ds_dir, capture=capture)
+                 ds_dir, capture=capture, backend=backend)
 
-    wet_wav = extract_wet_wav(ds_dir, out / "wet.wav")
+    wet_wav = extract_wet_wav(ds_dir, out / "wet.wav", subtype="FLOAT" if args.trainer == "cpu" else None)
     dry_wav = ds_dir / "sweep.wav"
-
-    calibration = calibrate_and_write_data_config(
-        Path(args.input), dry_wav, wet_wav, configs_dir, args.val_seconds)
-    model_cfg, learning_cfg = write_model_and_learning_configs(
-        widths, args.max_epochs, configs_dir)
-    data_cfg = configs_dir / "data.json"
-
     threshold_esr = args.threshold_esr if args.threshold_esr > 0 else None
-    result = run_nam_full(data_cfg, model_cfg, learning_cfg, nam_out_dir,
-                           threshold_esr=threshold_esr, min_epochs=args.min_epochs)
+    name = setting_to_filename(setting, args.gear_model)
+
+    if args.trainer == "cpu":
+        calibration = {"delay": 0, "input_version": None, "calibration_source": "simulated_render_aligned"}
+        result = run_pnam_train(
+            pnam, dry_wav, wet_wav, out, nam_out_dir / name, widths, args.max_epochs, args.min_epochs,
+            args.val_seconds, threshold_esr=threshold_esr, threads=args.threads,
+            gear={"gear_make": args.gear_make, "gear_model": args.gear_model, "gear_type": args.gear_type})
+    else:
+        calibration = calibrate_and_write_data_config(
+            Path(args.input), dry_wav, wet_wav, configs_dir, args.val_seconds)
+        model_cfg, learning_cfg = write_model_and_learning_configs(
+            widths, args.max_epochs, configs_dir)
+        result = run_nam_full(configs_dir / "data.json", model_cfg, learning_cfg, nam_out_dir,
+                               threshold_esr=threshold_esr, min_epochs=args.min_epochs)
 
     # nam-full always names its output "model.nam" -- rename in place (same dir) to
     # encode the setting, so a directory of captures is browsable without opening
-    # each manifest.json.
-    named_path = result["nam_path"].with_name(setting_to_filename(setting, args.gear_model))
+    # each manifest.json. (pnam-train was given that name already.)
+    named_path = result["nam_path"].with_name(name)
     result["nam_path"].rename(named_path)
     result["nam_path"] = named_path
 
-    # nam-full's own export has no metadata hook for this (see patch_input_level_dbu's
+    # Neither trainer's export has a metadata hook for this (see patch_input_level_dbu's
     # docstring) -- same derivation param_train.py uses for the parametric side, patched
     # in after the fact since it isn't one.
     input_level_dbu = patch_input_level_dbu(result["nam_path"], args.schx)
 
     manifest = {
         "schx": args.schx,
+        "backend": backend,
+        "trainer": args.trainer,
         "setting": setting,
         "excitation_adequacy": excitation_report,
         "capture_chain": capture,
@@ -764,6 +908,8 @@ def main():
         "stopped_early_at_threshold": result.get("stopped_early", False),
         "val_seconds": args.val_seconds,
         "best_val_esr": result["best_esr"],
+        "best_val_esr_per_width": result.get("best_esr_per_width"),
+        "stopped_by_user": result.get("stopped_by_user", False),
         "wall_clock_s": result["wall_s"],
         "gear_make": args.gear_make, "gear_model": args.gear_model, "gear_type": args.gear_type,
         "input_level_dbu": input_level_dbu,
