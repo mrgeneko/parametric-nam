@@ -135,6 +135,9 @@ def main():
                          "ParamDataset no longer rescales (see param_train.py), so a bare "
                          "invocation matches current training. Pass this explicitly only to "
                          "evaluate a checkpoint trained under the OLD -18dBFS convention.")
+    ap.add_argument("--max-s", type=float, default=None,
+                    help="evaluate only the first N seconds of the dataset (e.g. 248.1 to compare "
+                         "a 326 s recording with runs trained on its first 248 s)")
     ap.add_argument("--device", default="cpu")
     ap.add_argument("-o", "--output", type=Path, default=None, help="Write per-combo CSV here")
     args = ap.parse_args()
@@ -168,6 +171,10 @@ def main():
     inp = inp_raw * scale
 
     outputs = np.load(str(dataset_dir / "outputs.npy"), mmap_mode="r")
+    if args.max_s is not None:
+        n_max = min(int(args.max_s * 48000), len(inp), outputs.shape[1])
+        inp = inp[:n_max]
+        outputs = outputs[:, :n_max]
 
     # Same idx-compaction ParamDataset.__init__ does: outputs.npy row i is the
     # i-th successful combination in sorted-idx order, NOT row `idx` (see the
