@@ -80,7 +80,6 @@ DEFAULT_SWEEP_DUR_CAP = 150.0
 
 from capture_chain import (add_cli_args as _cc_add_cli_args, resolve as _cc_resolve,  # noqa: E402
                            describe as _cc_describe)
-from make_training_signal import DEFAULT_INPUT, ensure_default_input
 
 TEMPLATE = Path(__file__).resolve().parent / "examples" / "template.config.toml"
 
@@ -535,11 +534,11 @@ def main() -> None:
                          "(--pedal-dir/--module are the ones that matter there) -- only used "
                          "for the supply-rail bound and config.json metadata if this device "
                          "happens to also have one.")
-    ap.add_argument("--input", default=DEFAULT_INPUT,
+    ap.add_argument("--input", default="examples/T3K-sweep-v3.wav",
                     help="sweep/DI to measure truncation against and record as `input` "
-                         "(default: %(default)s, synthesized on first use; assumes you run "
-                         "this from the repo root). Any other 48 kHz file works, e.g. "
-                         "T3K-sweep-v3.wav from https://www.tone3000.com/create/capture")
+                         "(default: examples/T3K-sweep-v3.wav -- NOT bundled, download it "
+                         "from https://www.tone3000.com/create/capture; assumes you run "
+                         "this from the repo root)")
     ap.add_argument("--output", type=Path, default=None,
                     help="config.toml path to write (default: <schx stem>.config.toml, or "
                          "<module>.config.toml for ngspice-deck, in the current directory)")
@@ -638,7 +637,6 @@ def main() -> None:
                          f"samples dynamics/perceptual variety; the chirps provide "
                          f"saturation coverage). No effect if --skip-prepare-excitation.")
     args = ap.parse_args()
-    ensure_default_input(args.input)
     # Asking for something only a render can produce implies the rendering path.
     measure_os = args.all_in_one or bool(args.oversample_results) or args.write_backend_sidecar or args.write_backend_validity
 

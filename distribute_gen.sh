@@ -27,14 +27,14 @@
 # Usage:
 #   ./distribute_gen.sh --workers host1,host2,host3 --job large_muffin_ds \
 #       --sync-file examples/large_muffin/large_muffin.schx \
-#       --sync-file examples/training_signal_v1.wav \
+#       --sync-file examples/T3K-sweep-v3.wav \
 #       -- \
 #       --backend livespice --schx examples/large_muffin/large_muffin.schx \
 #       --knobs SUSTAIN,TONE \
 #       --range SUSTAIN=0.001,0.008,0.03,0.12,0.4,0.55,0.7,0.8,0.88,0.94,0.97,1.0 \
 #       --range TONE=0.0,0.25,0.5,0.75,1.0 \
 #       --fixed-params VOLUME=1.0 --oversample 16 \
-#       --input examples/training_signal_v1.wav
+#       --input examples/T3K-sweep-v3.wav
 #
 # Then, once it reports success:
 #   python gen_dataset_from_schx.py --combine ~/work/tmp/large_muffin_ds

@@ -36,17 +36,21 @@ run produces. It is per *run*, not per circuit: a second run goes in a second di
 
 ## 1. Scaffold the config
 
-**The input file needs no download.** The default, `examples/training_signal_v1.wav`, is
-synthesized by `make_training_signal.py` the first time it is needed.
+**First, get an input file — the repo does not ship one.** `T3K-sweep-v3.wav` is the standard
+TONE3000 capture sweep; download it from
+**<https://www.tone3000.com/create/capture>** and put it in `examples/`:
 
-If you prefer, supply your own: any 48 kHz sweep or DI recording, for example `T3K-sweep-v3.wav`,
-the standard TONE3000 capture sweep from **<https://www.tone3000.com/create/capture>**. A good
-file covers the top of the band and contains sharp attacks rather than only steady tones. Pass
-its path as `--input` below.
+```
+parametric-nam/examples/T3K-sweep-v3.wav
+```
+
+You can substitute your own sweep or DI recording; a good one covers the top of the band and
+contains sharp attacks rather than only steady tones. Whatever you use, pass its path as
+`--input` below.
 
 ```bash
 ./scaffold_config.py --schx "My Pedal.schx" \
-                     --input examples/training_signal_v1.wav \
+                     --input examples/T3K-sweep-v3.wav \
                      --output my_pedal.config.toml \
                      --write-backend-sidecar
 ```
@@ -238,7 +242,7 @@ so re-running this tool on the same circuit is near-instant either way.
 ```bash
 ./prepare_excitation.py --backend livespice \
                         --config my_pedal.config.toml \
-                        --sweep-file examples/training_signal_v1.wav \
+                        --sweep-file examples/T3K-sweep-v3.wav \
                         --workspace ~/runs/device_run1
 ```
 

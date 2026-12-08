@@ -36,12 +36,12 @@ hand-picked rather than measured at all.
 Usage:
   livespice: python prepare_excitation.py --backend livespice \\
       --config ~/work/parametric-nam-models/pedals/DEVICE/config.toml \\
-      --sweep-file examples/training_signal_v1.wav --output ~/work/tmp/DEVICE_excitation.wav
+      --sweep-file examples/T3K-sweep-v3.wav --output ~/work/tmp/DEVICE_excitation.wav
 
   ngspice:   python prepare_excitation.py --backend ngspice-deck \\
       --pedal-dir ~/work/parametric-devices/pedals --module gen_ocd_ngspice \\
       --range "Gain=0.1,0.5,0.9" --range "Tone=0.2,0.5,0.8" --fixed-params "Volume=1.0" \\
-      --sweep-file ~/Downloads/my-sweep.wav \\
+      --sweep-file ~/Downloads/T3K-sweep-v3.wav \\
       --output ~/work/tmp/ocd_excitation.wav
 """
 import argparse
@@ -64,7 +64,6 @@ from find_saturation_point import (find_saturation_point, findpeak_cache_key,  #
                                     cache_findpeak, scratch_dir, _linear_region_top)
 from render_backends import (AcmBackend, LiveSpiceBackend, NgspiceBackend, LtspiceBackend,  # noqa: E402
                              NgspiceSchxBackend, parse_conv, conv_cache_tag)
-from make_training_signal import ensure_default_input
 
 
 PRE_FIX_METHOD = "pre-2026-09-12/99pct-of-max"
@@ -820,7 +819,6 @@ def main():
                      help="--lead-silence-s passed to build_excitation.py itself (distinct "
                           "from --lead-silence-s above, which is for the ngspice sweep probe)")
     args = ap.parse_args()
-    ensure_default_input(args.sweep_file)
     if args.workspace and not args.output:
         d = args.workspace.expanduser() / "excitation"
         d.mkdir(parents=True, exist_ok=True)

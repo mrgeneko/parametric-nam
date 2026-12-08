@@ -246,7 +246,7 @@ small knob nudge. ESR scores a benign 0.8 dB tilt the same as 0.8 dB of wrong ha
 ## `measure_truncation.py` — measure BDF2 truncation error, pick `oversample`
 
 ```bash
-./measure_truncation.py --input examples/training_signal_v1.wav --config path/to/device-config.toml
+./measure_truncation.py --input examples/T3K-sweep-v3.wav --config path/to/device-config.toml
 ```
 
 LiveSPICE integrates with BDF2 (O(h²)), so the simulated circuit is never quite the real
@@ -263,7 +263,7 @@ never — a model trained on it alone never sees the device saturating, and goes
 out-of-distribution the moment a hot input arrives. Build a proper training excitation from it:
 
 ```bash
-python build_excitation.py --sweep-file examples/training_signal_v1.wav \
+python build_excitation.py --sweep-file examples/T3K-sweep-v3.wav \
     --output ~/work/tmp/DEVICE_excitation.wav \
     --sweep-peak <below the device's measured saturation onset> \
     --chirp-levels <levels up to the device's max output + headroom>
@@ -338,13 +338,13 @@ onset can't be determined, rather than silently building against a partial resul
 # livespice:
 python prepare_excitation.py --backend livespice \
     --config ~/work/parametric-nam-models/pedals/DEVICE/config.toml \
-    --sweep-file examples/training_signal_v1.wav --output ~/work/tmp/DEVICE_excitation.wav
+    --sweep-file examples/T3K-sweep-v3.wav --output ~/work/tmp/DEVICE_excitation.wav
 
 # ngspice-deck:
 python prepare_excitation.py --backend ngspice-deck \
     --pedal-dir ~/work/parametric-devices/pedals --module gen_device_ngspice \
     --range "Gain=0.1,0.5,0.9" --range "Tone=0.2,0.5,0.8" --fixed-params "Volume=1.0" \
-    --sweep-file ~/Downloads/my-sweep.wav \
+    --sweep-file ~/Downloads/T3K-sweep-v3.wav \
     --output ~/work/tmp/device_excitation.wav
 ```
 
@@ -1192,7 +1192,8 @@ Two source kinds, auto-detected per file by extension and freely mixable in one 
   sample-rate mismatch against the shared sweep is resampled automatically). A real analog
   signal chain has its own latency the `.nam` path's pure inference doesn't, so each capture is
   time-aligned via best-effort NAM blip-based calibration before use — real calibration only
-  for a NAM-recognized standard sweep — `T3K-sweep-v3.wav` IS one; a non-standard excitation falls back to a disclosed `delay=0`, same as
+  for a NAM-recognized standard sweep — `T3K-sweep-v3.wav` IS one, so calibration is real on
+  the default input; a non-standard excitation falls back to a disclosed `delay=0`, same as
   `capture_static.py`'s identical fallback for a non-standard excitation. `neural-amp-modeler`
   is optional — without it every raw capture just uses `delay=0` too.
 
@@ -1201,8 +1202,7 @@ python gen_dataset_from_captures.py \
     --captures "~/Downloads/MyAmp DST *.nam" \
     --output /tmp/myamp_ds --gear-make "Manufacturer" --gear-model "Amp Model 15w"
 
-python gen_dataset_from_captures.py --captures "~/Downloads/MyPedal *.wav" --output /tmp/mypedal_ds \
-    --input examples/T3K-sweep-v3.wav   # the file you played through the device
+python gen_dataset_from_captures.py --captures "~/Downloads/MyPedal *.wav" --output /tmp/mypedal_ds
 
 python gen_dataset_from_captures.py --combine /tmp/myamp_ds   # same --combine flag as gen_dataset_from_schx.py
 ```
@@ -1220,9 +1220,8 @@ python gen_dataset_from_captures.py --combine /tmp/myamp_ds   # same --combine f
   batches are a scattered handful of points, not a dense grid, and most tokens in any given
   set of files won't vary at all.
 - Every file is aligned against a **shared sweep input** (`--input`, same convention as the
-  `.schx` pipeline), producing exactly one combination per file. With only `.nam` captures it
-  defaults to `examples/training_signal_v1.wav`; with recorded audio captures it is required,
-  because it must be the file that was played through the device.
+  `.schx` pipeline — defaults to `examples/T3K-sweep-v3.wav`), producing exactly one
+  combination per file.
   This is a **scattered point-sample dataset**, not a Cartesian grid — `grid_adequacy.py`'s
   interpolation reasoning doesn't apply; there's nothing systematic to interpolate between a
   handful of arbitrary points.
