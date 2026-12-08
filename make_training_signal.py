@@ -16,22 +16,15 @@ step, and square bursts that start abruptly) is placed at even intervals, so tha
 
 Each segment draws its own peak level, from near silence to full scale. No recorded audio is used.
 
-This is the pipeline's default input. The tools write it to examples/training_signal_v1.wav the first time they need it;
-any other 48 kHz sweep or DI recording can be passed instead. The same machine always writes the same bytes; another
-platform can differ by a rounding step, so a run spread over several machines should send them one copy (--sync-file).
-
 usage: make_training_signal.py OUT.wav [--minutes 3.17] [--seed 1]
 """
 import argparse
-import os
-from pathlib import Path
 
 import numpy as np
 from scipy.io import wavfile
 from scipy.signal import butter, lfilter, sosfilt
 
 SR = 48000
-DEFAULT_INPUT = "examples/training_signal_v1.wav"  # the version in the name changes whenever the audio does
 # share of the total length given to each kind of segment
 SHARES = {"sweeps": 0.13, "noise": 0.19, "strings": 0.40, "tones": 0.17, "transients": 0.09, "silence": 0.02}
 
@@ -226,20 +219,6 @@ def training_signal(minutes=3.17, seed=1):
     if len(x) < total:
         x = np.concatenate([x, np.zeros(total - len(x))])
     return np.clip(x[:total], -0.99, 0.99).astype(np.float32)
-
-
-def ensure_default_input(path):
-    """Write the default input if `path` names it and it does not exist yet; any other path is left alone."""
-    if path is None:
-        return
-    p = Path(path).expanduser()
-    if p.exists() or p.resolve() != (Path(__file__).resolve().parent / DEFAULT_INPUT).resolve():
-        return
-    p.parent.mkdir(parents=True, exist_ok=True)
-    partial = p.with_name(f"{p.stem}.{os.getpid()}.part.wav")  # parallel jobs may arrive together
-    wavfile.write(partial, SR, training_signal())
-    os.replace(partial, p)
-    print(f"Wrote the default training input to {p}")
 
 
 def main():

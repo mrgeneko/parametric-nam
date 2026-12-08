@@ -116,7 +116,6 @@ from input_level import _input_level_dbu, _schx_input_v0dbfs  # noqa: E402  (not
 import acm_circuit  # noqa: E402
 import cpu_trainer  # noqa: E402
 from acm_knobs import acm_circuit_controls  # noqa: E402
-from make_training_signal import DEFAULT_INPUT, ensure_default_input  # noqa: E402
 from find_saturation_point import find_saturation_point  # noqa: E402
 from capture_chain import (add_cli_args as _cc_add_cli_args,  # noqa: E402
                           resolve as _cc_resolve, describe as _cc_describe)
@@ -126,6 +125,7 @@ NAM_VENV = Path.home() / "work" / "neural-amp-modeler" / "venv"
 NAM_FULL = NAM_VENV / "bin" / "nam-full"
 NAM_SITE_PACKAGES = next((NAM_VENV / "lib").glob("python*/site-packages"), None)
 
+DEFAULT_INPUT = "examples/T3K-sweep-v3.wav"  # not bundled
 CROP, BATCH = 8192, 16
 # (--max-epochs, --min-epochs) when not given
 EPOCH_DEFAULTS = {"cpu": (100, 50), "nam": (1000, 500)}
@@ -787,8 +787,9 @@ def main():
     ap.add_argument("--threads", type=int, default=None, help="--trainer cpu: worker threads (default: all)")
     ap.add_argument("--setting", required=True, help="'Gain=0.7,Bass=0.5,...' -- every real control, no omissions")
     ap.add_argument("--input", default=str(REPO_ROOT / DEFAULT_INPUT),
-                     help=f"input signal (default: {DEFAULT_INPUT}, synthesized on first use); "
-                          "any other 48 kHz sweep or DI recording works")
+                     help=f"input signal (default: {DEFAULT_INPUT}, not bundled: download it from "
+                          "https://www.tone3000.com/create/capture); any other 48 kHz sweep or DI "
+                          "recording works")
     ap.add_argument("--oversample", default="auto")
     _cc_add_cli_args(ap)
     ap.add_argument("--trunc-target", type=float, default=1e-3)
@@ -833,7 +834,10 @@ def main():
         pnam = find_pnam_train(args.pnam_train)
     elif NAM_SITE_PACKAGES:
         sys.path.insert(0, str(NAM_SITE_PACKAGES))
-    ensure_default_input(args.input)
+    args.input = str(Path(args.input).expanduser())
+    if not Path(args.input).exists():
+        raise SystemExit(f"input not found: {args.input}\nDownload T3K-sweep-v3.wav from "
+                         "https://www.tone3000.com/create/capture into examples/, or pass --input")
 
     out = Path(args.output).expanduser()
     ds_dir = out / "ds"

@@ -63,7 +63,6 @@ import torch
 import gen_dataset_from_schx as bh
 from capture_common import add_knob_parsing_args, check_scale_collisions, parse_all_filenames, resolve_knob_maps
 from param_train import _input_level_dbu
-from make_training_signal import DEFAULT_INPUT, ensure_default_input
 
 
 def _find_nam_site_packages(work_dir: Path = None):
@@ -268,13 +267,11 @@ def main():
     ap.add_argument("--captures", nargs="+",
                      help="glob pattern(s) or explicit .nam/.wav/.aif/.aiff file paths -- freely mixable")
     ap.add_argument("--output", type=Path, help="output dataset directory")
-    ap.add_argument("--input", default=None,
-                     help="shared dry sweep, same convention as the .schx pipeline. With only .nam "
-                          f"captures it defaults to {DEFAULT_INPUT}. Required with recorded audio "
-                          "captures: it must be the file that was played through the device. It is "
-                          "also their delay-calibration reference, and only a NAM-recognized "
-                          "standard sweep such as T3K-sweep-v3.wav gets real calibration (see "
-                          "detect_delay)")
+    ap.add_argument("--input", default="examples/T3K-sweep-v3.wav",
+                     help="shared dry sweep, same convention as the .schx pipeline. For raw "
+                          "captures this is also the delay-calibration reference -- see "
+                          "detect_delay's docstring for why only a NAM-recognized standard "
+                          "sweep (not this default) gets real calibration")
     ap.add_argument("--tier", choices=["full", "lite"], default="full",
                      help="which SlimmableContainer submodel to run when a .nam is container-wrapped")
     add_knob_parsing_args(ap)
@@ -378,12 +375,6 @@ def main():
     print(f"Swept knobs ({len(swept)}): {swept}")
     print(f"Fixed knobs ({len(fixed)}): {fixed}")
 
-    if args.input is None:
-        if any(f.suffix.lower() in WET_CAPTURE_EXTS for f in files):
-            raise SystemExit("--input is required with recorded captures: pass the file that was played through "
-                             "the device (T3K-sweep-v3.wav gets latency calibration; see the README)")
-        args.input = str(Path(__file__).resolve().parent / DEFAULT_INPUT)
-    ensure_default_input(args.input)
     in_wav = Path(args.input).expanduser()
     inp, sr_in = sf.read(str(in_wav), dtype="float32")
     if inp.ndim > 1:
