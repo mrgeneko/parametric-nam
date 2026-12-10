@@ -535,14 +535,14 @@ def reproduce_command(args, repeats=None, have_config=False):
     `repeats` is the DERIVED value from main(); falls back to args.repeats only when a
     caller has none to give.
     """
-    trainer = getattr(args, "trainer", "torch")
+    trainer = getattr(args, "trainer", "cpu")
     # --workspace is mandatory; it may have come from the command line, so always repeat it.
     ws = getattr(args, "workspace", None)
     workspace = [f'    --workspace      "{portable(ws)}"'] if ws is not None else []
     if have_config:
         # The config sits next to this script in the release; $0 makes it location-independent.
-        # --trainer is repeated because it may have come from the command line.
-        extra = [f'    --trainer        {trainer}'] if trainer != "torch" or getattr(args, "trainer_explicit", False) else []
+        # --trainer is always written: the default is cpu, and a reproduce script must not depend on it.
+        extra = [f'    --trainer        {trainer}']
         return " \\\n".join([
             'HIP_VISIBLE_DEVICES=0 "$PY" run_pipeline.py',
             '    --config         "$(cd "$(dirname "$0")" && pwd)/config.toml"',
@@ -558,10 +558,9 @@ def reproduce_command(args, repeats=None, have_config=False):
          f'    --checkpoint-dir "{portable(args.checkpoint_dir)}" \\',
          f'    --backend {args.backend} \\']
     c += [line + ' \\' for line in workspace]
-    if trainer != "torch":
-        c.append(f'    --trainer {trainer} \\')
-        if getattr(args, "pnam_train", None):
-            c.append(f'    --pnam-train "{portable(args.pnam_train)}" \\')
+    c.append(f'    --trainer {trainer} \\')
+    if trainer == "cpu" and getattr(args, "pnam_train", None):
+        c.append(f'    --pnam-train "{portable(args.pnam_train)}" \\')
     if args.schx:          c.append(f'    --schx "{portable(args.schx)}" \\')
     if args.circuit:       c.append(f'    --circuit "{args.circuit}" \\')
     # QUOTED: knob names routinely contain spaces ("OR Gain", "Or Master"), so an
@@ -715,7 +714,7 @@ def build_release(args, fh, timings=None, repeats=None):
     ])
     if timings:
         timing_md += f"\n- **Total (timed steps)**: {fmt_dur(sum(timings.values()))}"
-    cpu_path = getattr(args, "trainer", "torch") == "cpu"
+    cpu_path = getattr(args, "trainer", "cpu") == "cpu"
     cpu, cores, gpu = hw_info(probe_torch=not cpu_path)
 
     # --- provenance ---
@@ -882,7 +881,7 @@ def build_train_cmd(args, dataset_dir, epochs, steps_per_epoch_arg):
     flag-forwarding logic (easy to silently break when adding a new pipeline flag -- see the
     --amp comment below for a real incident) is directly testable without running an actual
     dataset-gen + train pipeline."""
-    head = [args.pnam_train_bin] if getattr(args, "trainer", "torch") == "cpu" else [PYTHON, TRAIN]
+    head = [args.pnam_train_bin] if getattr(args, "trainer", "cpu") == "cpu" else [PYTHON, TRAIN]
     train_cmd = [
         *head,
         "--dataset",         dataset_dir,
@@ -1267,10 +1266,12 @@ def main():
                         "separate from the fp16-overflow/nan issue it was chosen to fix -- see "
                         "param_train.py --help). Forwarded to param_train.py; pass --amp bf16 "
                         "or fp16 to opt into mixed precision.")
-    g.add_argument("--trainer",        choices=["torch", "cpu"], default="torch",
-                   help="torch (default): param_train.py. cpu: pnam-train, a standalone C++ CPU trainer; it implements "
-                        "only part of the training options (an unsupported one stops the run before anything starts) and "
-                        "writes no per-combination ESR or .pt checkpoints. Settable as `trainer` in a config.")
+    g.add_argument("--trainer",        choices=["torch", "cpu"], default="cpu",
+                   help="cpu (default): pnam-train, the standalone C++ CPU trainer. It writes .ckpt checkpoints and "
+                        "writes no per-combination ESR. A run it cannot do is refused before anything starts, and "
+                        "is never handed to torch automatically. torch: param_train.py, needed for GPU training "
+                        "(--device mps/cuda), --no-miopen, --amp, widths over 32, and .pt checkpoints. "
+                        "Settable as `trainer` in a config.")
     g.add_argument("--pnam-train",     type=Path, default=None, metavar="PATH",
                    help="cpu trainer: the pnam-train binary (default: $PNAM_TRAIN, then pnam-train on PATH); "
                         "settable as `pnam_train` in a config.")
@@ -1354,7 +1355,9 @@ def main():
     if args.trainer == "cpu" and not args.skip_train:
         refused = cpu_trainer.unsupported_options(args)
         if refused:
-            ap.error("--trainer cpu cannot do this run:\n  " + "\n  ".join(refused))
+            ap.error("the cpu trainer (pnam-train) cannot do this run:\n  " + "\n  ".join(refused)
+                     + "\nThere is no automatic fallback. To train with param_train.py instead, "
+                       "pass --trainer torch.")
         try:
             args.pnam_train_bin = cpu_trainer.find_binary(args.pnam_train)
         except ValueError as e:

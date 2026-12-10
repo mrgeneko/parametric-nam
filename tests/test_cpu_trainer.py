@@ -109,12 +109,12 @@ def test_reproduce_command_names_the_trainer():
     assert t[t.index("--checkpoint-dir") + 1] == "/tmp/ck"
 
 
-def test_reproduce_command_for_torch_is_unchanged_unless_asked():
-    assert "--trainer" not in rp.reproduce_command(repro_args(trainer="torch"))
-    assert "--trainer" not in rp.reproduce_command(repro_args(trainer="torch"), have_config=True)
-    # given on the command line, it must override a config that says cpu
-    t = tokens(rp.reproduce_command(repro_args(trainer="torch", trainer_explicit=True), have_config=True))
-    assert t[t.index("--trainer") + 1] == "torch"
+def test_reproduce_command_always_names_the_trainer():
+    # the default is cpu, so a reproduce script must say which trainer it means, whatever the default
+    for have_config in (False, True):
+        t = tokens(rp.reproduce_command(repro_args(trainer="torch"), have_config=have_config))
+        assert t[t.index("--trainer") + 1] == "torch"
+        assert "--pnam-train" not in t
 
 
 @pytest.mark.parametrize("trainer", ["cpu", "torch"])
@@ -172,7 +172,7 @@ def test_whole_cpu_run_from_a_config(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(importlib.util, "find_spec", lambda n, *a: None if n == "torch" else real(n, *a))
     rp.main()
     out = capsys.readouterr().out
-    assert "SKIPPED (not produced): release_run.sh" in out
+    assert "SKIPPED (not produced): export_checkpoint.py" in out
     assert "SKIPPED post-training FiLM-runaway scan" in out
 
     argv = (binary.parent / "argv.txt").read_text().splitlines()
