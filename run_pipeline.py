@@ -1780,6 +1780,13 @@ def main():
 
             train_cmd = build_train_cmd(args, dataset_dir, epochs,
                                         int(round(steps_per_epoch)))
+            # Say which trainer and device were chosen, so an auto device is never silent.
+            if args.trainer == "cpu":
+                log(f"  trainer: cpu (pnam-train {args.pnam_train_bin}); device {args.device} means the CPU, "
+                    f"and this trainer never uses a GPU", fh)
+            else:
+                log(f"  trainer: torch (param_train.py); device {args.device} "
+                    f"(auto = cuda, else mps; with neither, torch refuses to run)", fh)
             timings["train"] = stream_run(train_cmd, fh, "Training")
 
         if args.trainer == "cpu":
