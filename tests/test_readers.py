@@ -236,6 +236,7 @@ def _minimal_train_cmd_args(**overrides):
     overrides lets a test vary just the flag(s) it cares about."""
     import argparse
     defaults = dict(
+        trainer="torch",  # these cases check the param_train.py command (--lora-rank is torch-only)
         nam_output="out.param.nam", checkpoint_dir="ckpt", restart_period=50, restart_mult=1,
         restart_decay=0.97,
         stale_cycles=3, batch_size=16, lr=3e-4, crop_len=48000, mrstft_weight=0.0,
