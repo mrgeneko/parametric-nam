@@ -77,6 +77,7 @@ def _base_args(**overrides):
         seed=0, widths=None, mmap=True, resume=None, amp="fp16", init_from=None,
         param_sensitivity=False, knob_boost=None, per_tier_clip=False, clip_norm=1.0,
         spectral_norm=False, lora_rank=None,
+        trainer="torch",   # these cases check the param_train.py command; the default is now cpu
     )
     defaults.update(overrides)
     return SimpleNamespace(**defaults)
@@ -610,3 +611,33 @@ class TestGateCheckOutcome:
         warn_line, _ = rp.gate_check_outcome("amps/dev.config.toml", False, "no gate sidecar", False)
         abort_line, _ = rp.gate_check_outcome("amps/dev.config.toml", False, "no gate sidecar", True)
         assert "amps/dev.config.toml" in warn_line and "amps/dev.config.toml" in abort_line
+
+
+# --------------------------------------------------------------------------- trainer default
+
+def _run_pipeline(*argv):
+    import subprocess, sys
+    return subprocess.run([sys.executable, str(rp.HERE / "run_pipeline.py"), *argv],
+                          capture_output=True, text=True, timeout=120)
+
+
+def test_trainer_default_is_cpu_in_the_help_text():
+    out = _run_pipeline("--help").stdout
+    assert "cpu (default)" in out
+
+
+def test_cpu_refuses_a_gpu_run_and_names_the_way_out(tmp_path):
+    # strict: no automatic fallback to torch, and the message says how to ask for it
+    # no skip flags: the refusal runs before any dataset work, and --skip-train would bypass it
+    r = _run_pipeline("--workspace", str(tmp_path / "ws"), "--device", "cuda")
+    assert r.returncode == 2
+    assert "cannot do this run" in r.stderr
+    assert "--device cuda" in r.stderr
+    assert "no automatic fallback" in r.stderr and "--trainer torch" in r.stderr
+
+
+def test_explicit_torch_is_not_refused_by_the_cpu_check(tmp_path):
+    r = _run_pipeline("--workspace", str(tmp_path / "ws"), "--trainer", "torch", "--device", "cuda",
+                      "--skip-generate", "--skip-combine", "--skip-train")
+    assert "cannot do this run" not in r.stderr
+    assert r.returncode == 0

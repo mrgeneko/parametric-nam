@@ -14,8 +14,9 @@ MIN_CROP_LEN = 2048
 MAX_WIDTH = 32
 
 # What tooling here does with a run's checkpoints that does not work on a pnam-train run.
+# release_run.sh and checkpoint_infer.py read the trainer's .ckpt checkpoints, so they work on these runs.
 SKIPPED_STEPS = (
-    "release_run.sh staging, export_checkpoint.py and checkpoint_infer.py (they read PyTorch .pt checkpoints)",
+    "export_checkpoint.py (it reads PyTorch .pt checkpoints; the trainer writes its own .param.nam files)",
 )
 
 
