@@ -1494,3 +1494,24 @@ bundle somewhere (e.g. your own model archive) is a separate, optional step; the
 prints the command for that at the end rather than running it.
 
 ---
+
+## `tools/compare_grid.py` + `tools/aggregate_grid.py` — equal-window ESR comparison
+
+Scores models on the same fixed validation windows, so two models can be compared directly. Each
+window is rendered from 0.5 s before its start, and the pre-roll is dropped from scoring.
+
+```bash
+python tools/compare_grid.py --ref-dir REF_DATASET grid.json \
+    ours:run.best_full.param.nam:4 ours:other.param.nam:4 \
+    reference:reference_export.pnam:full
+python tools/aggregate_grid.py grid.json --baseline ours:run.best_full.param.nam:4
+```
+
+- `REF_DATASET` is a validation dataset directory with `data.json`. It is not part of this repository.
+- `ours:PATH:TIER` renders a `.param.nam` with `pnam-render` (`--pnam-render`, `$PNAM_RENDER`, or `PATH`).
+  The knob names come from the model file.
+- `reference:PATH:TIER` scores a reference-trainer export in Python. It needs `--reference-src` (or
+  `$PARAMETRIC_REFERENCE_SRC`), the directory that holds the reference package.
+- The aggregation reports floored ESR (each window divided by at least 0.05 times the mean target energy,
+  matching the trainer's floor), energy-weighted ESR (total error over total target energy), and per-grid-point
+  spread. `--baseline` adds paired per-grid-point differences.
