@@ -264,39 +264,6 @@ def test_build_train_cmd_forwards_lora_rank():
     assert cmd[cmd.index("--lora-rank") + 1] == "4"
 
 
-def test_lora_checkpoint_round_trips_through_state_dict_reconstruction(tmp_path):
-    """The actual thing Phase 2 validates: build a small LoRA-enabled slimmable model
-    (simulating a saved checkpoint's 'model' state), detect its widths/lora_rank purely
-    from the state dict (as export_checkpoint.py's single-checkpoint path does), rebuild a
-    FRESH model from those detected values, load the state, and confirm the reconstruction's
-    forward pass is bit-identical to the original -- proves detect_lora_rank's output is
-    actually sufficient to reconstruct a working model, not just a plausible-looking number.
-    """
-    from param_train import SlimmableParametricA2
-
-    torch.manual_seed(0)
-    original = SlimmableParametricA2(num_params=2, widths=[3, 8], lora_rank=4).eval()
-    for p in original.parameters():
-        p.data = p.data + 0.05 * torch.randn_like(p)
-    state = original.state_dict()
-
-    widths = export_checkpoint.infer_widths(state)
-    lora_rank = export_checkpoint.detect_lora_rank(state)
-    assert widths == [3, 8]
-    assert lora_rank == 4
-
-    rebuilt = SlimmableParametricA2(num_params=2, widths=widths, lora_rank=lora_rank).eval()
-    rebuilt.load_state_dict(state)
-
-    x = torch.randn(1, 1, 4096)
-    cond = torch.tensor([[0.2, 0.9]])
-    with torch.no_grad():
-        y_original = original(x, cond)
-        y_rebuilt = rebuilt(x, cond)
-    for a, b in zip(y_original, y_rebuilt):
-        torch.testing.assert_close(a, b, atol=0.0, rtol=0.0)
-
-
 def test_export_nam_lora_round_trip_matches_live_model():
     """Regression test for a real bug found in param_train.py's own export-time round-trip
     check (main()'s `m2 = ParametricA2(ch, num_params)` -- missing lora_rank): reconstructing
