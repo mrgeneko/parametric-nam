@@ -11,7 +11,7 @@
 # config are DERIVED from the run itself:
 #   * tier labels + order  <- metrics.csv header ("val_esr_<label>", ascending width)
 #   * channel widths       <- the .nam submodels' config.layers
-#   * training config      <- best.pt's args_dict (epochs, lr, batch, repeats, ...)
+#   * training config      <- the run's arguments: best.pt's args_dict (torch) or best.ckpt's header "args" (C++)
 #   * circuit + knobs      <- the dataset's config.json
 # So [3,5,8], [3,4,8], [3,8] and [2,4,6,8] all work without edits.
 #
@@ -77,7 +77,12 @@ if [ ! -f "$CONFIG" ]; then
   exit 1
 fi
 [ -f "$CKPT/metrics.csv" ] || { echo "no metrics.csv in $CKPT" >&2; exit 1; }
-[ -f "$CKPT/best.pt" ]     || { echo "no best.pt in $CKPT" >&2; exit 1; }
+# Which trainer wrote this run: pnam-train writes best.ckpt (its own format, magic PNAMCKP1);
+# param_train.py writes best.pt (torch). The C++ path needs no torch at all.
+if [ -f "$CKPT/best.ckpt" ];   then TRAINER_BACKEND=cpu
+elif [ -f "$CKPT/best.pt" ];   then TRAINER_BACKEND=torch
+else echo "no best.ckpt or best.pt in $CKPT" >&2; exit 1; fi
+echo "==> trainer backend: $TRAINER_BACKEND"
 
 # ---------------------------------------------------------------------------
 # 1. DERIVE the facts. Nothing below is hand-typed.
@@ -86,12 +91,21 @@ TMPD="$(mktemp -d)"; trap 'rm -rf "$TMPD"' EXIT
 cat > "$TMPD/facts.py" <<'PY'
 import csv, json, re, sys, shlex
 from pathlib import Path
-import torch
 
 ckpt, ds, logp = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
-sys.path.insert(0, sys.argv[4])          # repo root — for `import param_train`
+sys.path.insert(0, sys.argv[4])          # repo root — for `import param_train` (torch runs only)
+backend = sys.argv[5]                    # cpu (pnam-train, best.ckpt) or torch (param_train, best.pt)
 
-a = torch.load(str(ckpt / "best.pt"), map_location="cpu", weights_only=False).get("args_dict", {})
+if backend == "cpu":
+    # pnam-train checkpoint: the header's "args" is the run's own argument dict (ckpt_format.py).
+    from ckpt_format import CheckpointError, cpp_args, read_cpp_header
+    try:
+        a = cpp_args(read_cpp_header(ckpt / "best.ckpt"))
+    except CheckpointError as e:
+        sys.exit(str(e))
+else:
+    import torch
+    a = torch.load(str(ckpt / "best.pt"), map_location="cpu", weights_only=False).get("args_dict", {})
 # Gate on `widths`, NOT on `slimmable`: the --slimmable flag was removed when the
 # non-slimmable path was dropped (8b9bce3), so new checkpoints have no such key.
 # A run with no widths is a legacy single-width model — no tiers to compose.
@@ -118,8 +132,12 @@ else:
 # Tier labels come from the model's OWN rule, so they cannot drift from param_train.
 # Do NOT infer them from metrics.csv column order — that order is not guaranteed
 # ascending (e.g. jcm800_preamp_v2 wrote "val_esr_full,val_esr_lite").
-from param_train import SlimmableParametricA2
-tiers = SlimmableParametricA2(1, widths=widths).tier_labels()
+if backend == "cpu":
+    from ckpt_format import tier_labels   # same rule as param_train's tier_labels()
+    tiers = tier_labels(widths)
+else:
+    from param_train import SlimmableParametricA2
+    tiers = SlimmableParametricA2(1, widths=widths).tier_labels()
 
 # Resolve each tier's metrics column. param_train now writes val_esr_w<width> for EVERY
 # tier (the w<N> console/metrics rename, 2f89fee) -- so the endpoints are val_esr_w3 /
@@ -203,13 +221,19 @@ emit("GEAR_MODEL", cfg.get("gear_model", "?"))
 emit("GEAR_TYPE", cfg.get("gear_type", "?"))
 emit("N_SOURCE_FILES", len(cfg.get("source_files") or []))
 PY
-FACTS="$("$PY_BIN" "$TMPD/facts.py" "$CKPT" "$DS" "$RUN.log" "$HERE")"
+FACTS="$("$PY_BIN" "$TMPD/facts.py" "$CKPT" "$DS" "$RUN.log" "$HERE" "$TRAINER_BACKEND")"
 eval "$FACTS"
 
 echo "==> derived: ${NTIERS} tiers ${TIERS[*]}  widths [${WIDTHS[*]}]  (nothing hardcoded)"
 
 # tier -> checkpoint / .nam filename conventions (param_train.py:1104)
-ckpt_of() { [ "$1" = "full" ] && echo "$CKPT/best.pt" || echo "$CKPT/best_$1.pt"; }
+ckpt_of() {
+  if [ "$TRAINER_BACKEND" = cpu ]; then
+    [ "$1" = "full" ] && echo "$CKPT/best.ckpt" || echo "$CKPT/best_$1.ckpt"
+  else
+    [ "$1" = "full" ] && echo "$CKPT/best.pt" || echo "$CKPT/best_$1.pt"
+  fi
+}
 
 for t in "${TIERS[@]}"; do
   [ -f "$RUN.best_$t.param.nam" ] || { echo "MISSING: $RUN.best_$t.param.nam" >&2; exit 1; }
@@ -240,13 +264,13 @@ for t in names:
         par = m.get("config", {}).get("parametric", {})
         if par.get("head_mode") != "skip":
             errs.append(f"tier{i} head_mode={par.get('head_mode')!r} (must be 'skip')")
-        # schema_version 1 = FiLM-only, 2 = FiLM+LoRA (config.parametric.lora present) --
-        # both are known-good; only an UNKNOWN (future) version is a real problem, same
-        # fail-loud-on-newer-not-guess contract param_train.py's own check_parametric_schema
-        # and NeuralAmpModelerCore's require_supported_parametric_model use.
+        # schema_version: 1 = FiLM-only, 2 = FiLM+LoRA, 3 = FiLM+knob encoder, 4 = soft bounds,
+        # 5 = limiter (param_train.py K_PARAM_SCHEMA_VERSION_*; pnam-train writes 1, 3, 4). Every
+        # version this repo defines is known-good; only a NEWER (unknown) one is a real problem,
+        # the same fail-loud-on-newer-not-guess contract as check_parametric_schema.
         sv = par.get("schema_version")
-        if sv not in (1, 2):
-            errs.append(f"tier{i} schema_version={sv!r} (must be 1 or 2)")
+        if sv not in (1, 2, 3, 4, 5):
+            errs.append(f"tier{i} schema_version={sv!r} (must be 1 to 5)")
         if not m.get("weights"):
             errs.append(f"tier{i} has no weights")
     if errs:
@@ -278,11 +302,23 @@ echo "==> validating source snapshots (before composing) ..."
 #    because the run may have been killed before reaching that step. Valid because
 #    slimmable tiers share no weights (every state key lives under a tier prefix).
 # ---------------------------------------------------------------------------
-spec=""
-for t in "${TIERS[@]}"; do spec="${spec:+$spec,}$t=$(ckpt_of "$t")"; done
-echo "==> composing optimal container: $spec"
-"$PY_BIN" "$HERE/export_checkpoint.py" --compose "$spec" --dataset "$DS" \
-          --output "$RUN.optimal.param.nam"
+if [ "$TRAINER_BACKEND" = cpu ]; then
+  # pnam-train writes optimal.param.nam itself, once every tier has a best state: each tier at its
+  # own best epoch, spliced into one container. Nothing to compose here.
+  if [ ! -f "$RUN.optimal.param.nam" ] && [ "${#TIERS[@]}" -eq 1 ]; then
+    # A single tier has nothing to splice: its best epoch is the optimal model. The trainer writes
+    # no optimal file for one tier, so copy the tier's own best container.
+    cp "$RUN.best_${TIERS[0]}.param.nam" "$RUN.optimal.param.nam"
+  fi
+  [ -f "$RUN.optimal.param.nam" ] || { echo "MISSING: $RUN.optimal.param.nam (pnam-train writes it only when every tier has a best state)" >&2; exit 1; }
+  echo "==> using the trainer's optimal container: $RUN.optimal.param.nam"
+else
+  spec=""
+  for t in "${TIERS[@]}"; do spec="${spec:+$spec,}$t=$(ckpt_of "$t")"; done
+  echo "==> composing optimal container: $spec"
+  "$PY_BIN" "$HERE/export_checkpoint.py" --compose "$spec" --dataset "$DS" \
+            --output "$RUN.optimal.param.nam"
+fi
 
 echo "==> validating the composite ..."
 "$PY_BIN" "$TMPD/validate.py" "$RUN" optimal || exit 1
@@ -293,6 +329,11 @@ echo "==> payloads validated"
 #    Evaluates composite vs the plain best_full snapshot on IDENTICAL fixed val
 #    crops. --skip-verify falls back to a weights-only (exact, but ESR-free) check.
 # ---------------------------------------------------------------------------
+if [ "$TRAINER_BACKEND" = cpu ]; then
+  # verify.py rebuilds the model in torch, so it can't check a pnam-train run. The trainer's own
+  # per-tier validation is the record for these runs, and the manifest says so.
+  verify=0; VERIFY_SKIPPED_REASON="C++ run: the composite is not re-evaluated in torch; see the trainer's metrics.csv"
+fi
 if [ "$verify" -eq 1 ]; then
   echo "==> measuring composite vs best_full on identical fixed val crops ..."
   cat > "$TMPD/verify.py" <<'PY'
@@ -373,7 +414,7 @@ else:
 PY
   COMPOSITE_NOTE="$("$PY_BIN" "$TMPD/verify.py" "$CKPT" "$DS" "$RUN" "$HERE")"
 else
-  COMPOSITE_NOTE="(composite not ESR-verified: --skip-verify)"
+  COMPOSITE_NOTE="(composite not ESR-verified: ${VERIFY_SKIPPED_REASON:---skip-verify})"
 fi
 echo "==> $COMPOSITE_NOTE"
 
@@ -640,11 +681,7 @@ cat <<EOF
 $tier_rows
 Recommended: **\`${PREFIX}_optimal.param.nam\`** — every tier at its own best epoch.
 
-> **How the composite was made.** $( [ -n "$STOPPED" ] && echo "The run was stopped before its own
-> compose step, so this container was spliced afterwards" || echo "This container was spliced" )
-> from the per-tier checkpoints (\`export_checkpoint.py --compose\`) — the identical operation
-> \`param_train.py\` performs at the end of a completed run, and valid for the same reason
-> (slimmable tiers share no weights; every state key lives under a tier prefix).
+> **How the composite was made.** $( if [ "$TRAINER_BACKEND" = cpu ] && [ "${#TIERS[@]}" -eq 1 ]; then echo "Single tier: the optimal container is that tier's own best-epoch snapshot, copied unchanged."; elif [ "$TRAINER_BACKEND" = cpu ]; then echo "pnam-train wrote this container itself: each tier at its own best epoch, spliced into one file at the end of the run."; else echo "$( [ -n "$STOPPED" ] && echo "The run was stopped before its own compose step, so this container was spliced afterwards" || echo "This container was spliced" ) from the per-tier checkpoints (\`export_checkpoint.py --compose\`) — the identical operation \`param_train.py\` performs at the end of a completed run, and valid for the same reason (slimmable tiers share no weights; every state key lives under a tier prefix)."; fi )
 >
 > $COMPOSITE_NOTE
 
