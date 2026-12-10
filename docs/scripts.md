@@ -1341,15 +1341,26 @@ The binary is `build/pnam-train`. Its tests need no dataset, and they should all
   (`--film-reference`) still needs it and is reported as skipped without it. `oracle_check.py`, preflight and
   generation do not need it.
 
-## `checkpoint_infer.py` — inference from a training checkpoint (Python, no C++)
+## `checkpoint_infer.py` — inference from a training checkpoint
 
 ```bash
-python checkpoint_infer.py --checkpoint <ckpt>/best.pt \
+python checkpoint_infer.py --checkpoint <ckpt>/best.ckpt \
     --input dry.wav --output-dir out/ \
     --params "drive=0.5,tone=0.7" --params "drive=0.9,tone=0.3"
 ```
-Loads a `.pt` training checkpoint and renders WAVs at arbitrary knob positions. Repeat
-`--params` for multiple outputs. Knob names/order come from the dataset `config.json`.
+Renders WAVs at arbitrary knob positions. Repeat `--params` for multiple outputs. The
+checkpoint format decides the path:
+
+- **`best.ckpt` (pnam-train, C++):** renders the trainer's own per-tier file through
+  `pnam-render`, so no torch is needed. The file is `<output stem>.best_<label>.param.nam`,
+  where the output stem is the run's recorded output path. If that path has moved, pass
+  `--nam` with the run's `.param.nam`. `pnam-render` is found via `--pnam-render`,
+  `$PNAM_RENDER`, or `PATH`.
+- **`best.pt` (param_train.py, torch):** loaded and run in torch. Use this for GPU
+  (`--device mps` or `cuda`) and for old checkpoints.
+
+Knob names and order come from the rendered `.param.nam` (C++) or the dataset `config.json`
+(torch).
 
 See `nam_infer.py` for the equivalent that loads directly from an exported `.param.nam`
 file instead — no checkpoint needed, e.g. for a released model you don't have the
