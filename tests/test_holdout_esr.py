@@ -73,13 +73,13 @@ def test_scale_ratio_puts_held_out_targets_on_the_trained_scale(tmp_path):
 
 def test_widths_fall_back_to_the_state_dict_when_args_dict_has_none(tmp_path):
     """A run launched without --widths saves widths=None in args_dict (the [4, 8] default is
-    applied inside the model). holdout_esr.py refused every such checkpoint ("has no widths in
+    applied inside the model, now [8]). holdout_esr.py refused every such checkpoint ("has no widths in
     args_dict") until 2026-11-04, including the JCM900 runs it was written for; export_checkpoint's
     infer_widths reads them off the state dict instead."""
     import torch
     from param_train import SlimmableParametricA2
     from export_checkpoint import infer_widths
     m = SlimmableParametricA2(num_params=3)          # default widths, as a no---widths run saves
-    assert infer_widths(m.state_dict()) == [4, 8]
+    assert infer_widths(m.state_dict()) == [8]
     m12 = SlimmableParametricA2(num_params=3, widths=[4, 12])
     assert infer_widths(m12.state_dict()) == [4, 12]

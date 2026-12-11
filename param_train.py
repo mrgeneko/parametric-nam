@@ -924,11 +924,13 @@ class ParametricA2(nn.Module):
 
 K_LITE_CHANNELS = 4
 K_FULL_CHANNELS = 8
-K_DEFAULT_WIDTHS = [K_LITE_CHANNELS, K_FULL_CHANNELS]   # 2-tier default
+# Default: one width-8 tier. Measured on the 3-knob JCM900 set, width 8 beats width 4 and width 3
+# (seed 60, encoder 32); width 8 costs about 2x the render and training time of width 4.
+K_DEFAULT_WIDTHS = [K_FULL_CHANNELS]
 
 
 def parse_widths(spec) -> list[int]:
-    """'3,4,8' -> [3,4,8]; None/'' -> the default [4,8]. Sorted, de-duplicated,
+    """'3,4,8' -> [3,4,8]; None/'' -> the default [8]. Sorted, de-duplicated,
     ascending (narrowest first = the 'lite' tier, widest last = the 'full' tier).
     A single width ('5' -> [5]) is allowed: it trains ONE tier, exported as a
     1-submodel container (see SlimmableParametricA2 for how the single tier maps
@@ -952,8 +954,8 @@ class SlimmableParametricA2(nn.Module):
     ascending `max_value` breakpoints.
 
     Tiers are ordered ascending by width: index 0 = narrowest (the 'lite' tier),
-    index -1 = widest (the 'full' tier). Default widths [4, 8] (max_value 0.5 / 1.0);
-    pass `--widths 3,8` to reproduce the original 2-tier convention exactly.
+    index -1 = widest (the 'full' tier). Default widths [8] (one tier, max_value 1.0);
+    pass `--widths 4,8` for the old 2-tier convention.
     """
     def __init__(self, num_params: int, widths=None, spectral_norm: bool = False,
                 lora_rank: int = 0, cond_hidden: int = 0, gamma_bound: float = 0.0,
@@ -2725,7 +2727,7 @@ def main():
                     help="Random seed (default: %(default)s)")
     ap.add_argument("--widths", type=str, default=None,
                     help="Comma-separated slimmable channel widths, e.g. '3,4,8' "
-                         "(default: 4,8). Narrowest = lite tier, widest = full tier; "
+                         "(default: 8). Narrowest = lite tier, widest = full tier; "
                          "middle tiers logged/checkpointed as w<N>.")
     ap.add_argument("--spectral-norm", action="store_true",
                     help="Constrain every A2Layer's conv/mixin/l1x1 to spectral norm <=1 "
