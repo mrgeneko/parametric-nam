@@ -132,6 +132,15 @@ K_PARAM_SCHEMA_VERSION_LIMIT = 5
 K_COND_DEPTH = 2
 
 
+def default_cond_hidden(num_params: int) -> int:
+    """Knob-encoder hidden size when --cond-hidden is not given: 8 for 3+ knobs, off below that.
+
+    Measured on the 3-knob JCM900 set (six seeds): the encoder at size 8 beats no encoder on both
+    metrics. The 1-2 knob case is not measured; the shipped 1-2 knob models were trained without one.
+    """
+    return 8 if num_params >= 3 else 0
+
+
 def check_parametric_schema(par: dict, source: str = ".param.nam",
                             max_version: int = K_PARAM_SCHEMA_VERSION) -> int:
     """Reject any model we cannot faithfully run. SKIP-ONLY.
@@ -2777,7 +2786,7 @@ def main():
                     help="Weight on overshoot_penalty: squared hinge of the PRE-limiter output above "
                          "the output limiter's ceiling. The limiter clips the forward value, so without "
                          "this the loss cannot see raw overshoot. Needs --output-limit; 0 = off.")
-    ap.add_argument("--cond-hidden", type=int, default=0,
+    ap.add_argument("--cond-hidden", type=int, default=None,
                     help="PROTOTYPE. Put a small MLP (this many hidden units, 2 layers, "
                          "SiLU then tanh) between the knob vector and every FiLM layer, so "
                          "gamma/beta can be nonlinear in knob position: cond = [knobs, "
@@ -3145,6 +3154,8 @@ def main():
     # clips any layer whose spectral norm exceeds 1 using the just-loaded trained weights as the
     # starting point -- not a fresh random init, so fine-tuning under the now-active constraint
     # only needs to ADAPT, not relearn the whole function.
+    if args.cond_hidden is None:
+        args.cond_hidden = default_cond_hidden(num_params)
     model = SlimmableParametricA2(num_params, widths=parse_widths(args.widths),
                                   spectral_norm=(args.spectral_norm and args.init_from is None),
                                   lora_rank=args.lora_rank, cond_hidden=args.cond_hidden,
