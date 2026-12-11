@@ -119,6 +119,9 @@ def _find_acm_run() -> Path:
 
 
 ACM_RUN = _find_acm_run()
+# Transient peak (V) used by the ACM transient gate when there is no recipe sidecar. Corners measured on the
+# ADA MP-1 onset at 1.46-2.34 V; the gate checks every corner against this value.
+DEFAULT_ACM_TRANSIENT_PEAK_V = 3.0
 # Seconds of silence --backend acm runs through the circuit before the input (acm_run --lead-in; discarded from the output, so
 # the render stays sample-aligned with the input). A cold start has a settling transient (supply sag, coupling caps): measured on
 # a sag/ac amp, ESR against the settled render 0.37 in the first second, 8e-3 in the second, 2e-7 from 2 s; amps with a slow
@@ -3288,6 +3291,8 @@ def main():
     args = ap.parse_args()
     if args.acm_run:
         ACM_RUN = args.acm_run
+        # child processes (probe, gate, excitation steps) read $ACM_RUN, not this flag
+        os.environ["ACM_RUN"] = str(args.acm_run)
     if args.acm_lead_in is not None:
         ACM_LEAD_IN_S = max(0.0, args.acm_lead_in)
     if args.acm_tables is not None:
@@ -3585,6 +3590,12 @@ def main():
         transient_peak = args.transient_peak
         if transient_peak is None:
             transient_peak = _transient_peak_from_recipe(in_wav)
+        if transient_peak is None and args.backend == "acm":
+            # No sidecar and no flag: the ACM gate still measures every corner's onset, so a default
+            # that is too low fails the check loudly instead of passing silently.
+            transient_peak = DEFAULT_ACM_TRANSIENT_PEAK_V
+            print(f"Transient check: no --transient-peak and no sidecar; using the default "
+                  f"{transient_peak:g} V (pass --transient-peak to set it).", file=sys.stderr)
         if transient_peak is None:
             print(f"Transient check: SKIPPED -- no --transient-peak given and no "
                   f"{in_wav.with_suffix('.recipe.json').name} sidecar found. Pass --transient-peak "
