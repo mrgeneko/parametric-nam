@@ -737,7 +737,7 @@ def build_release(args, fh, timings=None, repeats=None):
                  for _role, disp, row in tiers]
         best_line = "; ".join(parts)
 
-    widths_desc = args.widths or "4,8"   # both trainers' default
+    widths_desc = args.widths or "8"   # both trainers' default
 
     renderer_line = ""
     try:
@@ -785,7 +785,7 @@ Full per-epoch ESR history: `metrics.csv`.
 - Speaker: {args.speaker or '(none)'}
 
 ## Training
-- slimmable ({args.widths or '4,8'}ch), FiLM conditioning
+- slimmable ({args.widths or '8'}ch), FiLM conditioning
 - epochs {args.epochs}, repeats {args.repeats}, crop_len {args.crop_len}, batch {args.batch_size}, lr {args.lr}, seed {args.seed}
 - {best_line}{skipped_md}
 
