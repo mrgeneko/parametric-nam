@@ -169,12 +169,63 @@ and the models sit at a 0.001-0.002 noise floor. In a window this quiet, that fl
 dominate the floored metric, which explains the 1.106 corner. It is a metric effect on a quiet passage, not
 a failure to follow the target.
 
+## Decision (2026-12-11)
+
+- **Keep the knob encoder on.** Every encoder size beats no encoder on both metrics, with the gap larger
+  than the seed spread (three seeds for size 0, so this is the least certain part).
+- **For the 3-knob device, use hidden size 8.** It is best on the six-seed mean on both metrics, and it
+  beats size 32 on five of six paired seeds and size 64 on four of six. It is also the smallest model.
+  These margins are small, so this is a lean rather than a settled result.
+- **For 6 knobs, no default yet.** The one-seed, 1,000-epoch result favours size 32 and puts size 8 last.
+  The hypothesis is that more knobs need more encoder capacity. Seeds 61 and 62 decide this: if size 8 stays
+  behind, the 6-knob default is size 32; if size 8 catches up, use size 8 everywhere.
+
+### Channel width check (3 knobs, seed 60, encoder size 32)
+
+Width is the other capacity setting. Width 4 is what the sweep used. These two runs change only the width,
+trained on the same 3-knob dataset and scored on the same 1,372 windows:
+
+| Width | Floored ESR | Energy-weighted ESR | Grid median | Grid max | Render time, 30 s | Model file |
+|---|---|---|---|---|---|---|
+| 3 | 0.0937 | 0.1155 | 0.0797 | 0.403 | 0.080 s | |
+| 4 | 0.0297 | 0.0352 | 0.0190 | 0.341 | 0.077 s | 225 KB |
+| 8 | **0.0200** | **0.0127** | **0.0079** | 0.530 | 0.164 s | 540 KB |
+
+Width matters more than the encoder size. Width 3 is far worse than width 4, and width 8 is better than
+width 4 on every metric except grid max. The energy-weighted drop (0.0352 to 0.0127) is well outside the
+size-32 spread over six seeds (about 0.021-0.052). This is one seed, so treat it as strong evidence, not a
+measured effect. Width 8 costs about twice the render time of width 4 on the MacBook (still about 190 times
+faster than real time).
+
+### Width at 1-2 knobs: shipped models (parametric-nam-models)
+
+The shipped models in `parametric-nam-models` (CURRENT runs) are trained with two tiers, 4 channels (lite)
+and 8 channels (full), in one slimmable model. Recorded ESR in each run's `ESR_RECORD.md` (the repo's
+validation split, not the floored metric used above):
+
+| Knobs | Runs with both tiers | Lite (4ch) / full (8ch) ESR ratio |
+|---|---|---|
+| 1 | 4 | 1.8x to 4.0x |
+| 2 | 24 | 1.8x to 6.0x (median 3.4x) |
+
+Examples (lite / full): a 1-knob amp 0.0149 / 0.0066; a 2-knob amp 0.0132 / 0.0035; a 2-knob pedal
+0.0211 / 0.0038; another 2-knob pedal 0.0051 / 0.0013.
+
+The 4-channel tier is consistently worse than the 8-channel tier at 1 and 2 knobs, so width 4 does not look
+sufficient at low knob counts. Caveats: the lite tier is a sub-network trained jointly with the full tier, not
+a standalone width-4 model; these are the repo's validation-split figures, not comparable to the floored
+numbers above; and some circuits appear at both knob counts. A standalone width-4 vs width-8 run at 2 knobs
+would test this directly.
+
 ## Next steps
 
 1. Score seeds 61 and 62 of the 1,000-epoch 6-knob runs (sizes 8, 32 and 64) once they finish. These
    are training on the Mac Studio, and the ranking needs more than one seed.
-2. Decide the default hidden size. On the six-seed 3-knob set, size 8 leads, with size 64 close behind.
-   On the 6-knob set, size 32 leads on one seed (seeds 61 and 62 will test this).
+2. Decide the default hidden size and width. Shipped 1-2 knob models favour width 8 over the lite width-4 tier
+   (see above), so width 8 is the working default for MLP+FiLM at every knob count. On the six-seed 3-knob set at width 4, size 8 leads, with size
+   64 close behind. Width 8 is a much bigger gain on one seed (above), at about twice the render cost. The
+   width-8 result needs more seeds before it changes the default, and a width-8 run on the 6-knob set is
+   needed before choosing for 6 knobs.
 3. Decide whether the refitted JCM-900 file (with pentode knee values) replaces the pre-refit file. Any
    model trained on the refitted file needs the full engine, since the lite engine rejects pentodes with
    knee values.
