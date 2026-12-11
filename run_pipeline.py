@@ -26,7 +26,7 @@ Example — full boutique dual-channel amp clean pipeline:
         --mmap --epochs 200
 """
 
-import argparse, csv, importlib.util, json, math, os, platform, re, shutil, subprocess, sys, time, tomllib
+import argparse, csv, hashlib, importlib.util, json, math, os, platform, re, shutil, subprocess, sys, time, tomllib
 from capture_chain import add_cli_args as _cc_add_cli_args, resolve as _cc_resolve
 import cpu_trainer
 from datetime import datetime
@@ -404,6 +404,12 @@ def nam_variant(output, tag):
     return output.with_name(f"{output.stem}_{tag}{output.suffix}")
 
 
+def acm_file_for(schx):
+    """The .acmod the acm backend renders: the path itself when given a .acmod, else the same stem with .acmod."""
+    p = Path(schx)
+    return p if p.suffix.lower() == ".acmod" else p.with_suffix(".acmod")
+
+
 def git_rev(path):
     try:
         r = subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"],
@@ -646,8 +652,8 @@ def build_release(args, fh, timings=None, repeats=None):
     if args.schx and args.schx.exists():
         shutil.copy2(args.schx, release_dir / args.schx.name)
         log(f"  + {args.schx.name}", fh)
-        cmj = args.schx.with_suffix(".acmod")
-        if args.backend == "acm" and cmj.exists():   # the circuit file the acm backend renders; without it the bundle cannot be reproduced
+        cmj = acm_file_for(args.schx)
+        if args.backend == "acm" and cmj.exists() and cmj.name != args.schx.name:   # the circuit file the acm backend renders; without it the bundle cannot be reproduced
             shutil.copy2(cmj, release_dir / cmj.name)
             log(f"  + {cmj.name}", fh)
     metrics = args.checkpoint_dir / "metrics.csv"
@@ -727,7 +733,13 @@ def build_release(args, fh, timings=None, repeats=None):
         env_line = f"- Python {py}, PyTorch {tv} (HIP {hip})"
         skipped_md = ""
     repo_rev = git_rev(HERE)
-    schx_repo_rev = git_rev(args.schx.parent) if args.schx else None
+    schx_repo_rev = git_rev(args.schx.parent) if args.schx and args.schx.suffix.lower() != ".acmod" else None
+    acm_file = acm_file_for(args.schx) if args.schx else None
+    acm_sha = (hashlib.sha256(acm_file.read_bytes()).hexdigest()
+               if args.backend == "acm" and acm_file is not None and acm_file.exists() else None)
+    circuit_line = (f"- Circuit file: `{acm_file.name}` sha256 `{acm_sha}`"
+                    + ("" if args.schx.suffix.lower() == ".acmod" else " (from the schematic's .acmod)")
+                    if acm_sha else "")
     knob_spec = args.knobs or "(none)"
     ranges = "; ".join(args.ranges or []) or (args.values or "(default)")
     if not tiers:
@@ -773,8 +785,9 @@ Full per-epoch ESR history: `metrics.csv`.
 ## Environment
 {env_line}
 - Repo `parametric-nam` @ {repo_rev}
-- Schematic repo @ {schx_repo_rev}
-- Schematic: `{args.schx.name if args.schx else '(cpp backend)'}`{renderer_line}
+- Schematic repo @ {schx_repo_rev or '(none)'}
+- Schematic: `{args.schx.name if args.schx and args.schx.suffix.lower() != ".acmod" else '(none: circuit file only)' if args.schx else '(cpp backend)'}`
+{circuit_line}{renderer_line}
 - Input: `{args.input}`
 
 ## Dataset
