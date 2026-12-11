@@ -1,8 +1,9 @@
 # JCM900 parametric: knob-encoder size sweep, render cost, and the 6-knob test
 
-Status (as of 2026-12-10): the 3-knob sweep has seeds 60-63 for sizes 8, 32 and 64, and seeds 60-62
-for size 0 (no encoder) and size 16. Seeds 64 and 65 are still training. The 6-knob test is in
-progress: 300-epoch runs are finished and scored; 1,000-epoch runs are training.
+Status (as of 2026-12-11): the 3-knob sweep has seeds 60-65 scored for sizes 8, 32 and 64, seeds
+60-62 for size 0 (no encoder), and seeds 60-64 for size 16. The 6-knob test has 300-epoch and
+1,000-epoch runs (seed 60) scored, a runaway check over all windows, and seeds 61 and 62 of the
+1,000-epoch runs training.
 
 Numbers in the 3-knob tables use the same 1,372 validation windows (343 knob corners x 4 passes,
 0.5 s pre-roll dropped) for every model, scored with `tools/compare_grid.py` and
@@ -24,14 +25,14 @@ split and are not comparable with the 3-knob numbers.
 Floored ESR floors each window's energy at 0.05 x mean target energy (as `src/engine.cpp`).
 Energy-weighted ESR is total error energy over total target energy.
 
-Four-seed means for sizes 8, 32 and 64 (seeds 60-63); three seeds for size 0:
+Six-seed means for sizes 8, 32 and 64 (seeds 60-65); three seeds for size 0:
 
-| Hidden size | Seeds | Floored ESR | Energy-weighted ESR | Floored per seed (s60, s61, s62, s63) |
+| Hidden size | Seeds | Floored ESR | Energy-weighted ESR | Floored per seed (s60, s61, s62, s63, s64, s65) |
 |---|---|---|---|---|
 | 0 (no encoder) | 3 | 0.0343 | 0.0385 | 0.0346, 0.0396, 0.0286 |
-| 8 | 4 | **0.0255** | **0.0280** | 0.0284, 0.0226, 0.0279, 0.0232 |
-| 32 | 4 | 0.0297 | 0.0334 | 0.0297, 0.0318, 0.0288, 0.0283 |
-| 64 | 4 | 0.0258 | 0.0300 | 0.0235, 0.0251, 0.0310, 0.0234 |
+| 8 | 6 | **0.0272** | **0.0308** | 0.0284, 0.0226, 0.0279, 0.0232, 0.0283, 0.0328 |
+| 64 | 6 | 0.0289 | 0.0318 | 0.0235, 0.0251, 0.0310, 0.0234, 0.0257, 0.0444 |
+| 32 | 6 | 0.0315 | 0.0344 | 0.0297, 0.0318, 0.0288, 0.0283, 0.0473, 0.0229 |
 
 Size 16 (five seeds, 60-64), reported separately because its seeds are unstable:
 
@@ -43,10 +44,11 @@ Reading:
 
 - Any encoder beats none on both metrics. The no-encoder mean is 14-30% higher than the encoder sizes
   on floored ESR.
-- Sizes 8 and 64 are close on floored ESR, and size 8 is ahead on energy-weighted ESR. Size 32 is the
-  worst encoder size on the four-seed mean, although it was the best on the earlier three-seed table.
-- The seed spread is about 0.003-0.005 per size, so the gaps between sizes are about the same size as
-  the noise. Seeds 64 and 65 will add to this.
+- Size 8 is best on both metrics on the six-seed mean, with size 64 second and size 32 last. Size 8 is
+  also the smallest model.
+- The seed spread is large: size 32 ranges from 0.0229 to 0.0473 and size 64 from 0.0234 to 0.0444. The
+  gaps between sizes are about the same as that spread, so the ranking is tentative. Size 32 was the best
+  on the earlier three-seed table, and its seed 64 is the outlier that moved it.
 
 Earlier 12-hour run for reference (size 32, single run): floored 0.0251, energy-weighted 0.0340. It is
 not like-for-like with the table above because it ran longer.
@@ -121,16 +123,60 @@ Size 32 has training 0.133 and validation 0.117. Both losses were still falling 
 so the 300-epoch budget is probably too short for the larger encoder. The 1,000-epoch runs will test
 this.
 
-### 1,000 epochs, seed 60 (training)
+### Results: 1,000 epochs, seed 60 (scored on the 6-knob validation windows)
 
-Sizes 8, 32 and 64 are training on the Mac Studio, at about 3 epochs per minute. At 10:09 PM they were
-at epoch 237-243 of 1,000, with validation ESR (trainer metric) of 0.0592 (size 32), 0.0714 (size 64) and
-0.1005 (size 8). These are early numbers. The results will be scored on the 6-knob windows when the runs
-finish.
+| Hidden size | Floored ESR | Energy-weighted ESR | Grid median | Grid max |
+|---|---|---|---|---|
+| 32 | **0.0377** | **0.0347** | **0.0219** | 1.106 |
+| 64 | 0.0378 | 0.0448 | 0.0280 | 0.300 |
+| 8 | 0.0485 | 0.0555 | 0.0373 | 0.606 |
 
-## Open items
+All three improved a lot from 300 epochs. Size 64 improved the most (about 45% on floored ESR), which
+supports the undertraining explanation from the 300-epoch logs (size 64 had training loss 0.174 and
+validation 0.143 at epoch 300, with both still falling). Size 32 and size 64 are tied on floored ESR.
+Size 32 is ahead on energy-weighted ESR and on the grid median. Size 8 is last on both metrics.
 
-- Seeds 64 and 65 for the 3-knob set are training on the workers (finish about 3:30 AM and 5 AM).
-- The 1,000-epoch 6-knob runs need scoring, and the 300-epoch results need a second seed before any
-  conclusion about the 6-knob test.
-- Whether the refitted JCM-900 file should replace the pre-refit one is a separate decision.
+The size-32 grid max of 1.106 is at one corner (Bass 0.55, Gain Sensitivity 1.0, Master Volume B 0.55,
+Preamp Volume 1.0, Presence 0.1, Treble 0.1). Three of its four windows are quiet (target energy about 86,
+below the floor of 95), and the model's error there is larger than the target energy. Rendering that window
+shows no runaway: the outputs peak at 0.35-0.40 against a target peak of 0.53, and the output is about half
+the target's level. The high value comes from a quiet window where the output level and shape do not match
+the target, and the floored metric amplifies it.
+
+### Stability check: all 2,916 windows, 1,000-epoch models
+
+Each knob corner was rendered once over the full excitation with `pnam-render`, and each window was sliced
+from that output. Flags: NaN or infinite output; output peak over 1.0; output peak more than 2x the target
+peak; tail growth (the last quarter of the window louder than the middle, by more than 2x).
+
+| Hidden size | NaN | Over full scale | Peak > 2x target | Tail-growth flags | Worst output/target peak |
+|---|---|---|---|---|---|
+| 8 | 0 | 0 | 0 | 110 | 1.30 |
+| 32 | 0 | 0 | 0 | 104 | 1.38 |
+| 64 | 0 | 0 | 0 | 109 | 1.34 |
+
+No model runs away. For the tail-growth flags, the target's own last quarter was also louder than its
+middle, by at least half the ratio the model showed, in 110 of 110 windows for size 8, 101 of 104 for size 32
+and 108 of 109 for size 64. The remaining model-only cases are three windows for size 32 and one for size 64,
+including window 1115 (the same window as the 1.106 corner). In each, the model is nearly silent in the
+middle of the window and its tail peak matches the target's tail to about 10%. The ratio is large because the
+middle is so quiet. So these are a quiet-passage response, not growth.
+
+Window 1115 in detail: the target is digital silence except for two short events, at 0.3 s and 1.3 s (about
+0.036 RMS in 100 ms blocks). All three models follow both events in time. Their level at the events is
+about 73% of the target's for size 8, and 55-70% for sizes 32 and 64. Between events, the target is zero
+and the models sit at a 0.001-0.002 noise floor. In a window this quiet, that floor and the level shortfall
+dominate the floored metric, which explains the 1.106 corner. It is a metric effect on a quiet passage, not
+a failure to follow the target.
+
+## Next steps
+
+1. Score seeds 61 and 62 of the 1,000-epoch 6-knob runs (sizes 8, 32 and 64) once they finish. These
+   are training on the Mac Studio, and the ranking needs more than one seed.
+2. Decide the default hidden size. On the six-seed 3-knob set, size 8 leads, with size 64 close behind.
+   On the 6-knob set, size 32 leads on one seed (seeds 61 and 62 will test this).
+3. Decide whether the refitted JCM-900 file (with pentode knee values) replaces the pre-refit file. Any
+   model trained on the refitted file needs the full engine, since the lite engine rejects pentodes with
+   knee values.
+4. Optional: check size 16's seeds 60 and 63 (poor results, and seed 60 has a grid max of 1.07).
+5. Review this doc, then push.
