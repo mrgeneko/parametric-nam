@@ -74,7 +74,7 @@ def detect_lora_rank(state) -> int:
     top-level rechannel.weight) to recover channels, and divides -- net_A.weight is
     nn.Linear(cond_dim, channels*rank), shape (channels*rank, cond_dim), so rank is
     only recoverable once channels is known. No separate CLI re-entry needed, avoiding
-    the mistake `--film-gamma-bound` made (a scalar hyperparameter with no state-dict
+    the mistake an earlier bounds flag made (a scalar hyperparameter with no state-dict
     trace, requiring the caller to re-specify it by hand and get it right)."""
     for k, v in state.items():
         if not k.endswith("lora.net_A.weight"):

@@ -4,6 +4,14 @@ Purpose: everything another AI session needs to continue this work without the o
 Read this first, then `docs/jcm900-parametric-results.md` on branch `results-encoder-stability` for the
 numbers. Verify any path or branch before relying on it: state changes between sessions.
 
+> **Status update (2026-12-13).** This handoff is a snapshot from December 7 and is superseded in these ways:
+> - The output limiter (schema 5) and the FiLM/activation bounds (schema 4) were removed from the trainer and the NAM core
+> (trainer `7071c41`, core `662bf7d`). `--gamma-bound`, `--beta-bound`, `--act-bound`, `--output-limit` and
+> `--overshoot-weight` no longer exist. Schema 3 (the knob encoder) is the newest format.
+> - The release candidate (seed 62) was trained with the bounds and the limiter, so the current trainer cannot reproduce it.
+> - Sections 2, 3 and 9 below describe the state on December 7. Where they name the removed flags, branches or limits,
+> those are history, not current instructions.
+
 ## 1. Goal and current state
 
 - Build a knob-conditioned ("parametric") NAM for a Marshall JCM900 (knobs: Preamp Volume, Gain
@@ -23,7 +31,7 @@ numbers. Verify any path or branch before relying on it: state changes between s
 | `/Users/gene/work/parametric-nam-results` (git worktree, branch `results-encoder-stability`) | Worktree from `act-bound-and-new-data` | Commit `48da49e` adds `docs/jcm900-parametric-results.md`. This handoff doc may be uncommitted here. |
 | `/Users/gene/work/tmp/trainer_actbound` | `git archive` snapshot of `act-bound-and-new-data` (NOT a git repo) | Used to run training and all act-bound evaluations and scans. Has `reference/` with both gate clips. |
 | `/Users/gene/work/neural-amp-modeler` | Fork of the NAM trainer. Branch `parametric-film-encoder`, commit `89e3ee0` | Port of the parametric WaveNet and the `.nam` reader/writer, with tests. Not connected to training. |
-| `/Users/gene/work/NeuralAmpModelerCore` | C++ core fork | READ ONLY here. Reader supports schema 1 only (`kMaxParametricSchemaVersion = 1`). |
+| `/Users/gene/work/NeuralAmpModelerCore` | C++ core fork | READ ONLY here. Reader supports schemas 1-3 (`kMaxParametricSchemaVersion = 3`); schemas 4 and 5 were removed (core `662bf7d`). |
 
 Rule: an evaluation or scan must use `trainer_actbound` (or any checkout of `act-bound-and-new-data`).
 Before PR #1, `main` silently ignored `activation_bound`, which caused invalid results once. Since `e1e0d86`, `main` reads it. Check that `main` contains `e1e0d86` before trusting evaluations.
@@ -33,10 +41,9 @@ scripts with the snapshot directory as cwd. Use `python -I` only for reading unt
 
 ## 3. Key files and what they do
 
-- `param_train.py` (trainer). Flags: `--cond-hidden N` (knob encoder width, 0 = FiLM only), `--gamma-bound`,
-  `--beta-bound` (0 = unbounded), `--act-bound S` (pre-activation saturation, 0 = off), `--output-limit M`
-  (training-time soft limiter, 0 = off), `--overshoot-weight W`, `--save-every`, `--widths`, rollback flags.
-  The flags exist only on `act-bound-and-new-data`.
+- `param_train.py` (trainer). Flags: `--cond-hidden N` (knob encoder width; default 8 for 3+ knobs, 0 below),
+  `--save-every`, `--widths`, rollback flags. `--gamma-bound`, `--beta-bound`, `--act-bound`, `--output-limit` and
+  `--overshoot-weight` were removed in `7071c41`.
 - `scan_film_runaway.py` (release stability gate). Flags a window only if it is > 8x the model's median
   window peak AND > 3 V. Needs `dataset_params.csv` and `dataset_config.json` (with `input.peak`) beside the
   `.nam`. Without them it scans a 0/1 hypercube and reports extrapolation as instability.
@@ -44,7 +51,7 @@ scripts with the snapshot directory as cwd. Use `python -I` only for reading unt
   `reference/film_runaway_reference.wav`). Runs on `main` since PR #1, which includes the loader fix.
 - `per_combo_esr.py --checkpoint ckpt/best.pt --dataset <ds> --tier full [--max-s S] -o out.csv`.
   Writes `Preamp Volume,Gain Sensitivity,Master Volume B,esr` rows. `--max-s 248.1` for the 248 s recording.
-- `checkpoint_infer.py`. Loads checkpoints; passes `act_bound` (on `main` since PR #1).
+- `checkpoint_infer.py`. Loads checkpoints; passed `act_bound` until the bounds were removed in `7071c41`.
 - `film_check/` scripts (in `/Users/gene/work/tmp/film_check/`):
   - `run_tier_sweep.sh MODEL WIDTH`: strict gate sweep, 8 chunks. Prints one `=== chunk N` block per chunk.
     Uses `GATE_REF` env to choose the clip. It hides stderr, so a failed run shows `0/8 chunks`, not an error.
@@ -81,7 +88,8 @@ param_train.py --dataset /Users/gene/work/tmp/jcm900_g/dataset --output <run>/<n
   --checkpoint-dir <run>/ckpt --epochs 2828 --restart-period 50 --restart-mult 2 --restart-decay 0.97
   --batch-size 64 --lr 0.0003 --crop-len 48000 --steps-per-epoch 50 --mrstft-weight 0.1
   --val-split 0.05 --val-passes 4 --device auto --seed S --amp off --cond-hidden 32
-  --gamma-bound 4 --act-bound 16 --beta-bound 20 --output-limit 0.1 --overshoot-weight 1.0
+  # Historical: --gamma-bound, --act-bound, --beta-bound, --output-limit and --overshoot-weight were here.
+  # They were removed in 7071c41 and the current trainer rejects them.
   --widths 4 --save-every 100 --per-tier-clip --skip-nonfinite-grad --rollback-factor 5
   --rollback-every 25 --max-rollbacks 5 --rollback-patience 2 --rollback-lr-recover 50
 ```
@@ -171,17 +179,17 @@ Raw output: set `m.out_ceiling = 0`. Limited: restore it. Inputs in float32, sha
 ## 9. Open decisions and next steps (in suggested order)
 
 1. **Fix `main`: done.** PR #1 merged the act-bound fix into `main` at `e1e0d86`, so the release script, scanner and `checkpoint_infer.py` now handle `activation_bound`.
-2. **Set the release criterion in writing**: strict gate (limiter off, both clips) plus the existing stability gate.
+2. **Set the release criterion in writing** (done, then revised): the limiter is removed, so the gates apply to the model's own output. See `docs/release-criterion.md`.
    The user has said a model that needs the limiter to pass has failed.
 3. **Release candidate: decided.** Encoder-on seed 62 (see section 1). Passes the strict gate on both
    clips (peaks ~0.85) and the existing stability scan (0.851, clean). Encoder-off is the fallback
    if runaway robustness is later judged more important than ESR. Revisit only with the user.
-4. **Test the limiter at the knee**: 343-corner sweep on limelight.wav, and a hotter real DI recording if one exists.
+4. **Retired (limiter removed in `7071c41`).** Was: **test the limiter at the knee**: 343-corner sweep on limelight.wav, and a hotter real DI recording if one exists.
 5. **Gate stimulus**: the reference clip is bright (centroid 8.9 kHz); spikes vanish with a 4 kHz lowpass.
    Decide whether they matter for real playing; if so, build a guitar-realistic gate clip.
 6. **Cause of divergence**: check whether the learning-rate schedule explains why the same config is stable in some runs.
 7. **More seeds only if a decision depends on it**: about 24 h per run, needs approval.
-8. **Plugin**: the C++ reader supports schema 1 only. Needed before any model ships.
+8. **Plugin**: the C++ reader supports schemas 1-3 (schema 4 and 5 were removed). Needed before any model ships.
 9. **Claude Docs findings doc** (project `9d7ca852-6783-420d-ab91-27c598200857`, node `cc1cd897-a0e5`, URL
    https://claude.ai/artifact/LSwF7zDc8zp5R1Kt94it94): current through the release candidate, limiter, and stability sections. The main caveats are in `docs/jcm900-parametric-results.md`.
 

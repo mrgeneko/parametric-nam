@@ -23,8 +23,8 @@ A model is releasable only if **both** of these pass.
 
 ## Rules
 
-- **A model that needs the output limiter to pass has failed.** The limiter may still ship as part of the model, but it cannot be the reason a model passes.
-- The strict gate must be run on a checkout of code that handles `activation_bound` (see `docs/jcm900-parametric-results.md`, "Code caveats").
+- **Output limiters are not part of this toolchain.** The limiter (schema 5) was removed in `7071c41`, so a model must pass the gates on its own output.
+- The strict gate must be run on the current trainer and NAM core. The `activation_bound` code it once required was removed (trainer `7071c41`, core `662bf7d`).
 - The trainer's `best.pt` (chosen by validation loss) is not the release criterion. Only the gates above decide release.
 - `--skip-stability` in `release_run.sh` skips both gates (5.5 and 5.6). It may be used only as a deliberate, recorded override. A bundle released that way is not known to be stable.
 - The strict gate scans every tier of the bundle, not just the widest, to match the stability scanner.

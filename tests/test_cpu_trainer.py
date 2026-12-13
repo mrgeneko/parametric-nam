@@ -166,7 +166,8 @@ def test_whole_cpu_run_from_a_config(tmp_path, monkeypatch, capsys):
     cfg.write_text(f'trainer = "cpu"\npnam_train = "{binary}"\nbatch_size = 8\n')
     ref = tmp_path / "ref.wav"
     ref.write_bytes(b"")
-    ws, cmd = pipeline(tmp_path, "--config", str(cfg), "--film-reference", str(ref), "--skip-gate-check")
+    ws, cmd = pipeline(tmp_path, "--config", str(cfg), "--film-reference", str(ref), "--skip-gate-check",
+                      "--widths", "4,8")  # the fake trainer writes w4/w8 columns
     monkeypatch.setattr(sys, "argv", cmd)
     real = importlib.util.find_spec
     monkeypatch.setattr(importlib.util, "find_spec", lambda n, *a: None if n == "torch" else real(n, *a))

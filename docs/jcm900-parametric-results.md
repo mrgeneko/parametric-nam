@@ -1,5 +1,10 @@
 # JCM900 parametric width-4: encoder, bounds, limiter and stability results
 
+> **Historical record (2026-12-13).** The bounds and the output limiter in this write-up were removed from the trainer
+> (`7071c41`) and the NAM core (`662bf7d`), so the flags named below no longer exist. The conclusions still stand: the bounds
+> showed no detectable effect (closed), and the limiter was dropped because it changed model behavior. The numbers were
+> produced on the retired `act-bound-and-new-data` code.
+
 Branch: `results-encoder-stability` (from `act-bound-and-new-data`). All numbers below came from the
 act-bound code on that branch. See "Code caveats" before using any other checkout.
 

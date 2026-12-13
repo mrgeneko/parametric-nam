@@ -94,6 +94,10 @@ unsupported setting remain the fallback levers.
 
 ### Update (2026-11): input level, the output limiter, and lite-tier training divergence
 
+> **Status (2026-12-13):** the output limiter (schema 5) and the FiLM/activation bounds (schema 4) were removed
+> from the trainer (`7071c41`) and the NAM core (`662bf7d`). The flags below no longer exist. The bullets describe
+> what was true when they were written.
+
 Measured on the JCM900 conditioning-encoder experiment (`--cond-hidden 32`, 343 combinations,
 w4 + w8 tiers). Runaway depends on **input level** as well as knob corner: a model trained on
 an excitation peaking near 1.0 V stayed bounded at that level and blew up past it (lite tier
@@ -101,9 +105,9 @@ at 1.4 V and 2.0 V: peaks of 3e5 V and up against about 129 V from the real circ
 full tier failed only at 2.0 V). Scan with `scan_film_runaway.py --input-level`, and compare
 against the real circuit at that level rather than only against the model's own median.
 
-- **`--gamma-bound G --beta-bound B`** (export schema 4): bounds the FiLM scale and shift
+- **`--gamma-bound G --beta-bound B`** (export schema 4; **removed**): bounds the FiLM scale and shift
   with a trained tanh; it has to be trained in, since a post-hoc bound destroys the lite tier.
-- **`--output-limit MARGIN`** (export schema 5): a soft limiter after the head, identity up
+- **`--output-limit MARGIN`** (export schema 5; **removed**): a soft limiter after the head, identity up
   to the dataset's own output peak and saturating at peak x (1 + MARGIN), so it needs no
   rail spec. It bounds the **output only**: hidden-activation runaway still needs loud
   training data. On its own (no loud data) it gave a good full tier but a lite tier pinned
