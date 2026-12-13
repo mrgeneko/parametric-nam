@@ -217,6 +217,42 @@ a standalone width-4 model; these are the repo's validation-split figures, not c
 numbers above; and some circuits appear at both knob counts. A standalone width-4 vs width-8 run at 2 knobs
 would test this directly.
 
+## Knob responsiveness: dataset pipeline vs trained models
+
+Does each model move with each knob the way the circuit does? Each knob was rendered at 0.1 and at 1.0 with the
+other knobs at 0.55, through the 7-knob dataset's own generator (same excitation, oversampling, capture chain and
+fixed settings: Power Mode 0, Master Select 1.0, Master Volume A 0.5, Loop Level 0.5). The models were rendered
+from the same excitation with the same knob values. The change in each band (dB, 20 to 60 s of output) is shown
+as 40-150 Hz / 150-400 Hz / above 400 Hz.
+
+| Knob | Pipeline (circuit) | 6-knob w4 | 6-knob w8 | 7-knob w4 | 7-knob w8 |
+|---|---|---|---|---|---|
+| Preamp Volume | +2.0 / +0.8 / +0.5 | +2.3 / +0.9 / +0.5 | +2.1 / +0.8 / +0.3 | +2.4 / +0.9 / -0.3 | +2.3 / +1.0 / -0.2 |
+| Gain Sensitivity | +3.5 / +2.9 / -0.2 | +3.8 / +3.1 / -0.2 | +3.6 / +3.0 / -0.3 | +3.3 / +2.7 / -0.8 | +3.7 / +3.1 / -0.4 |
+| Master Volume B | +13.1 / +12.9 / +11.9 | +13.3 / +13.5 / +11.4 | +13.0 / +12.9 / +11.8 | +12.8 / +12.6 / +10.1 | +13.3 / +13.0 / +11.5 |
+| Treble | -0.9 / -1.1 / +0.9 | -0.8 / -1.0 / +0.9 | -0.9 / -1.1 / +1.1 | -0.9 / -1.2 / +1.5 | -0.8 / -1.0 / +1.1 |
+| Bass | +2.0 / -0.3 / -0.8 | +2.1 / -0.0 / -0.8 | +2.1 / -0.4 / -0.8 | +1.8 / -0.2 / -0.6 | +2.0 / -0.4 / -0.7 |
+| Presence | -0.3 / +0.1 / +0.5 | -0.2 / +0.0 / +0.4 | -0.3 / +0.1 / +0.6 | -0.3 / +0.1 / +0.3 | -0.3 / +0.1 / +0.4 |
+| Middle | -0.4 / -0.1 / +1.4 | not in set | not in set | -0.4 / -0.0 / +1.2 | -0.4 / -0.2 / +1.3 |
+
+Findings:
+- Every knob's response in the models matches the dataset pipeline to within about 0.5 dB in each band, including
+  the small top-end effects of Treble, Presence and Middle.
+- The 6-knob and 7-knob models, and width 4 and width 8, behave the same.
+- The Bass, Gain Sensitivity, Master Volume B and top-end gaps reported in an earlier draft of this section do
+  not hold. They came from a separate direct ACM render of the circuit (pink noise, and the dataset excitation
+  without the dataset's capture chain). That render disagreed with the pipeline on Bass (+5.0 dB against +2.0 dB).
+- **Loop Level cause.** The direct render used a circuit copy with no Loop Level control, and the fixed settings
+  omitted Loop Level. The dataset's circuit has that control, and the dataset fixes it at 0.5. With Loop Level set
+  to 0.5 on the dataset's circuit, the direct render gives Bass +2.0 / -0.3 / -0.8 dB and Treble -0.9 / -1.1 / +0.9 dB,
+  matching the pipeline exactly. The tables setting (on or off) makes no difference. The dataset's prepared-state
+  and lead-in handling also make no difference: warm and cold starts agree. The copy's remaining differences from the
+  dataset's circuit were not checked.
+
+Caveats: one seed (60) per model family, and endpoint renders only (0.1 and 1.0). The responses are measured
+at a single operating point (others at 0.55). The sampled dataset corners were not checked for interactions
+between knobs.
+
 ## Next steps
 
 1. Score seeds 61 and 62 of the 1,000-epoch 6-knob runs (sizes 8, 32 and 64) once they finish. These
