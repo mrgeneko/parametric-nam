@@ -139,9 +139,7 @@ def main():
     model = SlimmableParametricA2(num_params=len(names), widths=widths,
                                   spectral_norm=ad.get("spectral_norm", False),
                                   lora_rank=ad.get("lora_rank", 0),
-                                  cond_hidden=ad.get("cond_hidden", 0),
-                                  gamma_bound=ad.get("gamma_bound", 0.0),
-                                  beta_bound=ad.get("beta_bound", 0.0)).to(dev)
+                                  cond_hidden=ad.get("cond_hidden", 0)).to(dev)
     model.load_state_dict(ck["model"])
     model.eval()
 
