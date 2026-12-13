@@ -296,7 +296,6 @@ Full per-script reference (usage, flags, design rationale) lives in
 | `check_transient_coverage.py` | Gate: does the excitation reach saturation at every knob corner? |
 | `check_input_headroom.py` | Warn if the excitation doesn't reach saturation at default knob settings (manual; `run_pipeline.py` does not run it) |
 | `pick_dynamic_window.py` | Cut the most-dynamic N-second window out of a long real-playing clip |
-| `apply_output_limiter.py` | Opt-in: soft-limit a rendered training-target WAV so the trainer sees an explicit output ceiling |
 | `gen_dataset_from_schx.py` | Generate the dataset from a `.schx` |
 | `shard_ctl.py` | Start / status / stop one dataset-generation shard, addressed by its output directory rather than a pid |
 | `render_ngspice_deck.py` | Render a hand-written ngspice deck's knob sweep |
