@@ -1829,6 +1829,19 @@ def latest_rows(rows):
     return list(by_idx.values())
 
 
+def _npy_length(path) -> int:
+    """Length of a 1-D .npy file, read from its header. The file is closed before returning."""
+    with open(path, "rb") as f:
+        version = np.lib.format.read_magic(f)
+        if version == (1, 0):
+            shape, _, _ = np.lib.format.read_array_header_1_0(f)
+        elif version == (2, 0):
+            shape, _, _ = np.lib.format.read_array_header_2_0(f)
+        else:
+            shape, _, _ = np.lib.format._read_array_header(f, version)
+    return int(shape[0]) if shape else 0
+
+
 def combine(out_dir: Path, output_peak: float = DEFAULT_OUTPUT_PEAK, normalize: bool = True):
     csv_path = out_dir / "params.csv"
     if not csv_path.exists():
@@ -1907,14 +1920,16 @@ def combine(out_dir: Path, output_peak: float = DEFAULT_OUTPUT_PEAK, normalize: 
     # rather than the kernel picking a process to kill.
     print(f"loading {n_combos} .npy file(s) ...", flush=True)
     _t_load, _last_print = time.monotonic(), 0.0
-    sigs = []
+    # Lengths come from each file's header, and the file is closed straight away. Keeping every mmap open at once
+    # held one file descriptor per corner, which hit the process limit (256 on macOS) on grids of 257+ combos.
+    lengths = []
     for i, p in enumerate(npy_paths, 1):
-        sigs.append(np.load(str(p), mmap_mode='r'))
+        lengths.append(_npy_length(p))
         now = time.monotonic()
         if now - _last_print >= 2.0:
-            print(f"  {i}/{n_combos} loaded ({now - _t_load:.0f}s)", flush=True)
+            print(f"  {i}/{n_combos} checked ({now - _t_load:.0f}s)", flush=True)
             _last_print = now
-    bad_lengths = [(str(p), len(s)) for p, s in zip(npy_paths, sigs) if len(s) != n_samples]
+    bad_lengths = [(str(p), n) for p, n in zip(npy_paths, lengths) if n != n_samples]
     if bad_lengths:
         for path, count in bad_lengths[:10]:
             print(f"BAD LENGTH: {path}: {count} samples (expected {n_samples})", file=sys.stderr)
@@ -1938,8 +1953,10 @@ def combine(out_dir: Path, output_peak: float = DEFAULT_OUTPUT_PEAK, normalize: 
     arr = np.lib.format.open_memmap(str(out_path), mode="w+",
                                     dtype=np.float32,
                                     shape=(n_combos, n_samples))
-    for i, (p, sig) in enumerate(zip(npy_paths, sigs)):
+    for i, p in enumerate(npy_paths):
+        sig = np.load(str(p), mmap_mode='r')   # one file open at a time; released before the next
         arr[i] = sig * scale if scale != 1.0 else sig
+        del sig
         p.unlink()
     arr.flush()
 
