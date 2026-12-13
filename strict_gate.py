@@ -106,10 +106,6 @@ def main():
     print(f"{Path(args.nam).name}: {len(submodels)} tier(s), {len(corners)} trained corners "
           f"from {grid_src}; limiter OFF; ceiling {args.ceiling:g}")
 
-    # Limiter off: raw output. The forward pass returns soft_limit(x, knee, ceiling); ceiling 0 is identity.
-    for model, _, _ in submodels:
-        model.out_ceiling = 0.0
-        model.out_knee = 0.0
     torch.set_num_threads(1)
 
     failures = []
