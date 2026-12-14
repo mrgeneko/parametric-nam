@@ -189,3 +189,38 @@ def test_whole_cpu_run_from_a_config(tmp_path, monkeypatch, capsys):
     assert "widths [4,8]" in manifest and "0.2500" in manifest
     assert "--trainer        cpu" in (release / "reproduce.sh").read_text()
     assert subprocess.run(["bash", "-n", str(release / "reproduce.sh")]).returncode == 0
+
+
+def test_resumed_run_records_both_segments_in_manifest(tmp_path, monkeypatch, capsys):
+    """Two pipeline passes on one workspace (a stop, then a resume) give two ledger segments and a
+    manifest total that covers both."""
+    import json
+    binary = fake_binary(tmp_path / "bin")
+    cfg = tmp_path / "c.toml"
+    cfg.write_text(f'trainer = "cpu"\npnam_train = "{binary}"\nbatch_size = 8\n')
+    ref = tmp_path / "ref.wav"
+    ref.write_bytes(b"")
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda n, *a: None if n == "torch" else real(n, *a))
+
+    ws, cmd = pipeline(tmp_path, "--config", str(cfg), "--film-reference", str(ref), "--skip-gate-check",
+                       "--widths", "4,8")
+    monkeypatch.setattr(sys, "argv", cmd)
+    rp.main()
+    # second pass on the same workspace, resuming from a checkpoint
+    ckpt = ws / "ckpt" / "latest.ckpt"
+    ckpt.parent.mkdir(parents=True, exist_ok=True)
+    ckpt.write_text("x")
+    ws2, cmd2 = pipeline(tmp_path, "--config", str(cfg), "--film-reference", str(ref), "--skip-gate-check",
+                         "--widths", "4,8", "--resume", str(ckpt), "--force-workspace")
+    monkeypatch.setattr(sys, "argv", cmd2)
+    rp.main()
+
+    segs = json.loads((ws / "train_segments.json").read_text())["segments"]
+    assert len(segs) == 2
+    assert segs[0]["resume_from"] is None and segs[1]["resume_from"] == str(ckpt)
+    assert all(s["exit"] == 0 and s["seconds"] is not None for s in segs)
+    release = ws / "ws_release" if not (ws / "release").exists() else ws / "release"
+    manifest = (release / "MANIFEST.md").read_text()
+    assert "**Total training time**: " in manifest and "(2 segments)" in manifest
+    assert "resumed from" in manifest and "Accelerator: none (CPU trainer)" in manifest

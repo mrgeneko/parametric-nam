@@ -29,6 +29,7 @@ Example — full boutique dual-channel amp clean pipeline:
 import argparse, csv, hashlib, importlib.util, json, math, os, platform, re, shutil, subprocess, sys, time, tomllib
 from capture_chain import add_cli_args as _cc_add_cli_args, resolve as _cc_resolve
 import cpu_trainer
+import train_ledger as tl
 from datetime import datetime
 from pathlib import Path
 
@@ -716,8 +717,13 @@ def build_release(args, fh, timings=None, repeats=None):
     timing_md = "\n".join([
         _tline("Generate dataset", "generate"),
         _tline("Combine", "combine"),
-        _tline("Train", "train"),
+        _tline("Train (this pass)", "train"),
     ])
+    # Training time across every segment of this model (stops and resumes included).
+    _segs = tl.load_segments(Path(args.workspace))
+    if not _segs and timings and "train" in timings:
+        _segs = [{"seconds": timings["train"], "exit": 0, "accelerator": "unknown"}]
+    timing_md += "\n" + "\n".join(tl.manifest_lines(_segs, fmt_dur))
     if timings:
         timing_md += f"\n- **Total (timed steps)**: {fmt_dur(sum(timings.values()))}"
     cpu_path = getattr(args, "trainer", "cpu") == "cpu"
@@ -1256,15 +1262,14 @@ def main():
                         "calibration is implausible -- see preflight.py. Only runs for "
                         "--backend livespice today: preflight.py has no mode for the schx-translated "
                         "ngspice path or the cpp backend, so this step is a silent no-op for those.")
-    g.add_argument("--film-reference", type=Path, default=None,
+    g.add_argument("--film-reference", type=Path, default=HERE / "reference" / "film_runaway_reference.wav",
                    help="a reference WAV, distinct from the training excitation, used ONLY for the "
-                        "post-training FiLM/LeakyReLU runaway scan (scan_film_runaway.py) run right "
-                        "after training -- a real recording or a synthesized capture sweep (e.g. "
-                        "T3K-sweep-v3.wav) both work; what matters is varied, hard transient "
-                        "dynamics. Optional: with no reference clip, this check is skipped "
-                        "with a note -- it is not derivable from the training excitation, which is "
-                        "exactly the gap that let two published models ship with an 80-260x runaway "
-                        "nobody had checked for.")
+                        "post-training FiLM/LeakyReLU runaway scan (scan_film_runaway.py). Default: the bundled "
+                        "synthesized clip reference/film_runaway_reference.wav (built by build_film_reference.py), "
+                        "so no licensed capture is needed. A real recording works too; what matters is varied, "
+                        "hard transient dynamics. To skip the check, pass --skip-film-runaway-check. This check is not "
+                        "derivable from the training excitation, which is the gap that let two published "
+                        "models ship with an 80-260x runaway nobody had checked for.")
     g.add_argument("--skip-film-runaway-check", action="store_true",
                    help="skip the post-training FiLM-runaway scan even when --film-reference is set")
     g.add_argument("--seed",           type=int,   default=42)
@@ -1800,7 +1805,10 @@ def main():
             else:
                 log(f"  trainer: torch (param_train.py); device {args.device} "
                     f"(auto = cuda, else mps; with neither, torch refuses to run)", fh)
-            timings["train"] = stream_run(train_cmd, fh, "Training")
+            _accel = hw_info(probe_torch=(args.trainer != "cpu"))[2]
+            with tl.training_segment(Path(args.workspace), trainer=args.trainer,
+                                    accelerator=_accel, resume=args.resume):
+                timings["train"] = stream_run(train_cmd, fh, "Training")
 
         if args.trainer == "cpu":
             log("CPU trainer: these are SKIPPED (not produced): " + "; ".join(cpu_trainer.SKIPPED_STEPS) + ".", fh)
