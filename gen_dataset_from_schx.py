@@ -3786,7 +3786,12 @@ def main():
         "input_wav": str(in_wav),
         "input": input_provenance(in_wav),
         "combination_count": len(combos),
-        "values": args.values or "0.1,0.3,0.5,0.7",
+        # "values" is the per-knob grid, so it is only meaningful in grid mode (no --random). In random mode the
+        # combos come from random_combinations(); "sampling" records what was actually done.
+        **({"values": args.values or "0.1,0.3,0.5,0.7"} if not args.random else {}),
+        "sampling": ({"mode": "random", "n": args.random, "seed": args.seed,
+                      "anchors": not args.no_anchors, "bounds": knob_bounds}
+                     if args.random else {"mode": "grid", "values": args.values or "0.1,0.3,0.5,0.7"}),
         "workers": args.workers,
         "gear_make": args.gear_make or circuit_label,
         "gear_model": args.gear_model or circuit_label,
