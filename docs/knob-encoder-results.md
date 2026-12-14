@@ -4,8 +4,9 @@ Question: should the knob encoder (`--cond-hidden 8`) be on or off for devices w
 The trainer default is `default_cond_hidden(num_params)`, which returns 8 for 3+ knobs and 0 below. This
 document records the comparison that tested that threshold.
 
-**Status:** both comparisons are complete. The 1-knob comparison has six seeds per arm. The 2-knob comparison has
-14 seeds per arm (seeds 60–65 and 67–74). Seeds 66 and 75 were never run for either arm; see "Pending".
+**Status:** the 1- and 2-knob comparisons are complete. The 1-knob comparison has six seeds per arm. The 2-knob comparison has
+14 seeds per arm (seeds 60–65 and 67–74). Seeds 66 and 75 were never run for either arm; see "Pending". A single 7-knob
+comparison (seed 60, current trainer, no bounds) is recorded below; it is not yet a seed set.
 
 ## Setup
 
@@ -61,12 +62,28 @@ paired difference is +0.0022, in the same direction. A paired t-test gives t = 0
 (p ≈ 0.49). Seed-to-seed spread is large (encoder off 0.0052 to 0.0228, encoder on 0.0051 to 0.0175), so these
 fourteen seeds do not separate the two arms. The mean leans slightly toward encoder off.
 
+### 7 knobs (seed 60 only, current trainer, no bounds)
+
+A separate 7-control amp dataset (729 corners, the `jcm900_7k` set; 7 knobs, so the trainer default is encoder on).
+Width 8, 350 epochs, both arms run together on the Mac Studio with the current trainer (`pnam-train` 0.1.0, 85f7238)
+and no bounds flags, so these runs can be reproduced with the present code.
+
+| Seed | Encoder off | Encoder on | Better |
+|---:|---:|---:|---|
+| 60 | 0.0356 | 0.0270 | on |
+
+Metric: best validation ESR of the width-8 tier, as logged by the trainer. Both runs finished; the per-combination ESR
+check ran after training. This is one seed per arm and gives no spread, so it cannot test the 3+ knob threshold on
+its own. It is consistent with the trainer default (encoder on for 3+ knobs). Scoring on the held-out validation
+windows (`tools/compare_grid.py`) has not been done.
+
 ## Reading
 
 - **2 knobs:** no detectable difference across fourteen seeds (mean leans slightly toward encoder off, p ≈ 0.49).
 - **1 knob:** no detectable difference across six seeds.
 - Neither result shows the encoder helping below three knobs. The evidence for the encoder at 3+ knobs
-  comes from the JCM900 runs (see `docs/jcm900-parametric-results.md`) and is not re-tested here.
+  comes from the JCM900 runs (see `docs/jcm900-parametric-results.md`) and the single 7-knob seed above, which is
+  one run per arm and not a test of the threshold.
 
 ## Decision
 
@@ -77,9 +94,9 @@ from the JCM900 runs and was not retested here.
 
 ## Caveats
 
-- **Bounds flags.** All runs above used the bounds configuration (FiLM gamma/beta and activation bounds).
+- **Bounds flags.** The 1- and 2-knob runs used the bounds configuration (FiLM gamma/beta and activation bounds).
   Bounds showed no detectable effect in the earlier study (see `docs/jcm900-parametric-results.md` and
-  `docs/known-issues.md`), but these runs cannot be rerun with the current trainer.
+  `docs/known-issues.md`), but these runs cannot be rerun with the current trainer. The 7-knob runs used no bounds and can be rerun.
 - **Small samples and large spread.** Six seeds for 1 knob, fourteen for 2 knobs. Seed-to-seed spread is larger
   than the differences being tested.
 - **Two devices only.** One 1-knob dataset and one 2-knob dataset. The threshold may depend on the device.
@@ -88,3 +105,5 @@ from the JCM900 runs and was not retested here.
 
 - Seeds 66 and 75 do not exist for either arm (no run folders on the Mac Studio). The plan named 16 seeds, so two
   are missing from the 2-knob set. Run them if the 2-knob count matters for the record.
+- 7-knob: one seed per arm. More seeds and scoring on the validation windows are needed before the 3+ knob
+  default is re-tested. The two run folders are `k7_cur_e350_w8_enc0_s60` and `k7_cur_e350_w8_enc8_s60` on the Mac Studio.
