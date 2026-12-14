@@ -4,8 +4,8 @@ Question: should the knob encoder (`--cond-hidden 8`) be on or off for devices w
 The trainer default is `default_cond_hidden(num_params)`, which returns 8 for 3+ knobs and 0 below. This
 document records the comparison that tested that threshold.
 
-**Status (interim):** the 2-knob comparison has nine of 16 planned seeds. The 1-knob comparison has six seeds
-per arm and is complete. Remaining 2-knob runs are listed under "Pending".
+**Status:** both comparisons are complete. The 1-knob comparison has six seeds per arm. The 2-knob comparison has
+14 seeds per arm (seeds 60–65 and 67–74). Seeds 66 and 75 were never run for either arm; see "Pending".
 
 ## Setup
 
@@ -36,7 +36,7 @@ per arm and is complete. Remaining 2-knob runs are listed under "Pending".
 The encoder is better on three seeds and worse on three. The mean gap is about 0.0025 in favor of encoder off.
 The per-seed spread (about 0.01) is larger than the mean gap, so the difference is within noise.
 
-### 2 knobs (seeds 60–65 and 67–69, interim)
+### 2 knobs (seeds 60–65 and 67–74, complete)
 
 | Seed | Encoder off | Encoder on | Better |
 |---:|---:|---:|---|
@@ -49,36 +49,42 @@ The per-seed spread (about 0.01) is larger than the mean gap, so the difference 
 | 67 | 0.01896 | 0.01060 | on |
 | 68 | 0.02279 | 0.00894 | on |
 | 69 | 0.00945 | 0.00509 | on |
-| **Mean** | **0.01100** | **0.01070** | |
+| 70 | 0.00518 | 0.01169 | off |
+| 71 | 0.00899 | 0.01143 | off |
+| 72 | 0.00762 | 0.00712 | on |
+| 73 | 0.01001 | 0.01101 | off |
+| 74 | 0.00662 | 0.01745 | off |
+| **Mean** | **0.00981** | **0.01107** | |
 
-Encoder on is better on four of nine seeds. The mean gap is −0.0003 (encoder on is marginally lower), and a
-paired t-test gives t = −0.12 with 8 degrees of freedom (p ≈ 0.9). The earlier six-seed result, where encoder off
-looked better, does not hold once seeds 67–69 are included. Seed-to-seed spread is large (for encoder off,
-0.0065 to 0.0228), so these nine seeds do not separate the two arms.
+Encoder on is better on five of fourteen seeds. The mean gap is +0.00125 (encoder on is higher), and the median
+paired difference is +0.0022, in the same direction. A paired t-test gives t = 0.71 with 13 degrees of freedom
+(p ≈ 0.49). Seed-to-seed spread is large (encoder off 0.0052 to 0.0228, encoder on 0.0051 to 0.0175), so these
+fourteen seeds do not separate the two arms. The mean leans slightly toward encoder off.
 
 ## Reading
 
-- **2 knobs:** no detectable difference across nine seeds. The encoder is not clearly helping or hurting.
+- **2 knobs:** no detectable difference across fourteen seeds (mean leans slightly toward encoder off, p ≈ 0.49).
 - **1 knob:** no detectable difference across six seeds.
 - Neither result shows the encoder helping below three knobs. The evidence for the encoder at 3+ knobs
   comes from the JCM900 runs (see `docs/jcm900-parametric-results.md`) and is not re-tested here.
 
 ## Decision
 
-Keep the trainer default: encoder off below three knobs (`default_cond_hidden` returns 0). No code change.
-The data no longer favor encoder off over encoder on for 2 knobs; they show no difference, so the default
-stays at the simpler option (no encoder). Revisit once the remaining seeds are in.
+Trainer default: encoder off below three knobs. `default_cond_hidden` returns 0 for 1–2 knobs and 8 for 3+
+knobs; this is the code as it stands, and no change was needed. The 14-seed 2-knob comparison shows no detectable
+difference, with a slight lean toward off, which supports the default. The encoder's benefit at 3+ knobs comes
+from the JCM900 runs and was not retested here.
 
 ## Caveats
 
 - **Bounds flags.** All runs above used the bounds configuration (FiLM gamma/beta and activation bounds).
   Bounds showed no detectable effect in the earlier study (see `docs/jcm900-parametric-results.md` and
   `docs/known-issues.md`), but these runs cannot be rerun with the current trainer.
-- **Small samples and large spread.** Six seeds for 1 knob, nine for 2 knobs. Seed-to-seed spread is larger
+- **Small samples and large spread.** Six seeds for 1 knob, fourteen for 2 knobs. Seed-to-seed spread is larger
   than the differences being tested.
 - **Two devices only.** One 1-knob dataset and one 2-knob dataset. The threshold may depend on the device.
 
 ## Pending
 
-- 2-knob seeds 70–74 (both arms) on the Mac Studio. Seeds 70–72 are at about 150 of 350 epochs; seeds 73–74 are
-  queued. This document will be updated when they finish.
+- Seeds 66 and 75 do not exist for either arm (no run folders on the Mac Studio). The plan named 16 seeds, so two
+  are missing from the 2-knob set. Run them if the 2-knob count matters for the record.
