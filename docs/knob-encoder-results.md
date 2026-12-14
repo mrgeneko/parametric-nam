@@ -62,35 +62,47 @@ paired difference is +0.0022, in the same direction. A paired t-test gives t = 0
 (p ≈ 0.49). Seed-to-seed spread is large (encoder off 0.0052 to 0.0228, encoder on 0.0051 to 0.0175), so these
 fourteen seeds do not separate the two arms. The mean leans slightly toward encoder off.
 
-### 7 knobs (seed 60 only, current trainer, no bounds)
+### 7 knobs (seeds 60–62, current trainer, no bounds)
 
 A separate 7-control amp dataset (729 corners, the `jcm900_7k` set; 7 knobs, so the trainer default is encoder on).
-Width 8, 350 epochs, both arms run together on the Mac Studio with the current trainer (`pnam-train` 0.1.0, 85f7238)
-and no bounds flags, so these runs can be reproduced with the present code.
+Width 8, 350 epochs, both arms run for each seed on the Mac Studio with the current trainer (`pnam-train` 0.1.0, 85f7238)
+and no bounds flags, so these runs can be reproduced with the present code. The encoder width is 8 in every run
+(the default for 3+ knobs); other widths were not run for 7 knobs.
 
-| Seed | Encoder off | Encoder on | Better |
-|---:|---:|---:|---|
-| 60 | 0.0356 | 0.0270 | on |
+| Seed | Encoder off, val ESR | Encoder on, val ESR | Encoder off, held-out | Encoder on, held-out | Better (held-out) |
+|---:|---:|---:|---:|---:|---|
+| 60 | 0.0356 | 0.0270 | 0.0274 | 0.0258 | on (−6%) |
+| 61 | 0.0352 | 0.0235 | 0.0284 | 0.0236 | on (−17%) |
+| 62 | 0.0300 | 0.0406 | 0.0280 | 0.0356 | off (+27%) |
+| Mean | 0.0336 | 0.0304 | 0.0279 | 0.0283 | about even |
 
-Metric: best validation ESR of the width-8 tier, as logged by the trainer. Both runs finished; the per-combination ESR
-check ran after training. This is one seed per arm and gives no spread, so it cannot test the 3+ knob threshold on
-its own. It is consistent with the trainer default (encoder on for 3+ knobs). Scoring on the held-out validation
-windows (`tools/compare_grid.py`) has not been done.
+Two metrics:
+- **val ESR:** best validation ESR of the width-8 tier, as logged by the trainer.
+- **held-out:** floored ESR from `tools/compare_grid.py` and `tools/aggregate_grid.py`, scored on the aligned validation
+  windows (`7knob_compare_windows`, 729 entries). The misaligned window set was not used.
+
+On the held-out windows the energy-weighted ESR is 0.0257 off and 0.0263 on. The per-grid-point median is 0.0228 off
+and 0.0240 on, and the per-grid-point maximum is 0.21–0.23 off and 0.15–0.21 on.
+
+The trainer's validation numbers favour the encoder on the mean and in two of three seeds. The held-out scoring
+does not: the means are level, and the encoder loses on seed 62. The seed-to-seed spread is about the size of the
+gap, so three seeds per arm cannot separate the arms.
 
 ## Reading
 
 - **2 knobs:** no detectable difference across fourteen seeds (mean leans slightly toward encoder off, p ≈ 0.49).
 - **1 knob:** no detectable difference across six seeds.
+- **7 knobs:** three seeds per arm. On held-out scoring the encoder is not better on average (0.0279 off, 0.0283 on).
 - Neither result shows the encoder helping below three knobs. The evidence for the encoder at 3+ knobs
-  comes from the JCM900 runs (see `docs/jcm900-parametric-results.md`) and the single 7-knob seed above, which is
-  one run per arm and not a test of the threshold.
+  comes from the JCM900 runs (see `docs/jcm900-parametric-results.md`). The 7-knob runs do not reproduce it at width 8.
 
 ## Decision
 
 Trainer default: encoder off below three knobs. `default_cond_hidden` returns 0 for 1–2 knobs and 8 for 3+
 knobs; this is the code as it stands, and no change was needed. The 14-seed 2-knob comparison shows no detectable
-difference, with a slight lean toward off, which supports the default. The encoder's benefit at 3+ knobs comes
-from the JCM900 runs and was not retested here.
+difference, with a slight lean toward off, which supports the default. The encoder's benefit at 3+ knobs came
+from the JCM900 runs. At 7 knobs, width 8, held-out scoring over seeds 60–62 does not reproduce it, so the 3+ knob
+default is not confirmed for 7 knobs. The default is unchanged.
 
 ## Caveats
 
@@ -105,5 +117,6 @@ from the JCM900 runs and was not retested here.
 
 - Seeds 66 and 75 do not exist for either arm (no run folders on the Mac Studio). The plan named 16 seeds, so two
   are missing from the 2-knob set. Run them if the 2-knob count matters for the record.
-- 7-knob: one seed per arm. More seeds and scoring on the validation windows are needed before the 3+ knob
-  default is re-tested. The two run folders are `k7_cur_e350_w8_enc0_s60` and `k7_cur_e350_w8_enc8_s60` on the Mac Studio.
+- 7-knob: three seeds per arm now scored (60–62). More seeds are needed, and so is a hidden-width test (16 and 32):
+  the width of 8 was chosen on the 3-knob set, and an MLP with 7 inputs may need more units. Run folders are
+  `k7_cur_e350_w8_enc{0,8}_s{60,61,62}` on the Mac Studio; scores are in `~/work/jcm900_7k_runs/grid_scores/k7_w8_seeds60-62.json`.
