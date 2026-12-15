@@ -88,21 +88,37 @@ The trainer's validation numbers favour the encoder on the mean and in two of th
 does not: the means are level, and the encoder loses on seed 62. The seed-to-seed spread is about the size of the
 gap, so three seeds per arm cannot separate the arms.
 
+### 7 knobs: encoder hidden size (seeds 60–62, width 8, current trainer, no bounds)
+
+Same dataset and settings as the width-8 runs above, with the encoder's hidden size changed (`--cond-hidden`). Run folders are `k7_cur_e350_w8_enc{16,32}_s{60,61,62}`.
+
+| Seed | Off (held-out) | Size 8 (held-out) | Size 16 (held-out) | Size 32 (held-out) |
+|---:|---:|---:|---:|---:|
+| 60 | 0.0274 | 0.0258 | 0.0239 | 0.0256 |
+| 61 | 0.0284 | 0.0236 | 0.0244 | 0.0203 |
+| 62 | 0.0280 | 0.0356 | 0.0248 | 0.0234 |
+| Mean, floored | 0.0279 | 0.0283 | 0.0244 | **0.0231** |
+| Mean, energy-weighted | 0.0257 | 0.0263 | 0.0227 | **0.0217** |
+| Grid median (mean of seeds) | 0.0228 | 0.0240 | 0.0204 | **0.0190** |
+| Grid max (range of seeds) | 0.21–0.23 | 0.15–0.21 | 0.16–0.20 | **0.14–0.16** |
+
+Trainer validation ESR (best of the width-8 tier) for the same runs: off 0.0336, size 8 0.0304, size 16 0.0290, size 32 0.0255 (means over seeds 60–62).
+
+- Size 32 beats the encoder-off baseline on all three seeds, and size 16 does too. Size 32 is lower than size 16 on two of three seeds.
+- Size 8 is the weakest encoder at 7 knobs: its worst seed (62) is the highest ESR in the table.
+- Three seeds per arm and one device. The seed-to-seed spread is about the size of the gaps between sizes 16 and 32, so these results point at larger encoders but do not settle the ranking.
+
 ## Reading
 
 - **2 knobs:** no detectable difference across fourteen seeds (mean leans slightly toward encoder off, p ≈ 0.49).
 - **1 knob:** no detectable difference across six seeds.
-- **7 knobs:** three seeds per arm. On held-out scoring the encoder is not better on average (0.0279 off, 0.0283 on).
+- **7 knobs:** at width 8 the encoder is not better than none on held-out scoring (0.0279 off, 0.0283 on). A larger encoder is: size 16 gives 0.0244 and size 32 gives 0.0231.
 - Neither result shows the encoder helping below three knobs. The evidence for the encoder at 3+ knobs
   comes from the JCM900 runs (see `docs/jcm900-parametric-results.md`). The 7-knob runs do not reproduce it at width 8.
 
 ## Decision
 
-Trainer default: encoder off below three knobs. `default_cond_hidden` returns 0 for 1–2 knobs and 8 for 3+
-knobs; this is the code as it stands, and no change was needed. The 14-seed 2-knob comparison shows no detectable
-difference, with a slight lean toward off, which supports the default. The encoder's benefit at 3+ knobs came
-from the JCM900 runs. At 7 knobs, width 8, held-out scoring over seeds 60–62 does not reproduce it, so the 3+ knob
-default is not confirmed for 7 knobs. The default is unchanged.
+Trainer default, as changed: encoder off below three knobs; size 8 for 3–6 knobs (unchanged, not retested); size 32 for 7 or more knobs (`default_cond_hidden` in `param_train.py`, tested in `tests/test_default_cond_hidden.py`). The 7-knob change rests on one device and three seeds, and the 3–6 knob range was not retested at a larger size.
 
 ## Caveats
 
@@ -115,8 +131,6 @@ default is not confirmed for 7 knobs. The default is unchanged.
 
 ## Pending
 
-- Seeds 66 and 75 do not exist for either arm (no run folders on the Mac Studio). The plan named 16 seeds, so two
-  are missing from the 2-knob set. Run them if the 2-knob count matters for the record.
-- 7-knob: three seeds per arm now scored (60–62). More seeds are needed, and so is a hidden-width test (16 and 32):
-  the width of 8 was chosen on the 3-knob set, and an MLP with 7 inputs may need more units. Run folders are
-  `k7_cur_e350_w8_enc{0,8}_s{60,61,62}` on the Mac Studio; scores are in `~/work/jcm900_7k_runs/grid_scores/k7_w8_seeds60-62.json`.
+- **Confirm the 7-knob result.** More seeds per arm (the current three is too few to rank sizes 16 and 32, or to size the gap to size 8 with confidence), and a second device with 7 or more knobs.
+- **Test sizes above 32** at 7 knobs, and whether size 8 at 3–6 knobs also needs a larger size.
+- **Two runs missing from the 2-knob set:** seeds 66 and 75 do not exist for either arm.

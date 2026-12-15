@@ -118,12 +118,15 @@ K_COND_DEPTH = 2
 
 
 def default_cond_hidden(num_params: int) -> int:
-    """Knob-encoder hidden size when --cond-hidden is not given: 8 for 3+ knobs, off below that.
+    """Knob-encoder hidden size when --cond-hidden is not given.
 
-    Measured on the 3-knob JCM900 set (six seeds): the encoder at size 8 beats no encoder on both
-    metrics. For 1-2 knobs, 6 and 14 seeds show no detectable difference (docs/knob-encoder-results.md),
-    so the default stays off there.
+    off below 3 knobs; 8 for 3-6 knobs (measured on the 3-knob JCM900 set, six seeds); 32 for 7+ knobs.
+    At 7 knobs (the jcm900_7k set, seeds 60-62, held-out scoring) size 32 beats no encoder on all three
+    seeds (mean floored ESR 0.0231 vs 0.0279) and size 8 (0.0283). Size 8 was the weakest encoder there.
+    1-2 knobs: no detectable difference across 6 and 14 seeds (docs/knob-encoder-results.md).
     """
+    if num_params >= 7:
+        return 32
     return 8 if num_params >= 3 else 0
 
 
