@@ -1,6 +1,6 @@
 # Config workflow: plan (draft, not started)
 
-Status: proposal for review. No code has changed for this plan.
+Status: step 1 in progress (`pipeline_config.py` and its tests; no caller changed yet).
 
 ## Problem
 
@@ -18,8 +18,10 @@ device config its own way:
   `--fixed-params`, `--acm-run`, `--oversample`) can override what the config says, so the
   effective settings depend on the command line as well as the file.
 
-Failures from this are silent or late. A config using `bounds` instead of `[knobs]` got no
-knob ranges and failed only when sizing ran. Editing the knob grid after sizing leaves the
+Failures from this are silent or late. The Mark V config had no `[knobs]` table at all, so
+sizing found no knob ranges and failed; its knobs had been passed on the command line. A typo
+in a key name was silently ignored by every tool. (`bounds` is a real run_pipeline key, the
+per-knob range under `--random`, so it is not a typo.) Editing the knob grid after sizing leaves the
 excitation stale, and nothing in the file says so.
 
 ## Goal

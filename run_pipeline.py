@@ -967,7 +967,9 @@ def build_train_cmd(args, dataset_dir, epochs, steps_per_epoch_arg):
 # main
 # ---------------------------------------------------------------------------
 
-def main():
+def build_parser():
+    """The command-line parser. Shared with pipeline_config.py, which takes its set of valid
+    config keys from this parser, so a key the pipeline accepts is always a key a config can set."""
     ap = argparse.ArgumentParser(
         description="Generate dataset, combine, and train a parametric NAM model.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1335,6 +1337,11 @@ def main():
             ap.error(f"--config not found: {_cfg_ns.config}")
         ap.set_defaults(**load_config(_cfg_ns.config))
 
+    return ap
+
+
+def main():
+    ap = build_parser()
     args = ap.parse_args()
     # Bound unconditionally so every downstream reader has a value. It is REASSIGNED below
     # when target-steps derives it; without this initialiser the derived value is unbound on

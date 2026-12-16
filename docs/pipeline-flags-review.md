@@ -1,0 +1,81 @@
+# run_pipeline.py flags: which ones are still needed
+
+Review for docs/config-workflow-plan.md. Nothing has been removed. Each proposal needs a decision.
+
+## Method
+
+- Parser: all 109 options, read from `run_pipeline.build_parser()`.
+- **Read**: the option's destination is read as `args.<dest>` somewhere in `run_pipeline.py`.
+- **Config**: a real config in this checkout or the device folders sets its key, or a `[table]`
+  of that name (the device configs under `parametric-devices/amps`, and the test configs).
+- A flag that is read but set by no config is CLI-only.
+- Limits: "read" shows that the pipeline takes the flag, not that a downstream tool still uses
+  what it forwards. Two flags are both in the parser and in a pre-parser (`--config`); that is
+  deliberate, so the config's values can become defaults before the full parse.
+
+## Dead: never read (3). Remove.
+
+| Flag | Why |
+|---|---|
+| `--skip-headroom-check`, `--headroom-margin` | The headroom step was removed; both are hidden from help. Its replacement is `check_input_headroom.py` (run by hand). |
+| `--param-sensitivity` | Not forwarded to the trainer (`test_cpu_trainer` asserts it never is). Setting it does nothing. |
+
+## Config-set (31). Keep the config key. The CLI override is optional.
+
+`--backend --conv --schx --gear-make --gear-model --gear-type --pedal-dir --module --probe-node
+--maxstep --knobs --input --range --iterations --oversample --random --bounds --steps --knob-kind
+--timeout-mult --epochs --restart-period --batch-size --lr --crop-len --widths --steps-per-epoch
+--target-steps --seed --spectral-norm --cond-hidden`
+
+Note `--knobs`, `--range`, `--knob-kind` and `--steps` are the flat forms of tables that the
+config already has (`[knobs]`, `[knob-kind]`). Those CLI forms are the overrides the plan
+removes (step 6).
+
+## CLI-only (75). Proposed category.
+
+**Keep as run-control flags** (these describe one run, not the device):
+`--config --workspace --force-workspace --force-generate --accept-changed-settings --skip-generate
+--skip-combine --skip-train --release-only --no-release --no-caffeinate --resume --trainer --workers
+--device --log --checkpoint-dir --dataset-dir --nam-output --release-dir --pnam-train --mmap
+--no-mmap --no-miopen --per-tier-clip --init-from`
+
+- The four `--skip-*`/`--release-only` flags pick stages. They could become one `--stages` option
+  (for example `--stages generate,combine,train,release`). That is a clear simplification.
+
+**Training settings that belong in the config** (a device's training recipe, currently only on the
+command line):
+`--val-split --val-passes --clip-norm --lora-rank --mrstft-weight --repeats --restart-decay
+--restart-max-period --restart-mult --stale-cycles --stale-epochs --speaker --defaults --knob-boost`
+
+- `--defaults` and `--knob-boost` already have config tables, so the flags are duplicates.
+
+**Gate and check policy** (overlaps with `gate_config.py`, which owns these):
+`--skip-gate-check --require-gate --skip-transient-check --transient-margin --transient-peak
+--skip-film-runaway-check --film-reference --allow-missing-combos`
+
+- The gate's policy should come from the gate's sidecar, not from run_pipeline flags. Decide
+  which of these stay.
+
+**Fleet** (distribution across machines):
+`--fleet-workers --fleet-chunks --fleet-chunk-size --inventory`
+
+- Keep only if fleet mode is still used. Check `distribute_pull.py`'s own options first.
+
+**Renderer pass-through** (forwarded to `gen_dataset_from_schx.py`; these tune the renderer):
+`--acm-run --acm-emitted-lib --acm-lead-in --acm-tables --amp --circuit --input-upsample --koren
+--max-crest --method --newton-check --nfb-comp --ot-damp --ot-snub --oracle-check --start-rung
+--trunc-target --trust-region --no-anchors --values --accept-changed-settings`
+
+- These describe how a circuit renders. The device's config should hold them. `--acm-run` is an
+  environment setting (where the renderer binary is) and can stay as an override.
+
+## Proposed order
+
+1. Remove the 3 dead flags. No behaviour change.
+2. Move the training recipe and renderer settings into config keys (they already load through
+   `pipeline_config.py`, so only the schema changes).
+3. Replace the four stage flags with `--stages`.
+4. Decide the gate, fleet and renderer pass-through flags with you.
+
+Do not remove any flag in the last three groups without a decision from you: they change what
+the pipeline accepts on the command line.
