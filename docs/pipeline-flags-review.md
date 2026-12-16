@@ -79,3 +79,24 @@ command line):
 
 Do not remove any flag in the last three groups without a decision from you: they change what
 the pipeline accepts on the command line.
+
+## Decisions (reviewed with the maintainer)
+
+| Group | Decision |
+|---|---|
+| Stage flags (`--skip-generate`, `--skip-combine`, `--skip-train`, `--release-only`, `--no-release`) | Replace with one `--stages generate,combine,train,release`. The old flags are removed and rejected with a message giving the new form. |
+| Training settings (`--val-split`, `--val-passes`, `--clip-norm`, `--lora-rank`, `--mrstft-weight`, `--repeats`, `--restart-decay`, `--restart-max-period`, `--restart-mult`, `--stale-cycles`, `--stale-epochs`, `--speaker`) | Config keys only. The CLI forms are removed. |
+| Renderer pass-through (`--nfb-comp`, `--ot-damp`, `--ot-snub`, `--koren`, `--newton-check`, `--trust-region`, `--max-crest`, `--method`, `--trunc-target`, `--start-rung`, `--oracle-check`, `--acm-tables`, `--acm-lead-in`, `--acm-emitted-lib`, and the rest of that group) | Config keys only. `--acm-run` stays as an environment override, because it names the binary on the machine. |
+| Fleet (`--fleet-workers`, `--fleet-chunks`, `--fleet-chunk-size`, `--inventory`) | Keep. Fleet mode is still in use. |
+| Gate and checks (`--transient-margin`, `--transient-peak`, `--skip-transient-check`, `--skip-film-runaway-check`, `--film-reference`, `--allow-missing-combos`) | The gate owns the policy. `gate_config.py` sets these from the config and the sidecar. `run_pipeline` keeps only `--skip-gate-check` and `--require-gate` as run-time choices. The other check flags are removed. |
+| `--defaults`, `--knob-boost` | Already config tables. The CLI forms are removed. |
+
+## Consequences for the plan
+
+- Removing a CLI flag removes its argparse destination, so `pipeline_config.py` can no longer
+  take its list of valid keys from `build_parser()` alone. Config-only keys need their own
+  schema entry, and a test should check that every key the parser still accepts is in that
+  schema, so the two cannot drift apart.
+- The stage flags, the gate flags and the renderer flags all change what `run_pipeline` accepts
+  on the command line. Each needs a deprecation message that gives the replacement, so an
+  existing script fails with a clear reason rather than an unrecognised-argument error.
