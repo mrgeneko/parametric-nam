@@ -907,6 +907,31 @@ def check_missing_combinations(dataset_dir: Path, fh, allow_missing: bool) -> No
         sys.exit(1)
 
 
+def _check_display_metadata(config_path):
+    """Refuse a [titles] or [display-order] table that cannot be written, before training starts.
+    Whether each name is a control of the model is only known once the model exists, so that is
+    checked when the titles are written (after training)."""
+    import pipeline_config
+    import display_metadata
+    cfg = pipeline_config.load(config_path)
+    display_metadata.validate_titles(cfg.titles)
+    display_metadata.validate_display_order(cfg.display_order)
+
+
+def _apply_display_metadata(args, fh):
+    """Write the device config's [titles] and [display-order] into every .nam this run wrote
+    (the output and its variants). See display_metadata.py."""
+    import pipeline_config
+    import display_metadata
+    cfg = pipeline_config.load(args.config)
+    if not cfg.titles and not cfg.display_order:
+        return
+    for nam in display_metadata.nams_for_output(args.nam_output):
+        summary = display_metadata.apply_to_nam(nam, cfg.titles, cfg.display_order)
+        log(f"  + display metadata in {nam.name}: {summary['titled']} titles, "
+            f"{summary['ordered']} display-order entries, in {summary['lists']} parameter list(s)", fh)
+
+
 def build_train_cmd(args, dataset_dir, epochs, steps_per_epoch_arg):
     """The training invocation: param_train.py, or pnam-train (--trainer cpu), which takes the same option names;
     main() has already refused the options it lacks. Pulled out of main() so the
@@ -1304,6 +1329,8 @@ def main():
     # --workspace fills whatever the CLI and config between them left unset, so it runs
     # before the required-args check and cannot mask an explicit path.
     _filled = apply_workspace(args)
+    if args.config:
+        _check_display_metadata(args.config)
     guard_workspace_reuse(args, args.config.read_text() if args.config else None,
                           args.force_workspace)
     if _filled:
@@ -1676,6 +1703,9 @@ def main():
 
         if args.trainer == "cpu":
             log("CPU trainer: these are SKIPPED (not produced): " + "; ".join(cpu_trainer.SKIPPED_STEPS) + ".", fh)
+
+        if not args.skip_train and getattr(args, "config", None):
+            _apply_display_metadata(args, fh)
 
         # ------------------------------------------------------------------
         # Post-training: scan the published .nam for the FiLM/LeakyReLU runaway instability.

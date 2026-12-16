@@ -22,7 +22,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-TABLES = ("knobs", "fixed", "defaults", "knob-boost", "knob-kind")
+TABLES = ("knobs", "fixed", "defaults", "knob-boost", "knob-kind", "titles", "display-order")
 
 
 class ConfigError(ValueError):
@@ -114,6 +114,8 @@ class PipelineConfig:
     defaults: dict = field(default_factory=dict)
     knob_boost: dict = field(default_factory=dict)
     knob_kind: dict = field(default_factory=dict)
+    titles: dict = field(default_factory=dict)        # name -> "text" or {locale: "text"}; see display_metadata.py
+    display_order: dict = field(default_factory=dict) # name -> int
     raw: dict = field(default_factory=dict)          # the validated TOML as written, unchanged
 
     @property
@@ -194,6 +196,8 @@ def load(path) -> PipelineConfig:
         defaults=tables.get("defaults", {}),
         knob_boost=tables.get("knob-boost", {}),
         knob_kind=tables.get("knob-kind", {}),
+        titles=tables.get("titles", {}),
+        display_order=tables.get("display-order", {}),
         raw=as_written,
     )
 
