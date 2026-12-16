@@ -1,5 +1,7 @@
 # Proposal: a gate script between scaffolding and generation
 
+> **Flags named here predate 2026-12-16.** `run_pipeline.py` no longer takes the settings below as command-line flags: they are config keys, and the stage flags are `--stages`. The mapping is in [pipeline-flags-review.md](pipeline-flags-review.md#removed-run_pipeline-flags). Where a flag is also an option of another script (such as `param_train.py`), that script still takes it.
+
 > **STATUS (2026-09-28): sequencing step 1 is implemented as `gate_config.py`** (single-machine
 > only; see [scripts.md](scripts.md#gate_configpy--run-the-pre-generation-gate-record-that-it-passed)).
 > **Step 2 is implemented, but WARN-only, not "require"**: `run_pipeline.py` and

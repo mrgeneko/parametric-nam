@@ -117,10 +117,67 @@ the pipeline accepts on the command line.
 - `--acm-run` stays a command-line flag (an environment setting). `--circuit`, `--amp` and the
   renderer flags are config keys now.
 
-Known follow-ups (not done in step 3):
-- 14 of the 82 `reproduce.sh` scripts under parametric-nam-models use removed flags, so re-running
-  those 14 fails with the message above. Options: rewrite each to a generated config (mechanical,
-  but changes published scripts), or pin those releases to the commit they were built with.
-- Examples in docs/ still show the removed flags (for example docs/acm-backend.md,
-  docs/scaling-training.md, docs/new-circuit-walkthrough.md, docs/handoff-jcm900-parametric.md).
-  They are examples, not behaviour, and need updating to the config form.
+Follow-ups after step 3:
+- The published release scripts in parametric-nam-models that used removed flags are rewritten
+  (commit 303bd83 there): ten `reproduce.sh` files now pass `--config reproduce.config.toml`, and each
+  has that file beside it. Five others are not rewritten, because they name a `configs/*.toml` in
+  this repo that was never committed and is not on this machine. Their `--patience` (removed in
+  4da232e) and `--slimmable` (removed in 747073b) also predate step 3. Those five cannot be re-run
+  from this checkout until their config is restored.
+- The docs that describe `run_pipeline` usage are updated (README, acm-backend, the CPU-trainer section
+  of scripts.md). The experiment and proposal docs that name the old flags have a banner that points
+  at the mapping below, instead of a rewrite of their history.
+
+## Removed run_pipeline flags
+
+`run_pipeline.py` refuses each of these with the replacement named. Some of the same names are also flags of other scripts (for example `gen_dataset_from_schx.py` and `param_train.py`); those scripts are unchanged.
+
+| Removed flag | Now |
+|---|---|
+| `--accept-changed-settings` | config key `accept-changed-settings` |
+| `--acm-emitted-lib` | config key `acm-emitted-lib` |
+| `--acm-lead-in` | config key `acm-lead-in` |
+| `--acm-tables` | config key `acm-tables` |
+| `--allow-missing-combos` | config key `allow-missing-combos` |
+| `--amp` | config key `amp` |
+| `--circuit` | config key `circuit` |
+| `--clip-norm` | config key `clip-norm` |
+| `--defaults` | config key `defaults` |
+| `--film-reference` | config key `film-reference` |
+| `--input-upsample` | config key `input-upsample` |
+| `--knob-boost` | config key `knob-boost` |
+| `--koren` | config key `koren` |
+| `--lora-rank` | config key `lora-rank` |
+| `--max-crest` | config key `max-crest` |
+| `--method` | config key `method` |
+| `--mrstft-weight` | config key `mrstft-weight` |
+| `--newton-check` | config key `newton-check` |
+| `--nfb-comp` | config key `nfb-comp` |
+| `--no-anchors` | config key `no-anchors` |
+| `--no-release` | config key `no-release` |
+| `--oracle-check` | config key `oracle-check` |
+| `--ot-damp` | config key `ot-damp` |
+| `--ot-snub` | config key `ot-snub` |
+| `--release-only` | config key `release-only` |
+| `--repeats` | config key `repeats` |
+| `--restart-decay` | config key `restart-decay` |
+| `--restart-max-period` | config key `restart-max-period` |
+| `--restart-mult` | config key `restart-mult` |
+| `--skip-combine` | config key `skip-combine` |
+| `--skip-film-runaway-check` | config key `skip-film-runaway-check` |
+| `--skip-generate` | config key `skip-generate` |
+| `--skip-train` | config key `skip-train` |
+| `--skip-transient-check` | config key `skip-transient-check` |
+| `--speaker` | config key `speaker` |
+| `--stale-cycles` | config key `stale-cycles` |
+| `--stale-epochs` | config key `stale-epochs` |
+| `--start-rung` | config key `start-rung` |
+| `--transient-margin` | config key `transient-margin` |
+| `--transient-peak` | config key `transient-peak` |
+| `--trunc-target` | config key `trunc-target` |
+| `--trust-region` | config key `trust-region` |
+| `--val-passes` | config key `val-passes` |
+| `--val-split` | config key `val-split` |
+| `--values` | config key `values` |
+
+Stages: `--stages generate,combine,train,release` (default: all four). `--skip-generate`, `--skip-combine`, `--skip-train` and `--release-only` are `--stages` values, and `--no-release` leaves `release` out.

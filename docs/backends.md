@@ -5,6 +5,8 @@ Full backend comparison for parametric-nam (`livespice` vs `ngspice` vs `ngspice
 
 # Backends
 
+> **Flags named here predate 2026-12-16.** `run_pipeline.py` no longer takes the settings below as command-line flags: they are config keys, and the stage flags are `--stages`. The mapping is in [pipeline-flags-review.md](pipeline-flags-review.md#removed-run_pipeline-flags). Where a flag is also an option of another script (such as `param_train.py`), that script still takes it.
+
 ## Choosing one
 
 | symptom | backend |

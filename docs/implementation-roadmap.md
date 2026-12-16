@@ -2,6 +2,8 @@
 
 # Implementation roadmap: fleet, gating, and sharding
 
+> **Flags named here predate 2026-12-16.** `run_pipeline.py` no longer takes the settings below as command-line flags: they are config keys, and the stage flags are `--stages`. The mapping is in [pipeline-flags-review.md](pipeline-flags-review.md#removed-run_pipeline-flags). Where a flag is also an option of another script (such as `param_train.py`), that script still takes it.
+
 The fleet, gating and sharding work is described across four documents, each with its own
 sequencing. None of them says how the sequences fit together. This is that merge: one ordered
 checklist, with the source doc for each item and the dependency that fixes its position.

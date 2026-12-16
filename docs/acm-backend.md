@@ -25,7 +25,7 @@ The other backends still need a `.schx`.
   was imported from; the backend refuses a file that does not match, at start-up, before any render.
   Convert the schematic again if you edit it.
 * The transient/saturation coverage gate runs for this backend too, with the saturation onsets measured
-  by the same renderer (`--skip-transient-check` to bypass it).
+  by the same renderer (`skip-transient-check = true` in the config to bypass it).
 
 ```
 python gen_dataset_from_schx.py --backend acm --schx amp.schx --knobs Gain,Tone \
@@ -70,7 +70,7 @@ the others run the generic kernels with the same results. Tables made the render
 within the solver tolerance (a pedal at its saved knobs was bit-identical).
 
 ```
-python run_pipeline.py --backend acm --acm-emitted-lib /path/to/tables.dylib ...   # or $ACM_EMITTED_LIB; `acm_emitted_lib` in a config
+python run_pipeline.py --config <device>.toml ...   # with `acm-emitted-lib = "/path/to/tables.dylib"` in the config, or $ACM_EMITTED_LIB
 ```
 
 With switches folded, a switch moved from its saved position is crossfaded in at the start, so such a render gets at least a 0.5 s lead-in.
@@ -98,7 +98,7 @@ same variable. A renderer without `--tables-lib` ignores the setting. Fleet work
 ## `--oversample auto`
 
 Same measurement as for `livespice`: renders a stratified sample of windows at each candidate rate and at a 32x
-reference, and chooses the lowest rate whose truncation ESR is under `--trunc-target`. For this backend the candidates
+reference, and chooses the lowest rate whose truncation ESR is under `trunc-target`. For this backend the candidates
 are the factors the renderer's tuning measures, cheapest first, **1, 2, 3, 4, 6, 8, 16**, and the default target is
 **1e-3**, the same as `livespice` (the backend used 6e-3, an audibility line, on 2026-10-08/09; the faster renderer makes the
 stricter target affordable). The fall per doubling is checked as before, whatever the step between two candidates. What the
@@ -118,12 +118,12 @@ tuning tables report the worst case over a set of knob settings, so they may ask
 
 **The file's quality table is a floor (2026-10-09).** The probe samples a few windows at a few knob settings; the file's
 `quality.measured.cells` are worst case over `acm_quality`'s knob plan and the stress signal. The ladder therefore starts at the
-cheapest robust cell (tolerance 1e-4, the default filter, this backend's tables setting) whose ESR is within `--trunc-target`,
+cheapest robust cell (tolerance 1e-4, the default filter, this backend's tables setting) whose ESR is within `trunc-target`,
 and never below it. Found on the HM-2: the probe picked 1x, where the table reads ESR 1.59.
 
 ## Tube tables
 
-`--acm-tables on|off` (default **on**): the renderer's tabulated tube characteristics, 1.12-1.20x faster on the tube amps
+`acm-tables = "on"` or `"off"` (default **on**): the renderer's tabulated tube characteristics, 1.12-1.20x faster on the tube amps
 measured (Deluxe, Tweed, Mesa, ENGL, Bogner, Hiwatt, SVT, JCM800), with the output within ESR 4e-6 of the exact
 equations; outside a table's range the exact equations are used. `off` renders with the exact equations throughout.
 
@@ -131,7 +131,7 @@ equations; outside a table's range the exact equations are used. `off` renders w
 
 A cold start has a settling transient (coupling capacitors, a supply that sags). On a sag/ac amp the
 ESR against the settled render was 0.37 in the first second, 8e-3 in the second and 2e-7 from 2 s.
-The backend runs `--acm-lead-in` seconds (default **6**) of silence through the circuit first and
+The backend runs `acm-lead-in` seconds (default **6**) of silence through the circuit first and
 discards them, so the output stays sample-aligned with the input and starts settled. `0` starts cold
 like `livespice`. The renderer aligns the mains phase: it adds just enough silent lead-in that the first kept sample sees the
 circuit's declared mains phase, whichever way the render starts (this is why a render can start a fraction of
@@ -144,7 +144,7 @@ T3K at 4x) against a 20 s lead-in: the 6 s lead-in is within 4e-9 ESR, 2 s withi
 4e-7 (the first second 1.4e-6), the prepared state plus 0.5 s within 3e-10 everywhere. Whether a file's state is valid is
 known only to the renderer, so the backend probes it once per circuit (a render of a few milliseconds of silence, reading
 `prepared_state_used` from the metrics) and falls back to the 6 s lead-in for files without one. The saving is 5.5 s of
-rendering per combination: 3 % with the 190 s T3K sweep, about 20 % with a 20 s excitation. `--acm-lead-in 0` still means
+rendering per combination: 3 % with the 190 s T3K sweep, about 20 % with a 20 s excitation. `acm-lead-in = 0` still means
 a cold start.
 
 ## What is recorded
@@ -154,11 +154,11 @@ tables that matched nothing) goes into the `warnings` column. `--oversample auto
 a rate was measured without.
 
 `run_pipeline.py` reusing an existing `outputs.npy` first checks these settings (`gen_dataset_from_schx.py --check-settings`) and stops
-on a difference; a different renderer build alone only warns. `--accept-changed-settings` passes through.
+on a difference; a different renderer build alone only warns. `accept-changed-settings` passes through.
 
 Resume keeps a rendered combination by its number, so `config.json` also carries a `render_fingerprint` (every backend): the
 renderer's version, the hashes of the schematic, the `.acmod`, the input audio and the knob grid, and the render settings. A run
-into a directory that holds renders with another fingerprint stops and names what differs. `--accept-changed-settings` resumes
+into a directory that holds renders with another fingerprint stops and names what differs. `accept-changed-settings = true` resumes
 anyway and records the names as `mixed_settings`; use it only when the difference cannot change the audio. A dataset from before
 fingerprints is compared on the fields its `config.json` does record.
 
@@ -169,7 +169,7 @@ its oracle's stdout).
 
 `config.json` carries a `renderer` block: `name`, `version` (from `acm_run --build-info`, one line), `profile`
 (`physical`) and `esr_vs_oracle`. Compare datasets only when name, version and profile agree. `esr_vs_oracle` is null until
-`oracle_check.py --dataset DIR` fills it (or `run_pipeline.py --oracle-check N` does, after combining): it re-renders N
+`oracle_check.py --dataset DIR` fills it (or `oracle-check = N` in the config does, after combining): it re-renders N
 combinations (the first, the last and the middle of the grid) with an independent renderer (livespice-cli) over the first 40 s of
 the same input, through the same capture chain, and records the oracle, its version, the median and maximum ESR, the ESR after the
 best single gain, the gain, and the ESR after a cabinet-like low-pass (4th-order, 5 kHz): a hot swept excitation puts most of the

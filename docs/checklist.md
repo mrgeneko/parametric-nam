@@ -7,6 +7,8 @@ live only in the author's head.
 
 # Checklist
 
+> **Flags named here predate 2026-12-16.** `run_pipeline.py` no longer takes the settings below as command-line flags: they are config keys, and the stage flags are `--stages`. The mapping is in [pipeline-flags-review.md](pipeline-flags-review.md#removed-run_pipeline-flags). Where a flag is also an option of another script (such as `param_train.py`), that script still takes it.
+
 ## Stage 1 — Authoring a new circuit (once per device, not per training run)
 
 These pick solver settings for a *new* circuit's `config.toml`. Re-run only when the circuit,

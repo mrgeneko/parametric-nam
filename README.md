@@ -199,7 +199,7 @@ pre-flight gates, then generate → combine → train; you can also run each scr
 Runs **four** steps as one command — a pre-flight gate, then generate → combine →
 train — with per-step timing, a durable **release folder**, and macOS/Linux
 **sleep-inhibition** for long runs. Steps auto-skip when their outputs exist
-(`--skip-generate/-combine/-train`, `--force-generate`).
+(`--stages` picks which of the four run, e.g. `--stages train,release`; `--force-generate` redoes generation).
 
 | | | on failure |
 |---|---|---|
@@ -243,9 +243,10 @@ python run_pipeline.py \
   the same training progress in structured, per-epoch form (val ESR per tier).
 - On completion it builds `<nam-output>_release/`: the best-full & best-lite
   `.param.nam`, the `.schx`, `metrics.csv`, a provenance `MANIFEST.md` (params +
-  timing + hardware + git revs), and a runnable `reproduce.sh`. `--no-release` skips it.
-- Generation flags (`--random`, `--bounds`, `--oversample`, ngspice `--koren` etc.)
-  are forwarded to `gen_dataset_from_schx`; training flags to `param_train`.
+  timing + hardware + git revs), and a runnable `reproduce.sh`. Leave `release` out of `--stages` to skip it.
+- Generation flags (`--random`, `--bounds`, `--oversample`) are forwarded to
+  `gen_dataset_from_schx`. Renderer and training settings with no flag (`koren`,
+  `repeats`, `val-split`, ...) live in the config file; training flags go to `param_train`.
 
 ### Per-circuit configs (`--config`)
 
@@ -264,9 +265,9 @@ Any CLI flag overrides the config (config is loaded as argparse defaults). The t
 |---|---|---|
 | `[knobs]` | `--knobs` / `--range` | `NAME = [v1, v2, …]` — swept, becomes a model knob |
 | `[fixed]` | `--fixed-params` | `NAME = v` — pinned for every render, **not** a model knob |
-| `[defaults]` | `--defaults` | a *swept* knob's default position, recorded in the `.nam` |
+| `[defaults]` | (config only) | a *swept* knob's default position, recorded in the `.nam` |
 | `[knob-kind]` | `--knob-kind` | `drive`/`hi`/`lo`/`mid`/`rms` — drives the sensitivity and preflight checks |
-| `[knob-boost]` | `--knob-boost` | per-knob conditioning gain |
+| `[knob-boost]` | (config only) | per-knob conditioning gain |
 | `widths = [3,4,8]` | `--widths` | the model tiers to train |
 | `gear_type = "pedal"` | `--gear-type` | the `.nam` metadata's gear kind (`pedal`, `amp`, `amp_cab`, `preamp`); **defaults to `amp`**, so set it for every pedal. `gear_make` / `gear_model` work the same and default to the circuit name. Top-level keys: put them before the first `[table]` |
 
@@ -490,7 +491,7 @@ submodule of `livespice-cli` points at [`mrgeneko/LiveSPICE`](https://github.com
 which at the pinned commit (`67b95b5`, 2026-10-03) is upstream `dsharlet/LiveSPICE` master plus nine
 commits and nothing upstream lacks. They are changes to LiveSPICE's own solver and component models:
 Newton-solver diagnostics (always-on convergence counters, residual-monitored backtracking, an opt-in
-trust region — what `--newton-check` and `--trust-region` use); pentode model selection (plate-scaled
+trust region — what the `newton-check` and `trust-region` config keys use); pentode model selection (plate-scaled
 by default, or Koren) and opt-in interelectrode capacitance; the `CenterTapTransformer`
 ampere-turns equation (upstream is missing a factor of 2); the `JFET` triode-region current
 (matching SPICE level 1); a capacitor-current variable; and an export-to-C tool this project does not
@@ -613,7 +614,7 @@ This toolchain builds on several open-source projects and published models:
   engine used by the experimental `--backend ngspice`, including the **XSPICE** code
   models (originally Georgia Tech Research Institute) whose `filesource` feeds the input.
 - **Tube models** (as implemented by LiveSPICE and ported here):
-  - **Norman Koren**'s SPICE triode/pentode model — the `--koren` mode and all pentodes.
+  - **Norman Koren**'s SPICE triode/pentode model — the `koren` config key and all pentodes.
   - **Dempwolf–Zölzer** triode model — K. Dempwolf & U. Zölzer, *"A physically-motivated
     triode model for circuit simulations,"* Proc. DAFx-11 (2011) — the default triode model.
 - **[Neural Amp Modeler](https://github.com/sdatkinson/neural-amp-modeler)** /

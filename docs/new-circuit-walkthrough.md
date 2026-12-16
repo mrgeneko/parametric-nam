@@ -1,5 +1,7 @@
 # From a new `.schx` to a trained `.param.nam`
 
+> **Flags named here predate 2026-12-16.** `run_pipeline.py` no longer takes the settings below as command-line flags: they are config keys, and the stage flags are `--stages`. The mapping is in [pipeline-flags-review.md](pipeline-flags-review.md#removed-run_pipeline-flags). Where a flag is also an option of another script (such as `param_train.py`), that script still takes it.
+
 The end-to-end path for a circuit this repo has never seen: **six steps, five commands —
 one of the steps optional**. Step 2 is pure review — no command, and one of the two steps
 (with step 4) whose omission the pipeline's own gates cannot catch for you. Step 3 is the

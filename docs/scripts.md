@@ -1301,7 +1301,7 @@ python param_train.py --dataset <ds> --output <model.param.nam> --checkpoint-dir
 
 `--trainer cpu` is the default. It trains with `pnam-train`, a standalone C++ CPU trainer that is not part of this
 repository. `--trainer torch` trains with `param_train.py`, which is needed for GPU runs (`--device mps` or `cuda`),
-`--no-miopen`, `--amp`, widths above 32, and `.pt` checkpoints. There is no automatic fallback: a run
+`--no-miopen`, an `amp` setting other than `off` in the config, widths above 32, and `.pt` checkpoints. There is no automatic fallback: a run
 that `pnam-train` cannot do stops before anything starts, and the error says to pass `--trainer torch`. The
 `reproduce.sh` that a run writes always names its trainer. It takes the same option names, reads the same dataset and writes the same
 `.param.nam` files, `metrics.csv` and end-of-run reports (parameter sensitivity, per-combination ESR with its
@@ -1354,10 +1354,10 @@ The binary is `build/pnam-train`. Its tests need no dataset, and they should all
 **Check the install.** `pnam-train --help` should print its options, and `pnam-train --version` its version. Then
 `run_pipeline.py --trainer cpu` will find it, or report exactly which binary it tried and why it failed.
 
-* **Refused before anything runs** (it does not implement them): `--lora-rank`, `--no-miopen`, `--amp` other than
+* **Refused before anything runs** (it does not implement them): `lora-rank` in the config, `--no-miopen`, `amp` other than
   `off`, `--device` other than `auto`/`cpu`, `--widths` above 32, `--crop-len` below 2048, `--steps-per-epoch 0`, and
   `--resume` or `--init-from` of a `.pt` file (its checkpoints are `.ckpt`).
-* **Passed through:** `--knob-boost` (also a `[knob-boost]` table), `--per-tier-clip`, `--spectral-norm`,
+* **Passed through:** `knob-boost` (a `[knob-boost]` table in the config), `--per-tier-clip`, `--spectral-norm`,
   `--cond-hidden`, `--init-from`, `--widths`. A `--cond-hidden` model is parametric `schema_version` 3, which the
   Python readers here load and C++ players that accept only version 1 refuse. `--param-sensitivity` has no effect with
   either trainer: the check runs by default (`run_pipeline.py` no longer has a `--param-sensitivity` flag).
@@ -1365,7 +1365,7 @@ The binary is `build/pnam-train`. Its tests need no dataset, and they should all
   trainer writes its own per-tier `.param.nam` files and `optimal.param.nam`, and `release_run.sh` and
   `checkpoint_infer.py` read its `.ckpt` checkpoints directly. The log and the release `MANIFEST.md` say so.
 * **PyTorch:** the pipeline does not import it for this path. The post-training FiLM-runaway scan
-  (`--film-reference`) still needs it and is reported as skipped without it. `oracle_check.py`, preflight and
+  (`film-reference` in the config) still needs it and is reported as skipped without it. `oracle_check.py`, preflight and
   generation do not need it.
 
 ## `checkpoint_infer.py` — inference from a training checkpoint
