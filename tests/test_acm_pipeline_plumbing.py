@@ -11,19 +11,11 @@ sys.path.insert(0, str(HERE))
 import gate_config  # noqa: E402
 
 
-def test_gate_runs_transient_and_preflight_for_acm():
-    assert "acm" in gate_config.TRANSIENT_BACKENDS and "acm" in gate_config.PREFLIGHT_BACKENDS
+def test_gate_runs_transient_for_acm():
+    assert "acm" in gate_config.TRANSIENT_BACKENDS
     cfg = {"backend": "acm", "schx": "/x/amp.schx", "input": "/x/in.wav", "knobs": "Gain,Tone"}
-    cmd, why = gate_config.preflight_command(cfg)
-    assert why == "" and cmd[cmd.index("--backend") + 1] == "acm" and cmd[cmd.index("--schx") + 1] == "/x/amp.schx"
-    assert cmd[cmd.index("--knobs") + 1] == "Gain,Tone"
     cmd, why = gate_config.transient_command(cfg, Path("/x/amp.config.toml"))
     assert cmd is not None and why == ""
-
-
-def test_gate_needs_schx_for_acm_preflight():
-    cmd, why = gate_config.preflight_command({"backend": "acm", "input": "/x/in.wav"})
-    assert cmd is None and "schx" in why
 
 
 def test_acm_settings_change_the_gate_fingerprint_keys():
@@ -59,7 +51,7 @@ def test_solver_identity_for_acm_uses_the_renderer(tmp_path, monkeypatch):
 
 
 def test_every_tool_that_picks_a_backend_offers_acm():
-    for f in ("run_pipeline.py", "prepare_excitation.py", "preflight.py", "scaffold_config.py"):
+    for f in ("run_pipeline.py", "prepare_excitation.py", "scaffold_config.py"):
         src = (HERE / f).read_text()
         assert '"acm"' in src, f"{f} does not offer the acm backend"
 

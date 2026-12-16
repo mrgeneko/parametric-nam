@@ -77,12 +77,12 @@ class TestWorstCaseOnsetPruning:
             key = (params["Gain"], params["Tone"])
             extends = min_start_v < start_v
             if key == (0.0, 0.0):
-                return {"onset_99pct_input_v": 5.0, "curve": RESOLVED_CURVE}
+                return {"onset_99pct_input_v": 5.0, "curve": RESOLVED_CURVE, "top_decade_slope": 0.0}
             if key == (1.0, 1.0):
-                return {"onset_99pct_input_v": 1.0, "curve": RESOLVED_CURVE}
+                return {"onset_99pct_input_v": 1.0, "curve": RESOLVED_CURVE, "top_decade_slope": 0.0}
             if key == (0.0, 1.0):
-                return {"onset_99pct_input_v": 0.1, "curve": FLOOR_CURVE}
-            return {"onset_99pct_input_v": 6.0 if extends else 4.0, "curve": FLOOR_CURVE}
+                return {"onset_99pct_input_v": 0.1, "curve": FLOOR_CURVE, "top_decade_slope": 0.0}
+            return {"onset_99pct_input_v": 6.0 if extends else 4.0, "curve": FLOOR_CURVE, "top_decade_slope": 0.0}
         monkeypatch.setattr("prepare_excitation.find_saturation_point", fake)
 
     def _run(self, tmp_path, **kw):

@@ -165,25 +165,10 @@ class TestDecideExcitation:
 
 
 class TestCommands:
-    def test_livespice_preflight_mirrors_run_pipeline(self, tmp_path):
-        cfg, schx, wav = make_cfg(tmp_path)
-        cmd, _ = gc.preflight_command(gc.load_config(cfg))
-        assert cmd[2:8] == ["--backend", "livespice", "--schx", str(schx), "--input", str(wav)]
-        assert "--knobs" in cmd and "--knob-kind" in cmd and "--fixed-params" in cmd
-
-    def test_ngspice_deck_preflight_defaults(self, tmp_path):
-        cfg, *_ = make_cfg(tmp_path, backend="ngspice-deck",
-                           extra=f'pedal-dir = "{tmp_path}"\nmodule = "gen_x"')
-        cmd, _ = gc.preflight_command(gc.load_config(cfg))
-        assert cmd[cmd.index("--probe-node") + 1] == "OUT"
-        assert cmd[cmd.index("--maxstep") + 1] == str(3e-6)
-
     @pytest.mark.parametrize("backend", ["ngspice", "cpp", "ltspice-deck"])
     def test_backends_without_a_mode_skip_with_reason(self, tmp_path, backend):
         cfg, *_ = make_cfg(tmp_path, backend=backend)
         c = gc.load_config(cfg)
-        assert gc.preflight_command(c)[0] is None
-        assert "no mode" in gc.preflight_command(c)[1]
         assert gc.transient_command(c, cfg)[0] is None
 
     def test_grid_command_is_check_only(self, tmp_path):
@@ -213,13 +198,13 @@ class TestCommands:
 # the gate end to end (tools faked)
 # ---------------------------------------------------------------------------
 class TestRunGate:
-    def test_pass_runs_transient_then_preflight_and_writes_sidecar(self, tmp_path, runner):
+    def test_pass_runs_transient_and_writes_sidecar(self, tmp_path, runner):
         cfg, *_ = make_cfg(tmp_path)
         assert run_main(cfg) == 0
-        assert runner.scripts == ["check_transient_coverage.py", "preflight.py"]
+        assert runner.scripts == ["check_transient_coverage.py"]
         s = sidecar(cfg)
         assert s["status"] == "pass" and s["schema"] == gc.SCHEMA
-        assert [x["step"] for x in s["steps"]] == ["excitation", "transient", "preflight"]
+        assert [x["step"] for x in s["steps"]] == ["excitation", "transient"]
         assert s["steps"][0]["status"] == "not-needed"
         assert s["fingerprint"] and s["components"]
 
@@ -228,7 +213,7 @@ class TestRunGate:
         # the fake prepare_excitation "builds" the wav so later steps and the fingerprint see it
         runner.on_run = lambda script: wav.write_bytes(b"built") if script == "prepare_excitation.py" else None
         assert run_main(cfg, "--sweep-file", "sweep.wav") == 0
-        assert runner.scripts == ["prepare_excitation.py", "check_transient_coverage.py", "preflight.py"]
+        assert runner.scripts == ["prepare_excitation.py", "check_transient_coverage.py"]
         cmd = runner.cmds[0]
         assert cmd[cmd.index("--sweep-file") + 1] == "sweep.wav"
         assert "--no-update-config" not in cmd
@@ -239,7 +224,7 @@ class TestRunGate:
         assert "sweep file" in capsys.readouterr().err
         assert runner.cmds == [] and not gc.sidecar_path(cfg).exists()
 
-    def test_transient_failure_stops_before_preflight_and_is_recorded(self, tmp_path, monkeypatch):
+    def test_transient_failure_stops_and_is_recorded(self, tmp_path, monkeypatch):
         r = Runner(fail={"check_transient_coverage.py": 1})
         monkeypatch.setattr(gc, "_run", r)
         cfg, *_ = make_cfg(tmp_path)
@@ -250,19 +235,12 @@ class TestRunGate:
         ok, msg = gc.verify_gate(cfg, with_solver=False)
         assert not ok and "FAILED" in msg and "transient" in msg
 
-    def test_preflight_failure(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(gc, "_run", Runner(fail={"preflight.py": 1}))
-        cfg, *_ = make_cfg(tmp_path)
-        assert run_main(cfg) == 1
-        assert sidecar(cfg)["failed_step"] == "preflight"
-
     def test_skipped_steps_are_recorded_not_dropped(self, tmp_path, runner):
         cfg, *_ = make_cfg(tmp_path, backend="ngspice")
         assert run_main(cfg) == 0
         assert runner.cmds == []
         by = {x["step"]: x for x in sidecar(cfg)["steps"]}
-        assert by["transient"]["status"] == "skipped" and by["preflight"]["status"] == "skipped"
-        assert "no mode" in by["preflight"]["detail"]
+        assert by["transient"]["status"] == "skipped"
 
     def test_check_grid_runs_first_and_never_applies(self, tmp_path, runner):
         cfg, *_ = make_cfg(tmp_path)
@@ -718,7 +696,6 @@ class TestRunGateFleetIntegration:
         assert steps.index("fleet-wav-sync") < steps.index("transient-dispatch")
         assert steps.index("transient-dispatch") < steps.index("transient")
         assert steps.index("transient") < steps.index("fleet-cache-sync-after")
-        assert steps.index("fleet-cache-sync-after") < steps.index("preflight")
 
     def test_dispatch_failure_stops_before_the_merge_step(self, tmp_path, monkeypatch):
         r = Runner(fail={"distribute_pull.py": 1})

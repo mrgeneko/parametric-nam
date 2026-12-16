@@ -240,7 +240,6 @@ def load_config(path: Path) -> dict:
       [knob-kind]  NAME = kind          -> --knob-kind NAME=kind,... (which metric
                                            gen_dataset_from_schx.py's post-generation
                                            sensitivity check uses for this knob, AND
-                                           (passed the same way to preflight.py)
                                            which knobs it holds low while checking an
                                            EQ knob's direction -- see knob_classify.py.
                                            kind is "hi"/"lo"/"mid" (an EQ/tone knob --
@@ -251,7 +250,7 @@ def load_config(path: Path) -> dict:
                                            default for anything unlisted). The legacy
                                            "tone" value still works as an alias for the
                                            tone-detection path here, but doesn't carry
-                                           enough information for preflight.py's
+                                           enough information for
                                            drive-knob detection -- prefer hi/lo/mid/
                                            drive/rms going forward. scaffold_config.py
                                            auto-guesses this table from each knob's name;
@@ -1051,7 +1050,7 @@ def main():
                    "defaults to 'amp' when it is empty, so set it for every pedal (config: gear_type = \"pedal\").")
     g.add_argument("--pedal-dir",    type=Path,
                    help="ngspice-deck: directory containing --module, added to sys.path. Same "
-                        "convention as preflight.py/render_ngspice_deck.py --backend ngspice-deck, "
+                        "convention as render_ngspice_deck.py --backend ngspice-deck, "
                         "so a device's hand-written deck fix (e.g. the Boss OD-3's rail impedance) "
                         "lives in one module every caller shares.")
     g.add_argument("--module",       help="ngspice-deck: module exposing build_deck/KNOB_NAMES, "
@@ -1076,7 +1075,7 @@ def main():
                         "ESR in the dataset's config.json (renderer.esr_vs_oracle); see oracle_check.py. 0 = off (default).")
     g.add_argument("--acm-run", type=Path, default=None, dest="acm_run", metavar="PATH",
                    help="acm: the acm_run-compatible renderer (default: $ACM_RUN, then acm_run on PATH). Forwarded to gen_dataset_from_schx.py "
-                        "--acm-run and exported as $ACM_RUN for the preflight and coverage steps; settable per device as `acm_run` in a config.")
+                        "--acm-run and exported as $ACM_RUN for the coverage and sizing steps; settable per device as `acm_run` in a config.")
     g.add_argument("--acm-lead-in", type=float, default=None, dest="acm_lead_in", metavar="S",
                    help="acm: seconds of silence run through the circuit before the input (default 6, 0 = cold start); settable as `acm_lead_in`.")
     g.add_argument("--acm-tables", choices=["on", "off"], default=None, dest="acm_tables",
@@ -1255,13 +1254,6 @@ def main():
                    help="fleet mode: distribute_pull.py's own --chunk-size (per-item dispatch "
                         "when 1 -- see per-item-sharding-proposal.md). Default: the legacy "
                         "--chunks-based path, unchanged, same as distribute_pull.py itself.")
-    g.add_argument("--skip-preflight-check", action="store_true",
-                   help="skip the STEP 1 knob-sanity preflight. Probes a handful of short clips "
-                        "through the oracle and ABORTS (like the grid check "
-                        "check) when a knob is dead, moves the wrong way, or the input-level "
-                        "calibration is implausible -- see preflight.py. Only runs for "
-                        "--backend livespice today: preflight.py has no mode for the schx-translated "
-                        "ngspice path or the cpp backend, so this step is a silent no-op for those.")
     g.add_argument("--film-reference", type=Path, default=HERE / "reference" / "film_runaway_reference.wav",
                    help="a reference WAV, distinct from the training excitation, used ONLY for the "
                         "post-training FiLM/LeakyReLU runaway scan (scan_film_runaway.py). Default: the bundled "
@@ -1466,67 +1458,18 @@ def main():
             if abort:
                 sys.exit(2)
 
-        # Oracle preflight: preflight and generation both need it,
+        # Oracle check: generation needs it,
         # and all are about to start if run_generate is still true here. Check before
         # any of them, not after the first render fails deep into one -- confirmed
         # that's a raw subprocess FileNotFoundError with no useful message otherwise.
         if run_generate:
             if args.backend == "acm" and getattr(args, "acm_run", None):
-                os.environ["ACM_RUN"] = str(args.acm_run)   # the preflight, coverage and sizing steps find the renderer the same way
+                os.environ["ACM_RUN"] = str(args.acm_run)   # the coverage and sizing steps find the renderer the same way
                 import gen_dataset_from_schx as _gen
                 _gen.ACM_RUN = args.acm_run                 # and check_oracle below, which reads the module's own copy
             if args.backend == "acm" and getattr(args, "acm_emitted_lib", None):
-                os.environ["ACM_EMITTED_LIB"] = str(args.acm_emitted_lib)   # the preflight, coverage and sizing probes load the same tables
+                os.environ["ACM_EMITTED_LIB"] = str(args.acm_emitted_lib)   # the coverage and sizing probes load the same tables
             check_oracle(args.backend)
-
-        # ------------------------------------------------------------------
-        # Step 1: is every knob sane -- none dead, none reversed, input level plausible?
-        #
-        # preflight.py has a mode for --backend livespice and, now that this pipeline can drive
-        # the hand-written-deck path too (see STEP 2 below), for ngspice-deck as well -- there is
-        # no mode for the schx-translated "ngspice" backend or for "cpp", so this step is a no-op
-        # for those today rather than a bad approximation of one.
-        #
-        # ABORTS on failure, same as the grid check above: a dead or reversed knob is exactly the
-        # kind of thing that renders and trains "successfully" and produces a plausible-looking but
-        # wrong model, discovered only much later (see preflight.py's own docstring).
-        # ------------------------------------------------------------------
-        if (run_generate and args.config and args.backend in ("livespice", "acm") and args.schx
-                and args.input and not args.skip_preflight_check):
-            section("STEP 1 / 4 — Preflight", fh)
-            log("Checking that every knob is alive and moves the right direction, and that the "
-                "input-level calibration is plausible. Pass --skip-preflight-check to skip.", fh)
-            cmd = [PYTHON, str(HERE / "preflight.py"), "--backend", args.backend,
-                   "--schx", str(args.schx), "--input", str(args.input)]
-            if args.knobs:
-                cmd += ["--knobs", args.knobs]
-            if args.knob_kind:
-                cmd += ["--knob-kind", args.knob_kind]
-            if args.fixed_params:
-                cmd += ["--fixed-params", args.fixed_params]
-            if args.backend == "acm":
-                for s in (args.steps or []):
-                    cmd += ["--steps", s]
-                if args.speaker:
-                    cmd += ["--speaker", args.speaker]
-            stream_run(cmd, fh, "Preflight")
-        elif (run_generate and args.config and args.backend == "ngspice-deck"
-                and args.pedal_dir and args.module and args.input
-                and not args.skip_preflight_check):
-            section("STEP 1 / 4 — Preflight", fh)
-            log("Checking that every knob is alive and moves the right direction, and that the "
-                "input-level calibration is plausible. Pass --skip-preflight-check to skip.", fh)
-            cmd = [PYTHON, str(HERE / "preflight.py"), "--backend", "ngspice-deck",
-                   "--pedal-dir", str(args.pedal_dir), "--module", args.module,
-                   "--probe-node", args.probe_node, "--maxstep", str(args.maxstep),
-                   "--input", str(args.input)]
-            if args.knobs:
-                cmd += ["--knobs", args.knobs]
-            if args.knob_kind:
-                cmd += ["--knob-kind", args.knob_kind]
-            if args.fixed_params:
-                cmd += ["--fixed-params", args.fixed_params]
-            stream_run(cmd, fh, "Preflight")
 
         # NOTE: the transient/saturation-coverage check (check_transient_coverage.py) is NOT a
         # separate step here -- it already runs automatically inside gen_dataset_from_schx.py's
@@ -1535,7 +1478,7 @@ def main():
         # twice. See gen_dataset_from_schx.py's own transient-check block for the real gate.
 
         if run_generate or verify_reuse:
-            section("STEP 2 / 4 — Dataset Generation", fh)
+            section("STEP 1 / 3 — Dataset Generation", fh)
 
             if (args.fleet_workers or args.inventory) and not verify_reuse:
                 # Fleet mode (docs/implementation-roadmap.md item 9): delegate to
@@ -1653,7 +1596,7 @@ def main():
             run_combine = False
 
         if run_combine:
-            section("STEP 3 / 4 — Combine", fh)
+            section("STEP 2 / 3 — Combine", fh)
             timings["combine"] = stream_run([PYTHON, BATCH, "--combine", dataset_dir], fh, "Combine")
 
         # Optional: compare the finished dataset with an independent renderer and record the ESR in its manifest (oracle_check.py).
@@ -1666,7 +1609,7 @@ def main():
         # Step 4: Train
         # ------------------------------------------------------------------
         if not args.skip_train:
-            section("STEP 4 / 4 — Training", fh)
+            section("STEP 3 / 3 — Training", fh)
 
             # ------------------------------------------------------------------
             # THE TRAINING BUDGET IS A DERIVED QUANTITY, AND IT WAS INVISIBLE.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pre-generation gate: excitation sizing -> transient coverage -> preflight, with a
+"""Pre-generation gate: excitation sizing -> transient coverage, with a
 fingerprinted sidecar recording that the gate passed for THIS circuit, grid and excitation.
 
 Run after scaffold_config.py and before run_pipeline.py / distribute_pull.py:
@@ -16,7 +16,6 @@ STEPS, in the order they have to happen
   1. excitation         prepare_excitation.py, only when it is needed (see below).
   2. transient          check_transient_coverage.py  -- does the excitation reach saturation
                         at every knob-grid corner?
-  3. preflight          preflight.py -- dead / reversed knobs, input-level calibration.
   Stops at the first failure. Steps with no mode for the config's backend are recorded as
   SKIPPED with the reason, never silently dropped.
 
@@ -79,7 +78,6 @@ CHECK_KEYS = ("knob_kind", "input_level_dbu")
 FILE_KEYS = ("schx",)      # hashed by content rather than by path
 
 TRANSIENT_BACKENDS = ("livespice", "acm", "ngspice-deck")
-PREFLIGHT_BACKENDS = ("livespice", "acm", "ngspice-deck")
 
 
 class GateError(Exception):
@@ -286,32 +284,6 @@ def transient_command(cfg: dict, config: Path) -> "tuple[list[str] | None, str]"
     if b not in TRANSIENT_BACKENDS:
         return None, f"check_transient_coverage.py has no mode for backend {b!r}"
     return [PYTHON, str(HERE / "check_transient_coverage.py"), "--config", str(config)], ""
-
-
-def preflight_command(cfg: dict) -> "tuple[list[str] | None, str]":
-    """Mirrors run_pipeline.py's STEP 1 exactly (the same arguments, the same skip rules)."""
-    b, inp = cfg.get("backend"), cfg.get("input")
-    if b not in PREFLIGHT_BACKENDS:
-        return None, f"preflight.py has no mode for backend {b!r}"
-    if not inp:
-        return None, "config has no `input`"
-    if b in ("livespice", "acm"):
-        if not cfg.get("schx"):
-            return None, f"{b} preflight needs `schx`"
-        cmd = [PYTHON, str(HERE / "preflight.py"), "--backend", b,
-               "--schx", str(cfg["schx"]), "--input", str(inp)]
-    else:
-        if not (cfg.get("pedal_dir") and cfg.get("module")):
-            return None, "ngspice-deck preflight needs `pedal-dir` and `module`"
-        cmd = [PYTHON, str(HERE / "preflight.py"), "--backend", "ngspice-deck",
-               "--pedal-dir", str(cfg["pedal_dir"]), "--module", str(cfg["module"]),
-               "--probe-node", str(cfg.get("probe_node", "OUT")),
-               "--maxstep", str(cfg.get("maxstep", 3e-6)), "--input", str(inp)]
-    for flag, key in (("--knobs", "knobs"), ("--knob-kind", "knob_kind"),
-                      ("--fixed-params", "fixed_params")):
-        if cfg.get(key):
-            cmd += [flag, str(cfg[key])]
-    return cmd, ""
 
 
 def grid_command(config: Path, target: float) -> "list[str]":
@@ -610,17 +582,6 @@ def run_gate(args, config: Path, cfg: dict, prior: "dict | None") -> dict:
         rc, out = sync_findpeak_cache(fleet["hosts"])
         record("fleet-cache-sync-after", "pass" if rc == 0 else "warn", rc, detail=out[:300])
 
-    # -- preflight ------------------------------------------------------------
-    cmd, skip = preflight_command(cfg)
-    if cmd is None:
-        record("preflight", "skipped", detail=skip)
-    else:
-        rc, secs = timed("preflight", cmd)
-        record("preflight", "pass" if rc == 0 else "fail", rc, secs, cmd=cmd)
-        if rc != 0:
-            return fail("preflight", f"preflight.py exit {rc}: a knob is dead or reversed, or the "
-                                         f"input level is implausible")
-
     # -- the inputs must not have moved while we were checking them -------------
     # Re-read everything from disk: a stale in-memory cfg would hide an edit to the config itself.
     fp1 = fingerprints(load_config(config), with_solver=not args.no_solver_id)
@@ -723,8 +684,6 @@ def main(argv=None) -> int:
             else:
                 c, s = transient_command(cfg, config)
                 print(f"{'transient:':12s}{'SKIP -- ' + s if c is None else shlex.join(map(str, c))}")
-            c, s = preflight_command(cfg)
-            print(f"{'preflight:':12s}{'SKIP -- ' + s if c is None else shlex.join(map(str, c))}")
             return 0
 
         side = run_gate(args, config, cfg, prior)

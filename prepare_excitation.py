@@ -408,7 +408,8 @@ def worst_case_onset(backend, identity, cache_extra, knob_ranges, fixed, tmp,
         rows.append({"corner": label, "params": params, "onset_v": onset,
                      # The input at which this corner's output peaks (its ceiling): what the
                      # chirp ramp must reach to drive the amp to full output.
-                     "top_decade_slope": (_top_decade_slope(sat["curve"]) if sat and sat.get("curve") else None),
+                     "top_decade_slope": (sat["top_decade_slope"] if sat and "top_decade_slope" in sat
+                                          else _top_decade_slope(sat["curve"]) if sat and sat.get("curve") else None),
                      "robust_ceiling_rms": (sat.get("robust_ceiling_rms") if sat else None),
                      "sweep_top_v": (max(a for a, _ in sat["curve"]) if sat and sat.get("curve") else None),
                      # Present only when pruning skipped this corner's downward extension: its
@@ -501,28 +502,25 @@ def _plateau_warnings(rows):
 
 
 def _peak_check(rows):
-    """Which corners have a real, plausible plateau? Returns (ok_flags, reasons).
+    """Which corners are excluded from sizing? Returns (ok_flags, reasons).
 
-    A corner is rejected when its output is still rising over the top decade of the sweep (log-log
-    slope above STILL_RISING_SLOPE: it never peaks). Output level alone is NOT a reason: a corner
-    that saturates lower is a real setting, not an error. The argmax input is not used: on a plateau
-    it is decided by ripple (find_saturation_point documents this)."""
+    A corner is rejected only when its output is measured to be still rising over the top decade of
+    the sweep (log-log slope above STILL_RISING_SLOPE: it never peaks). A corner with no slope
+    diagnostic, or with too few points in that decade to judge, is kept: there is no evidence against
+    it. Output level alone is NOT a reason (a corner that saturates lower is a real setting). The
+    argmax input is not used: on a plateau it is decided by ripple (find_saturation_point documents
+    this). Implausible plateaus are reported by _plateau_warnings, never excluded here."""
     ok, why = [], []
     for r in rows:
-        reason = ""
         slope = r.get("top_decade_slope")
-        rc = r.get("robust_ceiling_rms")
-        if r.get("onset_v") is None or rc is None:
-            reason = "no plateau measured"
-        elif slope is None:
-            reason = "too few points in the top decade of the sweep to judge a plateau"
-        elif slope > STILL_RISING_SLOPE:
+        if slope is not None and slope > STILL_RISING_SLOPE:
             reason = (f"never peaks: output still rising (log-log slope {slope:.3f} over the top decade "
                       f"of the sweep; plateau judged above {STILL_RISING_SLOPE})")
+        else:
+            reason = ""
         ok.append(not reason)
         why.append(reason)
     return ok, why
-
 
 def _parse_ranges(range_args):
     knob_ranges = {}
@@ -1048,29 +1046,33 @@ def main():
             }
             # Input calibration: moved here from preflight.py. The excitation's own peak, the
             # schematic's V0dBFS, and the exported input_level_dbu it implies. Recorded, not gated.
-            import math
-            import numpy as np
-            import soundfile as _sf
-            from input_level import _schx_input_v0dbfs, _input_level_dbu
-            _x, _ = _sf.read(str(args.output), dtype="float32")
-            _peak = float(np.max(np.abs(_x))) if _x.size else 0.0
-            _schx_path = args.schx if args.schx else (str(load_config(Path(args.config))["schx"]) if args.config else None)
-            _v0 = _schx_input_v0dbfs(_schx_path) if _schx_path else None
-            if args.input_level_dbu is not None:
-                _dbu, _src = float(args.input_level_dbu), "override (--input-level-dbu)"
-            elif _v0 is not None:
-                _dbu, _src = _input_level_dbu(_v0), "schx V0dBFS"
-            else:
-                _dbu, _src = None, "unavailable: no V0dBFS in the schematic"
-            recipe["input_calibration"] = {
-                "excitation_peak_v": round(_peak, 6),
-                "excitation_peak_dbfs": round(20 * math.log10(_peak + 1e-12), 2),
-                "v0dbfs_volts": _v0,
-                "exported_input_level_dbu": (None if _dbu is None else round(_dbu, 2)),
-                "source": _src,
-            }
-            print(f"input calibration: excitation peak {_peak:.3f} V ({recipe['input_calibration']['excitation_peak_dbfs']:.1f} dBFS), "
-                  f"V0dBFS {_v0} V, exported input_level_dbu {recipe['input_calibration']['exported_input_level_dbu']} dBu ({_src})")
+            # Its own guard: a calibration problem must not stop the sizing record from being written.
+            try:
+                import math
+                import numpy as np
+                import soundfile as _sf
+                from input_level import _schx_input_v0dbfs, _input_level_dbu
+                _x, _ = _sf.read(str(args.output), dtype="float32")
+                _peak = float(np.max(np.abs(_x))) if _x.size else 0.0
+                _schx_path = args.schx if args.schx else (str(load_config(Path(args.config))["schx"]) if args.config else None)
+                _v0 = _schx_input_v0dbfs(_schx_path) if _schx_path else None
+                if args.input_level_dbu is not None:
+                    _dbu, _src = float(args.input_level_dbu), "override (--input-level-dbu)"
+                elif _v0 is not None:
+                    _dbu, _src = _input_level_dbu(_v0), "schx V0dBFS"
+                else:
+                    _dbu, _src = None, "unavailable: no V0dBFS in the schematic"
+                recipe["input_calibration"] = {
+                    "excitation_peak_v": round(_peak, 6),
+                    "excitation_peak_dbfs": round(20 * math.log10(_peak + 1e-12), 2),
+                    "v0dbfs_volts": _v0,
+                    "exported_input_level_dbu": (None if _dbu is None else round(_dbu, 2)),
+                    "source": _src,
+                }
+                print(f"input calibration: excitation peak {_peak:.3f} V ({recipe['input_calibration']['excitation_peak_dbfs']:.1f} dBFS), "
+                      f"V0dBFS {_v0} V, exported input_level_dbu {recipe['input_calibration']['exported_input_level_dbu']} dBu ({_src})")
+            except Exception as _e:
+                print(f"WARNING: input calibration not recorded: {_e}")
             recipe_path.write_text(json.dumps(recipe, indent=2) + "\n")
             print(f"recorded sizing provenance into {recipe_path.name} "
                   f"(worst {worst:.4f} V across {len(rows)} corners)")

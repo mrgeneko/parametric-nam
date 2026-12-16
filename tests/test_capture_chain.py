@@ -292,7 +292,7 @@ class TestCacheKeyCarriesTheChain:
         from capture_chain import cache_tag
         assert cache_tag({"corner_hz": 11.8, "order": 2}) == cache_tag({"corner_hz": 11.80, "order": 2})
 
-    @pytest.mark.parametrize("mod", ["preflight", "prepare_excitation", "check_transient_coverage"])
+    @pytest.mark.parametrize("mod", ["prepare_excitation", "check_transient_coverage"])
     def test_every_cache_extra_includes_the_tag(self, mod):
         """Guards against a new backend branch being added without the tag."""
         import inspect, importlib, re

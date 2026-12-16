@@ -18,15 +18,13 @@ It cuts the mechanical steps out of writing a new device's config.toml by hand:
      from a real number instead of a guess -- but it does NOT pick one for you; see WHY
      NOT below.
   3. GUESS KNOB ROLES. Each discovered name is run through knob_classify.classify() --
-     the same hi/lo/mid/drive/rms heuristic preflight.py uses for its own direction
-     and EQ-swamp checks -- and written into a [knob-kind] table. This is explicitly a
+     the same hi/lo/mid/drive/rms heuristic gen_dataset_from_schx.py uses for its sensitivity
+     metric -- and written into a [knob-kind] table. This is explicitly a
      GUESS, not a determination: a name that matches no known keyword is written
      commented-out as UNCONFIRMED rather than silently defaulted, and every guessed line
      carries the matched label as a trailing comment so a wrong guess is easy to spot on
      read-through. Always review this table by hand -- an unclassified or misclassified
-     knob doesn't just get the wrong sensitivity metric in gen_dataset_from_schx.py, it
-     also silently skips preflight.py's role-aware EQ-check protection for every OTHER
-     knob's direction check.
+     knob gets the wrong sensitivity metric in gen_dataset_from_schx.py.
 
 WHAT IT DOES NOT DO.
 The knob GRID stays a placeholder -- role-aware (see GUESS KNOB ROLES / _grid_for_kind
@@ -196,7 +194,7 @@ def _format_knobs(names: list, n_points: int) -> list:
 
 def _format_knob_kind(names: list) -> list:
     """Auto-guess each knob's role from its NAME via knob_classify.classify() -- the same
-    heuristic preflight.py uses for its own direction/EQ-swamp checks. A guess is
+    heuristic gen_dataset_from_schx.py uses for its sensitivity metric. A guess is
     ALWAYS a guess: an unconventional or non-English name can silently match nothing, so
     every line gets a trailing comment naming the label that drove the guess (or flagging
     UNCONFIRMED for a no-match) precisely so this doesn't read as more certain than it is --
@@ -548,7 +546,7 @@ def main() -> None:
                          "ngspice/README.md), and ngspice-deck has no supersample+decimate "
                          "step for it to measure at all (see --maxstep)")
     ap.add_argument("--pedal-dir", help="ngspice-deck: directory containing --module, added to "
-                    "sys.path. Same convention as render_ngspice_deck.py/preflight.py/"
+                    "sys.path. Same convention as render_ngspice_deck.py/"
                     "gen_dataset_from_schx.py --backend ngspice-deck.")
     ap.add_argument("--module", help="ngspice-deck: module exposing build_deck/KNOB_NAMES, "
                     "e.g. gen_boss_od3_ngspice. KNOB_NAMES is used for control discovery "

@@ -131,7 +131,7 @@ def test_the_cpu_path_does_not_import_torch_before_training():
             "    def find_spec(self, name, *a):\n"
             "        if name == 'torch': raise AssertionError('torch was imported')\n"
             "sys.meta_path.insert(0, Block())\n"
-            "import run_pipeline, cpu_trainer, preflight, gen_dataset_from_schx, gate_config, check_transient_coverage\n")
+            "import run_pipeline, cpu_trainer, gen_dataset_from_schx, gate_config, check_transient_coverage\n")
     r = subprocess.run([sys.executable, "-c", code], cwd=HERE, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
 
