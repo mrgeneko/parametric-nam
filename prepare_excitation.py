@@ -474,17 +474,13 @@ def _top_decade_slope(curve):
     return sum((x - mx) * (y - my) for x, y in pts) / sxx
 
 
-def _peak_check(rows, magnitude_ratio=4.0):
+def _peak_check(rows):
     """Which corners have a real, plausible plateau? Returns (ok_flags, reasons).
 
     A corner is rejected when its output is still rising over the top decade of the sweep (log-log
-    slope above STILL_RISING_SLOPE: it never peaks), or when its plateau is more than
-    `magnitude_ratio` times or less than 1/`magnitude_ratio` of the median corner's plateau (a
-    diverged solution, not the amp). The argmax input is not used: on a plateau it is decided by
-    ripple (find_saturation_point documents this)."""
-    import statistics
-    ceils = [r["robust_ceiling_rms"] for r in rows if r.get("robust_ceiling_rms")]
-    med = statistics.median(ceils) if ceils else None
+    slope above STILL_RISING_SLOPE: it never peaks). Output level alone is NOT a reason: a corner
+    that saturates lower is a real setting, not an error. The argmax input is not used: on a plateau
+    it is decided by ripple (find_saturation_point documents this)."""
     ok, why = [], []
     for r in rows:
         reason = ""
@@ -497,8 +493,6 @@ def _peak_check(rows, magnitude_ratio=4.0):
         elif slope > STILL_RISING_SLOPE:
             reason = (f"never peaks: output still rising (log-log slope {slope:.3f} over the top decade "
                       f"of the sweep; plateau judged above {STILL_RISING_SLOPE})")
-        elif med and (rc > magnitude_ratio * med or rc < med / magnitude_ratio):
-            reason = f"plateau {rc:.3g} V RMS is outside {magnitude_ratio:g}x of the median corner ({med:.3g} V RMS)"
         ok.append(not reason)
         why.append(reason)
     return ok, why
