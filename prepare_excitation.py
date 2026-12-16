@@ -445,6 +445,11 @@ def worst_case_onset(backend, identity, cache_extra, knob_ranges, fixed, tmp,
         r["peaks"] = ok
         if not ok:
             print(f"  EXCLUDED {r['corner']}: {w}")
+    warns = _plateau_warnings(rows)
+    for r in rows:
+        if r["peaks"] and r["corner"] in warns:
+            r["plateau_warning"] = warns[r["corner"]]
+            print(f"  WARNING {r['corner']}: {warns[r['corner']]}")
     kept = [r for r in rows if r["peaks"]]
     if not kept:
         raise RuntimeError("no corner reached a plateau that sizing can trust -- refusing to size")
@@ -472,6 +477,27 @@ def _top_decade_slope(curve):
     if sxx <= 0:
         return None
     return sum((x - mx) * (y - my) for x, y in pts) / sxx
+
+
+PLATEAU_WARN_RATIO = 4.0   # a kept corner whose plateau is this far from the median corner's is warned about
+
+
+def _plateau_warnings(rows):
+    """Warnings (never exclusions) for kept corners whose plateau level is implausibly far from the
+    median corner's. A diverged solution sits far above the rest; a genuinely low-output setting sits
+    below them, and is still a valid saturation curve (see the Studio City 7222 low cluster)."""
+    import statistics
+    ceils = [r["robust_ceiling_rms"] for r in rows if r.get("robust_ceiling_rms")]
+    if len(ceils) < 3:
+        return {}
+    med = statistics.median(ceils)
+    out = {}
+    for r in rows:
+        rc = r.get("robust_ceiling_rms")
+        if rc and (rc > PLATEAU_WARN_RATIO * med or rc < med / PLATEAU_WARN_RATIO):
+            out[r["corner"]] = (f"plateau {rc:.3g} V RMS is outside {PLATEAU_WARN_RATIO:g}x of the median corner "
+                                f"({med:.3g} V RMS): kept, but check this setting's curve")
+    return out
 
 
 def _peak_check(rows):
