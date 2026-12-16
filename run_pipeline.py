@@ -1221,8 +1221,6 @@ def build_parser():
                         "steps/epoch. Kept so existing configs behave identically.")
     # The input-headroom step is gone (the transient-coverage gate inside generation tests the same thing at the
     # grid's corners and stops the run). Its two flags are still accepted so old commands and configs keep working.
-    g.add_argument("--skip-headroom-check", action="store_true", help=argparse.SUPPRESS)
-    g.add_argument("--headroom-margin", type=float, default=0.8, help=argparse.SUPPRESS)
     g.add_argument("--skip-gate-check", action="store_true",
                    help="don't check for a gate_config.py sidecar at all (see docs/config-gate-"
                         "proposal.md, docs/implementation-roadmap.md item 3). Default is WARN "
@@ -1269,8 +1267,6 @@ def build_parser():
     g.add_argument("--skip-film-runaway-check", action="store_true",
                    help="skip the post-training FiLM-runaway scan even when --film-reference is set")
     g.add_argument("--seed",           type=int,   default=42)
-    g.add_argument("--param-sensitivity", action="store_true",
-                   help="No effect: the trainer runs the parameter sensitivity check by default")
     g.add_argument("--val-split",      type=float, default=0.05,
                    help="Val fraction (was 0.1 -- see param_train.py --help for why 0.05)")
     g.add_argument("--amp",            choices=["off", "fp16", "bf16"], default="off",

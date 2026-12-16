@@ -1360,7 +1360,7 @@ The binary is `build/pnam-train`. Its tests need no dataset, and they should all
 * **Passed through:** `--knob-boost` (also a `[knob-boost]` table), `--per-tier-clip`, `--spectral-norm`,
   `--cond-hidden`, `--init-from`, `--widths`. A `--cond-hidden` model is parametric `schema_version` 3, which the
   Python readers here load and C++ players that accept only version 1 refuse. `--param-sensitivity` has no effect with
-  either trainer: the check runs by default.
+  either trainer: the check runs by default (`run_pipeline.py` no longer has a `--param-sensitivity` flag).
 * **Not produced:** `.pt` checkpoints, so `export_checkpoint.py` (torch only) cannot be used on such a run. The
   trainer writes its own per-tier `.param.nam` files and `optimal.param.nam`, and `release_run.sh` and
   `checkpoint_infer.py` read its `.ckpt` checkpoints directly. The log and the release `MANIFEST.md` say so.

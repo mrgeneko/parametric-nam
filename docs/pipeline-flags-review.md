@@ -13,12 +13,12 @@ Review for docs/config-workflow-plan.md. Nothing has been removed. Each proposal
   what it forwards. Two flags are both in the parser and in a pre-parser (`--config`); that is
   deliberate, so the config's values can become defaults before the full parse.
 
-## Dead: never read (3). Remove.
+## Dead: never read (3). Removed.
 
 | Flag | Why |
 |---|---|
-| `--skip-headroom-check`, `--headroom-margin` | The headroom step was removed; both are hidden from help. Its replacement is `check_input_headroom.py` (run by hand). |
-| `--param-sensitivity` | Not forwarded to the trainer (`test_cpu_trainer` asserts it never is). Setting it does nothing. |
+| `--skip-headroom-check`, `--headroom-margin` | The headroom step was removed; both were hidden from help. Its replacement is `check_input_headroom.py` (run by hand). |
+| `--param-sensitivity` | Not forwarded to the trainer, and its help said it had no effect. The trainer runs the check by default. |
 
 ## Config-set (31). Keep the config key. The CLI override is optional.
 
