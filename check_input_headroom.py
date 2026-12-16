@@ -38,13 +38,9 @@ import sys
 import tempfile
 import tomllib
 from pathlib import Path
+import pipeline_config   # the one config loader (see pipeline_config.py)
 
 HERE = Path(__file__).resolve().parent
-
-
-def load_config(p: Path) -> dict:
-    with open(p, "rb") as f:
-        return tomllib.load(f)
 
 
 def read_peak_v(wav_path: str) -> float:
@@ -97,7 +93,7 @@ def main() -> int:
     ap.add_argument("--peak-max-v", type=float, default=40.0)
     args = ap.parse_args()
 
-    cfg = load_config(args.config)
+    cfg = pipeline_config.load_raw(args.config)
     schx = os.path.expanduser(cfg["schx"])
     inp = os.path.expanduser(cfg["input"])
     backend = "acm" if cfg.get("backend") == "acm" else "livespice"   # the probes run on the backend the dataset will use

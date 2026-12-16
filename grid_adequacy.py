@@ -101,6 +101,7 @@ from gen_dataset_from_schx import (LIVESPICE_CLI, _acm_args, _run_ngspice,
 from shard import select as _shard_select
 
 import importlib  # noqa: E402
+import pipeline_config  # noqa: E402  (the one config loader)
 
 from ngspice_spicelib import load_input  # noqa: E402
 import ltspice_spicelib  # noqa: E402
@@ -116,11 +117,6 @@ def esr(a: np.ndarray, b: np.ndarray) -> float:
     m = min(len(a), len(b))
     den = float(np.sum(b[:m] ** 2))
     return float(np.sum((a[:m] - b[:m]) ** 2) / den) if den > 0 else float("nan")
-
-
-def load_config(p: Path) -> dict:
-    with open(p, "rb") as f:
-        return tomllib.load(f)
 
 
 def write_knobs(config_path: Path, knobs: dict) -> None:
@@ -944,7 +940,7 @@ def main() -> None:
         ap.error("--merge/--apply: --merge reports on an already-completed measurement; "
                  "--apply re-renders. Pick one.")
 
-    cfg = load_config(args.config)
+    cfg = pipeline_config.load_raw(args.config)
     knobs: dict = cfg["knobs"]
     SWITCH_AXES.clear()
     SWITCH_AXES.update(switch_axes(cfg))

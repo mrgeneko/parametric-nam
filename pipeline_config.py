@@ -16,6 +16,7 @@ What it keeps: the same keys (hyphens or underscores), the same tables ([knobs],
 [defaults], [knob-boost], [knob-kind]), and the same flat dict from to_flat(), which is what the
 callers already consume.
 """
+import copy
 import difflib
 import tomllib
 from dataclasses import dataclass, field
@@ -60,8 +61,10 @@ CONFIG_KEYS = frozenset({
     "release_dir", "log", "trainer", "device", "workers", "pnam_train", "no_inhibit",
 })
 
-# Keys that exist only in a config (no command-line flag). Empty until step 3 moves keys here.
-CONFIG_ONLY = frozenset()
+# Keys that exist only in a config (no command-line flag). input_level_dbu is a measured input level
+# that overrides the one derived from the schematic. The DOD 250 config sets it; input_level.py
+# documents it, but no code reads it yet, so setting it has no effect today.
+CONFIG_ONLY = frozenset({"input_level_dbu"})
 
 # Flags deliberately not settable from a config. Empty until a flag is decided to be CLI-only.
 CLI_ONLY = frozenset()
@@ -86,6 +89,7 @@ class PipelineConfig:
     defaults: dict = field(default_factory=dict)
     knob_boost: dict = field(default_factory=dict)
     knob_kind: dict = field(default_factory=dict)
+    raw: dict = field(default_factory=dict)          # the validated TOML as written, unchanged
 
     @property
     def schx(self):
@@ -124,6 +128,7 @@ def load(path) -> PipelineConfig:
     path = Path(path)
     with open(path, "rb") as f:
         raw = tomllib.load(f)
+    as_written = copy.deepcopy(raw)
     valid = valid_keys()
     paths = _path_dests()
 
@@ -162,4 +167,11 @@ def load(path) -> PipelineConfig:
         defaults=tables.get("defaults", {}),
         knob_boost=tables.get("knob-boost", {}),
         knob_kind=tables.get("knob-kind", {}),
+        raw=as_written,
     )
+
+
+def load_raw(path) -> dict:
+    """The validated config as the TOML wrote it (hyphenated keys, tables as dicts). For the tools
+    that read the file's own spelling; the same key check applies as for load()."""
+    return load(path).raw

@@ -257,42 +257,13 @@ def load_config(path: Path) -> dict:
                                            always review its guesses by hand)
     `widths = [3, 4, 8]` becomes the "3,4,8" string --widths expects.
     """
-    with open(path, "rb") as f:
-        raw = tomllib.load(f)
-    knobs = raw.pop("knobs", None)
-    fixed = raw.pop("fixed", None)
-    defaults = raw.pop("defaults", None)
-    knob_boost = raw.pop("knob-boost", None)
-    knob_kind = raw.pop("knob-kind", None)
-    out: dict = {}
-    for k, v in raw.items():
-        dest = k.replace("-", "_")
-        if dest == "widths" and isinstance(v, list):
-            v = ",".join(str(x) for x in v)
-        elif dest in _CONFIG_PATH_DESTS and v is not None:
-            v = Path(str(v)).expanduser()
-        out[dest] = v
-    if knobs:
-        out["knobs"]  = ",".join(knobs.keys())
-        out["ranges"] = [f"{name}=" + ",".join(str(x) for x in vals)
-                         for name, vals in knobs.items()]
-    if fixed:
-        out["fixed_params"] = ",".join(f"{name}={val}" for name, val in fixed.items())
-    if defaults:
-        out["defaults"] = ",".join(f"{name}={val}" for name, val in defaults.items())
-    if knob_boost:
-        out["knob_boost"] = ",".join(f"{name}={mult}" for name, mult in knob_boost.items())
-    if knob_kind:
-        out["knob_kind"] = ",".join(f"{name}={kind}" for name, kind in knob_kind.items())
-    return out
+    import pipeline_config   # the one loader; this name is kept for existing callers
+    return pipeline_config.load(path).to_flat()
 
-
-# ---------------------------------------------------------------------------
-# helpers
-# ---------------------------------------------------------------------------
 
 def ts():
     return datetime.now().strftime("%H:%M:%S")
+
 
 
 def fmt_dur(secs):

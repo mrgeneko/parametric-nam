@@ -48,18 +48,14 @@ from measure_truncation import esr_terms, probe_clips, probe_settings  # noqa: E
 from scipy.io import wavfile  # noqa: E402
 
 from ngspice_spicelib import load_input, render_grid  # noqa: E402
-
-
-def load_config(p: Path) -> dict:
-    with open(p, "rb") as f:
-        return tomllib.load(f)
+import pipeline_config   # the one config loader (see pipeline_config.py)
 
 
 def load_device(config_path: Path) -> tuple:
     """(name, build_deck, probe_node, knobs, fixed) from a config.toml -- same [knobs]-comes-
     from-the-recipe reasoning as measure_truncation.py's load_device: a control pinned in
     [fixed] isn't swept in training, so it shouldn't be swept here either."""
-    cfg = load_config(config_path)
+    cfg = pipeline_config.load_raw(config_path)
     if cfg.get("backend") != "ngspice-deck":
         raise ValueError(f"{config_path}: backend != \"ngspice-deck\" -- this tool measures the "
                          "hand-written-deck timestep; use measure_truncation.py for a .schx config")

@@ -22,7 +22,8 @@ import pytest
 import soundfile as sf
 from scipy.io import wavfile
 
-from measure_ngspice_timestep import load_config, load_device, measure
+from measure_ngspice_timestep import load_device, measure
+from pipeline_config import load_raw as load_config
 
 
 def write_pedal_module(tmp_path, name="gen_fake_ngspice", knob_names=("Gain",)):

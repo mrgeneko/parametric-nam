@@ -1,6 +1,6 @@
 # Config workflow: plan (draft, not started)
 
-Status: step 1 done (`pipeline_config.py`: explicit schema, tested against the parser; no caller changed yet). Step 2 next.
+Status: step 2 done (readers use pipeline_config; open items: two configs with stale `patience` keys, one JCM900 config with invalid TOML). Step 3 next.
 
 ## Problem
 

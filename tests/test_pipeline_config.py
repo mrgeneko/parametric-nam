@@ -150,3 +150,11 @@ def test_config_and_cli_only_do_not_overlap():
 
 def test_the_loader_takes_its_keys_from_the_schema(tmp_path):
     assert pc.valid_keys() == pc.CONFIG_KEYS | pc.CONFIG_ONLY
+
+
+def test_load_raw_keeps_the_file_as_written(tmp_path):
+    """The tools that read TOML spelling (pedal-dir, probe-node, the [knobs] and [fixed] dicts) get
+    the validated file unchanged: hyphens kept, tables as dicts, paths not expanded."""
+    p = _write(tmp_path, 'pedal-dir = "~/pedals"\nprobe-node = "OUT"\n[knobs]\nGain = [0.1, 1.0]\n[fixed]\nMode = 2\n')
+    raw = pc.load_raw(p)
+    assert raw == {"pedal-dir": "~/pedals", "probe-node": "OUT", "knobs": {"Gain": [0.1, 1.0]}, "fixed": {"Mode": 2}}

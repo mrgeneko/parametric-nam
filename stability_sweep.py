@@ -68,12 +68,7 @@ import soundfile as sf
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from shard import select as shard_select  # noqa: E402
-
-
-def load_config(p: Path) -> dict:
-    import tomllib
-    with open(p, "rb") as fh:
-        return tomllib.load(fh)
+import pipeline_config   # the one config loader (see pipeline_config.py)
 
 
 def make_probe(src: Path, probe_s: float, out: Path) -> float:
@@ -153,7 +148,7 @@ def main():
                     help="write per-combination results (knobs, oversample, ok, spikes) to CSV")
     args = ap.parse_args()
 
-    cfg = load_config(args.config)
+    cfg = pipeline_config.load_raw(args.config)
     if cfg.get("backend", "livespice") != "livespice":
         sys.exit("stability_sweep only supports the livespice backend "
                  "(the deck renderers have their own retry ladder and no spike detector)")

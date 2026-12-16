@@ -688,7 +688,7 @@ class TestPrepareExcitationArgsFromConfig:
 
     def test_omits_backend_when_config_has_none(self, tmp_path):
         cfg = tmp_path / "d.config.toml"
-        cfg.write_text("x = 1\n", encoding="utf-8")
+        cfg.write_text("epochs = 10\n", encoding="utf-8")
         args = dp.prepare_excitation_args_from_config(cfg, tmp_path / "repo")
         assert args == ["--config", os.path.relpath(cfg, tmp_path / "repo")]
 
@@ -792,7 +792,7 @@ class TestCollectPrepareExcitation:
         empty.mkdir()
         local = tmp_path / "merged"
         cfg = tmp_path / "d.config.toml"
-        cfg.write_text("x = 1\n", encoding="utf-8")
+        cfg.write_text("epochs = 10\n", encoding="utf-8")
         logged = []
         monkeypatch.setattr(dp, "log", logged.append)
         dp._collect_prepare_excitation([self.FakeW("h1")], [str(empty)], local, cfg, [])
