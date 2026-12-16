@@ -775,6 +775,9 @@ def main():
     ap.add_argument("--no-cache", action="store_true")
 
     # excitation-building
+    ap.add_argument("--input-level-dbu", type=float, default=None,
+                    help="override the exported input_level_dbu (default: derived from the schematic's "
+                         "V0dBFS; see input_level.py)")
     ap.add_argument("--sweep-file", required=True,
                      help="clip passed through to build_excitation.py --sweep-file -- it "
                           "becomes the crest-bearing segment placed at --sweep-peak. Commonly "
@@ -998,6 +1001,31 @@ def main():
                     sample_grid=resolve_sample_grid(args.sample_grid, knob_ranges),
                     conditions=cache_extra),
             }
+            # Input calibration: moved here from preflight.py. The excitation's own peak, the
+            # schematic's V0dBFS, and the exported input_level_dbu it implies. Recorded, not gated.
+            import math
+            import numpy as np
+            import soundfile as _sf
+            from input_level import _schx_input_v0dbfs, _input_level_dbu
+            _x, _ = _sf.read(str(args.output), dtype="float32")
+            _peak = float(np.max(np.abs(_x))) if _x.size else 0.0
+            _schx_path = args.schx if args.schx else (str(load_config(Path(args.config))["schx"]) if args.config else None)
+            _v0 = _schx_input_v0dbfs(_schx_path) if _schx_path else None
+            if args.input_level_dbu is not None:
+                _dbu, _src = float(args.input_level_dbu), "override (--input-level-dbu)"
+            elif _v0 is not None:
+                _dbu, _src = _input_level_dbu(_v0), "schx V0dBFS"
+            else:
+                _dbu, _src = None, "unavailable: no V0dBFS in the schematic"
+            recipe["input_calibration"] = {
+                "excitation_peak_v": round(_peak, 6),
+                "excitation_peak_dbfs": round(20 * math.log10(_peak + 1e-12), 2),
+                "v0dbfs_volts": _v0,
+                "exported_input_level_dbu": (None if _dbu is None else round(_dbu, 2)),
+                "source": _src,
+            }
+            print(f"input calibration: excitation peak {_peak:.3f} V ({recipe['input_calibration']['excitation_peak_dbfs']:.1f} dBFS), "
+                  f"V0dBFS {_v0} V, exported input_level_dbu {recipe['input_calibration']['exported_input_level_dbu']} dBu ({_src})")
             recipe_path.write_text(json.dumps(recipe, indent=2) + "\n")
             print(f"recorded sizing provenance into {recipe_path.name} "
                   f"(worst {worst:.4f} V across {len(rows)} corners)")
