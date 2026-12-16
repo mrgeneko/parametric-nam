@@ -31,14 +31,40 @@ def setup(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("backend", ["acm", "livespice"])
-def test_setup_renders_nothing_and_prints_the_sizing_command(setup, capsys, backend):
+def test_setup_sizes_the_excitation_by_default(setup, capsys, backend):
     run, rendered, wav = setup
     config = run(backend=backend)
+    assert rendered == ["excitation"]          # sizing is the default now (step 4 of the plan)
+    assert str(wav) in config.read_text()      # the fixture's sizing fails, so input stays on the raw clip
+    assert "failed or produced no output" in capsys.readouterr().out
+    if backend == "livespice":
+        assert "NOT MEASURED" in config.read_text()
+
+
+@pytest.mark.parametrize("backend", ["acm", "livespice"])
+def test_skip_prepare_excitation_renders_nothing_and_prints_the_command(setup, capsys, backend):
+    run, rendered, wav = setup
+    config = run("--skip-prepare-excitation", backend=backend)
     assert rendered == []
     assert str(wav) in config.read_text()
     assert "prepare_excitation.py" in capsys.readouterr().out
-    if backend == "livespice":
-        assert "NOT MEASURED" in config.read_text()
+    assert not config.with_suffix(".sized.json").exists()
+
+
+def test_a_successful_sizing_records_the_grid_it_used(setup, monkeypatch):
+    run, rendered, wav = setup
+    import scaffold_config as sc2
+
+    def sized(config, sweep, out, *a, **k):
+        out.write_bytes(b"x")
+        return True
+    monkeypatch.setattr(sc2, "_prepare_excitation", sized)
+    config = run(backend="acm")
+    import json
+    rec = json.loads(config.with_suffix(".sized.json").read_text())
+    assert rec["knobs"] == ["Gain", "Tone"]
+    assert set(rec["grid"]) == {"Gain", "Tone"} and all(len(v) >= 2 for v in rec["grid"].values())
+    assert rec["backend"] == "acm" and rec["excitation"].endswith("_excitation.wav")
 
 
 def test_all_in_one_keeps_the_old_behaviour(setup):

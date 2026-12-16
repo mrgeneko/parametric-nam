@@ -1,6 +1,6 @@
 # Config workflow: plan (in progress)
 
-Status (2026-12-16): steps 1 and 2 are done, and the flag removal below is done. Steps 3–6 are not started. Branch `preflight-trim-plateau-sizing`. The flag-by-flag record is in [pipeline-flags-review.md](pipeline-flags-review.md).
+Status (2026-12-16): steps 1, 2, the flag removal and 4 are done. Steps 5–7 are not started. Branch `preflight-trim-plateau-sizing`. The flag-by-flag record is in [pipeline-flags-review.md](pipeline-flags-review.md).
 
 ## Problem
 
@@ -63,11 +63,16 @@ Each step is a separate commit with tests. Each one leaves the pipeline working.
    from the deprecation step in the original plan: the flags were refused, not deprecated first.
    Ten published release scripts were rewritten to match (models repo, `303bd83`).
 
-### Remaining
+### Done (continued)
 
-4. **Scaffold runs sizing.** `scaffold_config.py` calls `prepare_excitation` at the end, by
-   default. `--skip-prepare-excitation` stays for a deliberate skip, and the printed command
-   goes. The config records the grid it was sized against, and the sized excitation path.
+4. **Scaffold runs sizing** (2026-12-16). `scaffold_config.py` sizes the excitation by default for the
+   excitation backends. `--skip-prepare-excitation` is the deliberate skip, and it prints the command.
+   Sizing writes `<config>.sized.json`, recording the grid it was sized against and the excitation
+   path. **Deviation:** the record is a sidecar, not keys in `config.toml`, so the strict loader
+   does not need a schema change. It follows the gate sidecar's pattern. Scaffold setup now renders
+   for minutes to hours by default.
+
+### Remaining
 5. **Stale check.** The loader or `gate_config` compares the grid recorded in the config with
    the current `[knobs]`, and names the sizing step if they differ.
 6. **`run_pipeline` reads the gate.** It checks the gate sidecar's fingerprint against the

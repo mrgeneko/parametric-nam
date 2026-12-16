@@ -52,6 +52,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import os as _os
 import re
 import shlex
@@ -524,6 +525,24 @@ def _prepare_excitation(config_path: Path, sweep_file: Path, output_wav: Path,
     return r.returncode == 0
 
 
+def _write_sized_record(config_path: Path, excitation_wav: Path, backend: str, names: list,
+                        grid_points: int) -> Path:
+    """Record the knob grid the excitation was sized against, beside the config. The grid is the
+    placeholder _format_knobs wrote into [knobs]. If the grid is edited later, the stale check
+    compares it with this record and names the sizing step."""
+    record = {
+        "backend": backend,
+        "grid_points": grid_points,
+        "knobs": list(names),
+        "grid": {name: _grid_for_kind(classify(name)[0], grid_points) for name in names},
+        "excitation": str(excitation_wav),
+    }
+    path = config_path.with_suffix(".sized.json")
+    path.write_text(json.dumps(record, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"  recorded the sized grid in {path.name}")
+    return path
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -618,15 +637,11 @@ def main() -> None:
     ap.add_argument("--force", action="store_true",
                     help="overwrite an existing --output config (it is refused otherwise, as it may hold your edits)")
     ap.add_argument("--skip-prepare-excitation", action="store_true",
-                    help="with --all-in-one: leave `input` pointed at the raw --input clip as-is, instead of "
-                         "the default of building a properly-calibrated excitation from it "
-                         "via prepare_excitation.py (measures this circuit's real "
-                         "saturation onset across the knob grid, sizes the excitation from "
-                         "that instead of a guess). The raw-clip default this flag restores "
-                         "is exactly what made check_transient_coverage.py hard-refuse to "
-                         "run against this scaffold's own output -- only skip this if you "
-                         "specifically want that raw, uncalibrated behavior back (e.g. to "
-                         "avoid the extra render time right now).")
+                    help="leave `input` pointed at the raw --input clip, and do not size the excitation. "
+                         "By default the excitation is sized now via prepare_excitation.py (this measures the "
+                         "circuit's real saturation onset across the knob grid, and renders for minutes to hours). "
+                         "The raw clip this flag keeps is what made check_transient_coverage.py hard-refuse to run "
+                         "against an unsized scaffold: only skip sizing if you want that, or to defer the render.")
     ap.add_argument("--sweep-dur-cap", type=float, default=DEFAULT_SWEEP_DUR_CAP,
                     help=f"cap (seconds) on the excitation's sweep-file-derived portion "
                          f"when --input exceeds it (default {DEFAULT_SWEEP_DUR_CAP:.0f}s) "
@@ -770,7 +785,8 @@ def main() -> None:
     if args.onset_oversample is not None:
         _onset_args += ["--oversample", str(args.onset_oversample)]
 
-    if not args.all_in_one:
+    will_size = args.backend in _excitation_backends and not args.skip_prepare_excitation
+    if not args.all_in_one and not will_size:
         print(f"\n  next:\n    1. edit {output}: knob order, [knob-kind], grid values, fixed settings")
         if args.backend in _excitation_backends:
             cmd = ["python", "prepare_excitation.py", "--backend", args.backend]
@@ -819,6 +835,7 @@ def main() -> None:
                 output.write_text(set_input_line(output.read_text(), excitation_wav))
                 print(f"  NOTE: pointed `input` at {excitation_wav.name} from the scaffold "
                       f"(prepare_excitation.py did not)")
+            _write_sized_record(output, excitation_wav, args.backend, names, args.grid_points)
             print(f"  input -> {excitation_wav}\n"
                   f"  PROVISIONAL: sized against the PLACEHOLDER grid above. Re-run "
                   f"prepare_excitation.py after grid_adequacy.py --apply settles the real "
