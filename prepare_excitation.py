@@ -405,6 +405,11 @@ def worst_case_onset(backend, identity, cache_extra, knob_ranges, fixed, tmp,
     rows = []
     for ci, (label, params, sat, onset) in enumerate(results):
         rows.append({"corner": label, "params": params, "onset_v": onset,
+                     # The input at which this corner's output peaks (its ceiling): what the
+                     # chirp ramp must reach to drive the amp to full output.
+                     "ceiling_at_input_v": (sat.get("ceiling_at_input_v") if sat else None),
+                     "robust_ceiling_rms": (sat.get("robust_ceiling_rms") if sat else None),
+                     "sweep_top_v": (max(a for a, _ in sat["curve"]) if sat and sat.get("curve") else None),
                      # Present only when pruning skipped this corner's downward extension: its
                      # onset is the pass-1 (no-extension) value, deliberately not refined.
                      **({"pruned_unrefined": True} if ci in pruned_idx else {}),
@@ -434,8 +439,44 @@ def worst_case_onset(backend, identity, cache_extra, knob_ranges, fixed, tmp,
             f"the onset is below the extension floor. Run the corner directly and look at the "
             f"curve before assuming --peak-max-v (the sweep CEILING) is what needs raising -- "
             f"on a high-gain circuit it is the floor that matters.")
-    worst = max(r["onset_v"] for r in rows)
+    peaks, why = _peak_check(rows)
+    for r, ok, w in zip(rows, peaks, why):
+        r["peaks"] = ok
+        if not ok:
+            print(f"  EXCLUDED {r['corner']}: {w}")
+    kept = [r for r in rows if r["peaks"]]
+    if not kept:
+        raise RuntimeError("no corner reached a plateau that sizing can trust -- refusing to size")
+    worst = max(r["onset_v"] for r in kept)
     return worst, rows
+
+
+def _peak_check(rows, top_frac=10 ** -0.5, magnitude_ratio=4.0):
+    """Which corners have a real, plausible plateau? Returns (ok_flags, reasons).
+
+    A corner is rejected when its output maximum sits in the top half-decade of the sweep
+    (it never peaks: still climbing at the top of the swept range), or when its plateau is more
+    than `magnitude_ratio` times or less than 1/`magnitude_ratio` of the median corner's plateau
+    (a diverged solution, not the amp). The argmax input is NOT used for sizing -- on a plateau
+    it is decided by ripple (find_saturation_point documents this)."""
+    import statistics
+    ceils = [r["robust_ceiling_rms"] for r in rows if r.get("robust_ceiling_rms")]
+    med = statistics.median(ceils) if ceils else None
+    ok, why = [], []
+    for r in rows:
+        reason = ""
+        top = r.get("sweep_top_v")
+        at = r.get("ceiling_at_input_v")
+        rc = r.get("robust_ceiling_rms")
+        if r.get("onset_v") is None or rc is None or at is None or top is None:
+            reason = "no plateau measured"
+        elif at >= top_frac * top:
+            reason = f"never peaks: maximum at {at:g} V, the top of the swept range ({top:g} V)"
+        elif med and (rc > magnitude_ratio * med or rc < med / magnitude_ratio):
+            reason = f"plateau {rc:.3g} V RMS is outside {magnitude_ratio:g}x of the median corner ({med:.3g} V RMS)"
+        ok.append(not reason)
+        why.append(reason)
+    return ok, why
 
 
 def _parse_ranges(range_args):

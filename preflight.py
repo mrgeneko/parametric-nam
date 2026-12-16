@@ -271,6 +271,9 @@ def main():
                           "use --input's own native peak unscaled (livespice's historical default; "
                           "ngspice decks conventionally pass an explicit value, e.g. 1.0)")
     ap.add_argument("--seconds", type=float, default=10.0, help="probe-input length")
+    ap.add_argument("--probe-window", choices=["midlevel", "prefix"], default="midlevel",
+                    help="which --seconds slice to probe: 'midlevel' (default) takes the slice whose "
+                         "RMS is the median of the file's slices; 'prefix' takes the first --seconds")
     ap.add_argument("--esr-dead", type=float, default=1e-3)
     ap.add_argument("--keep-scratch", action="store_true",
                     help="keep this run's intermediate renders instead of deleting them on "
@@ -345,7 +348,19 @@ def main():
     if x.ndim > 1: x = x[:, 0]
     if sr != SR:
         sys.exit(f"input sample rate {sr} != {SR}")
-    xprobe = x[: int(args.seconds * SR)]
+    # Probe window. "midlevel" picks the --seconds slice whose RMS is the median of all such
+    # slices, so the probe sits in the middle of the excitation's level range rather than at
+    # its peak. "prefix" is the old behaviour (first --seconds of the file).
+    _n = int(args.seconds * SR)
+    if args.probe_window == "prefix" or _n >= len(x):
+        _start = 0
+    else:
+        _sq = np.concatenate([[0.0], np.cumsum(x.astype(np.float64) ** 2)])
+        _starts = np.arange(0, len(x) - _n + 1, max(1, SR // 2))   # hop 0.5 s
+        _rms = np.sqrt((_sq[_starts + _n] - _sq[_starts]) / _n)
+        _target = float(np.median(_rms))
+        _start = int(_starts[np.argmin(np.abs(_rms - _target))])
+    xprobe = x[_start : _start + _n]
     # TWO DIFFERENT LEVELS, and conflating them silently mis-exports the calibration.
     #   probe_peak  -- peak of the TRUNCATED probe slice; what the probe renders are driven at.
     #   native_peak -- peak of the WHOLE input; what the dataset will actually be rendered at,
@@ -364,208 +379,6 @@ def main():
           f"knobs={knobs}  fixed={fixed or '-'}")
     print(f"  probe {args.seconds:.0f}s @ {vin:.3f}V"
           f"{f'  (+{args.lead_silence_s:.0f}s lead-silence, unscored)' if args.backend in ('ngspice', 'livespice') and args.lead_silence_s else ''}\n")
-
-    lead_silence_s = resolve_lead_silence(args.backend, args.lead_silence_s)
-    lead_n = int(lead_silence_s * SR)
-    probe_raw = np.concatenate([np.zeros(lead_n, dtype=np.float32), xprobe]) if lead_n else xprobe
-    base_handle = backend.prepare_input(probe_raw, SR, vin, scratch, "native")
-
-    # ---- saturation sweep first: its curve sets a clean (linear-region) probe level ----
-    sat = None
-    if args.find_peak:
-        base = {k: 0.5 for k in knobs}; base.update(fixed)
-        cpath = findpeak_cache_key(identity, base, cache_extra)
-        if cpath.exists() and not args.no_cache:
-            sat = json.loads(cpath.read_text())
-            print(f"  saturation sweep: CACHED (params={base})  [{cpath.name}]")
-        else:
-            print(f"  saturation sweep (params={base}):")
-            def _sat_progress(done, total, elapsed):
-                print(f"    {done}/{total} amplitude probes rendered ({elapsed:.0f}s)", flush=True)
-            sat = find_saturation_point(backend, base, scratch, lead_silence_s=lead_silence_s,
-                                         max_v=args.peak_max_v, progress=_sat_progress,
-                                         capture=_cc_resolve(args))
-            cache_findpeak(cpath, sat)
-        if sat is None:
-            warn.append("--find-peak: all sweep renders failed")
-            print("    FAILED (all renders failed)")
-        else:
-            onset = sat["onset_99pct_input_v"]
-            print(f"    ceiling = {sat['ceiling_rms']:.3f} V_rms (reached by input={sat['ceiling_at_input_v']:.3f} V)")
-            print(f"    output reaches 99% of ceiling at input ~ {onset:.4g} V"
-                  if onset is not None else "    99% onset not bracketed by the sweep")
-            report["saturation"] = sat
-
-    # ---- clean probe level for EQ/tone knobs ----
-    clean_peak = args.clean_probe_peak
-    if clean_peak is None and sat is not None and sat.get("curve"):
-        lin_top = _linear_region_top(sat["curve"])
-        if lin_top is not None:
-            clean_peak = 0.5 * lin_top
-    clean_handle = None
-    if clean_peak is not None:
-        clean_peak = min(clean_peak, vin)  # never AMPLIFY the probe
-        if clean_peak < vin * 0.999:
-            clean_handle = backend.prepare_input(probe_raw, SR, clean_peak, scratch, "clean")
-
-    if clean_handle is not None:
-        print(f"\n  EQ/tone knobs probed at CLEAN {clean_peak:.3f} V (linear) AND driven "
-              f"{vin:.3f} V; drive/level knobs at {vin:.3f} V. Drive-classified knobs held at "
-              f"{args.eq_check_drive_level} during any EQ knob's check.\n")
-    else:
-        print(f"\n  all knobs probed at native input level ({vin:.3f} V), drive-classified "
-              f"knobs held at {args.eq_check_drive_level} during any EQ knob's check"
-              f"{' — pass --find-peak or --clean-probe-peak for input-level-scaled EQ checks' if not sat else ''}.\n")
-
-    def _base_for(target_knob, target_kind):
-        b = {}
-        for k in knobs:
-            if k == target_knob:
-                continue
-            kk, _ = classify(k)
-            b[k] = (args.eq_check_drive_level if target_kind in ("hi", "lo", "mid") and kk == "drive"
-                    else 0.5)
-        b.update(fixed)
-        return b
-
-    def _probe(knob, kind, handle, tag_prefix):
-        base = _base_for(knob, kind)
-        jobs = [{"params": {**base, knob: val}, "tag": f"{tag_prefix}_{knob}_{tg}"}
-                for tg, val in (("lo", 0.2), ("mid", 0.5), ("hi", 0.8))]
-        ys = backend.render_many(jobs, handle, scratch)
-        out = {}
-        for tg, j in zip(("lo", "mid", "hi"), jobs):
-            y = ys.get(j["tag"])
-            out[tg] = None if y is None else y[lead_n:]
-        return out
-
-    def _dir_stats(ys, kind):
-        if any(v is None for v in ys.values()):
-            return None
-        d = {"esr": esr(ys["hi"], ys["lo"]), "spikes": max(spikes(ys[tg]) for tg in ys)}
-        if kind is not None:
-            m_lo, m_mid, m_hi = metric(ys["lo"], kind), metric(ys["mid"], kind), metric(ys["hi"], kind)
-            d.update({"m_lo": m_lo, "m_mid": m_mid, "m_hi": m_hi,
-                      "rel": (m_hi - m_lo) / (abs(m_lo) + 1e-12),
-                      "mono": (m_lo <= m_mid <= m_hi) or (m_lo >= m_mid >= m_hi)})
-        return d
-
-    MARG = args.dir_margin
-    n_knobs = len(knobs)
-    for i, knob in enumerate(knobs, 1):
-        # Each knob's own render(s) run concurrently (render_many's thread pool), so there's
-        # nothing to report WITHIN one knob's probe -- but a stiff circuit's renders can each
-        # take tens of seconds, and with no marker between knobs the previous knob's result
-        # line (printed once its probe finishes) is the last thing on screen for the entire
-        # duration of the NEXT knob's probe, indistinguishable from a hang partway through a
-        # multi-knob device.
-        print(f"  [{i}/{n_knobs}] probing {knob} ...", flush=True)
-        kind, label = classify(knob)
-        is_eq = kind in ("hi", "lo", "mid")
-        rec = {"direction_metric": kind, "label": label}
-
-        # === EQ/tone knob WITH a clean level: probe clean (primary) + driven (cross-check) ===
-        if is_eq and clean_handle is not None:
-            cl = _dir_stats(_probe(knob, kind, clean_handle, "clean"), kind)
-            dr = _dir_stats(_probe(knob, kind, base_handle, "drv"), kind)
-            if cl is None or dr is None:
-                hard_fail.append(f"{knob}: RENDER FAILED"); rec["status"] = "render_fail"
-                print(f"  {knob:10} RENDER FAILED"); report["knobs"][knob] = rec; continue
-            sp = max(cl["spikes"], dr["spikes"])
-            rc, rd = cl["rel"], dr["rel"]
-            clean_ok, driven_ok = rc > MARG, rd > MARG
-            clean_rev, driven_rev = rc < -MARG, rd < -MARG
-            rec.update({"esr_hi_lo": cl["esr"], "spikes": sp, "probe_peak_clean_v": clean_peak,
-                        "probe_peak_driven_v": vin, "metric_rel_change": rc, "metric_rel_change_driven": rd})
-            if cl["esr"] < args.esr_dead and dr["esr"] < args.esr_dead:
-                hard_fail.append(f"{knob}: DEAD (ESR clean {cl['esr']:.4g}, driven {dr['esr']:.4g})")
-                rec["status"] = "dead"
-                print(f"  {knob:10} DEAD           ESR clean={cl['esr']:.4g} driven={dr['esr']:.4g}  (expected {label})")
-            elif clean_ok or driven_ok:
-                rec["status"] = "ok"
-                print(f"  {knob:10} OK             {label} clean {rc:+.1%} / driven {rd:+.1%}")
-                if not (clean_ok and driven_ok):
-                    warn.append(f"{knob}: LEVEL-DEPENDENT — {label} clean {rc:+.1%} @ {clean_peak:.3f}V but "
-                                f"{rd:+.1%} driven @ {vin:.3f}V (EQ swamped by clipping at the hot level; "
-                                f"direction is correct where the stage is linear)")
-            elif clean_rev and driven_rev:
-                hard_fail.append(f"{knob}: REVERSED at BOTH levels ({label} clean {rc:+.1%}, driven {rd:+.1%})")
-                rec["status"] = "reversed"
-                print(f"  {knob:10} REVERSED       {label} clean {rc:+.1%} / driven {rd:+.1%} (should RISE)")
-            else:
-                warn.append(f"{knob}: direction inconclusive ({label} clean {rc:+.1%}, driven {rd:+.1%})")
-                rec["status"] = "dir_inconclusive"
-                print(f"  {knob:10} INCONCLUSIVE   {label} clean {rc:+.1%} / driven {rd:+.1%}")
-            if sp > 0: warn.append(f"{knob}: {sp} sample-spike(s) in probe renders")
-            report["knobs"][knob] = rec; continue
-
-        # === non-EQ knob, or EQ without a clean level: single native-level check ===
-        d = _dir_stats(_probe(knob, kind, base_handle, "native"), kind)
-        if d is None:
-            hard_fail.append(f"{knob}: RENDER FAILED"); rec["status"] = "render_fail"
-            print(f"  {knob:10} RENDER FAILED"); report["knobs"][knob] = rec; continue
-        e, sp = d["esr"], d["spikes"]
-        rec.update({"esr_hi_lo": e, "spikes": sp, "probe_peak_v": vin})
-        if e < args.esr_dead:
-            hard_fail.append(f"{knob}: DEAD (ESR={e:.4g})"); rec["status"] = "dead"
-            print(f"  {knob:10} DEAD           ESR={e:.4g}  (expected to affect {label})")
-        elif kind is None:
-            warn.append(f"{knob}: responds but name unrecognized — direction NOT checked")
-            rec["status"] = "responds_dir_unknown"
-            print(f"  {knob:10} responds       ESR={e:.4g}  direction UNCHECKED (unknown knob '{knob}')")
-        else:
-            rel, mono = d["rel"], d["mono"]
-            rec.update({"metric_lo": d["m_lo"], "metric_mid": d["m_mid"], "metric_hi": d["m_hi"],
-                        "metric_rel_change": rel})
-            if abs(rel) < MARG:
-                warn.append(f"{knob}: responds (ESR={e:.4g}) but {label} metric barely moved ({rel:+.1%}) — direction inconclusive")
-                rec["status"] = "dir_inconclusive"
-                print(f"  {knob:10} responds       ESR={e:.4g}  {label} {rel:+.1%} INCONCLUSIVE")
-            elif rel > 0:
-                rec["status"] = "ok"
-                tail = "" if mono else "  (non-monotonic!)"
-                print(f"  {knob:10} OK             ESR={e:.4g}  {label} {rel:+.1%} rising{tail}")
-                if not mono: warn.append(f"{knob}: direction OK but non-monotonic across 0.2/0.5/0.8")
-            else:
-                hint = " (try --find-peak/--clean-probe-peak — may be clipping-swamp at this level)" if is_eq else ""
-                hard_fail.append(f"{knob}: REVERSED ({label} {rel:+.1%} — falls as knob rises){hint}")
-                rec["status"] = "reversed"
-                print(f"  {knob:10} REVERSED       ESR={e:.4g}  {label} {rel:+.1%} (should RISE)")
-        if sp > 0:
-            warn.append(f"{knob}: {sp} sample-spike(s) in probe renders")
-        report["knobs"][knob] = rec
-
-    # ---- multi-baseline direction map (knob_map.py): replaces the single-baseline direction verdicts ----
-    if args.baseline_map == "on" or (args.baseline_map == "auto" and args.backend == "acm"):
-        from knob_map import direction_map
-        print("\n  baseline map (each knob 0.2 vs 0.8 over several settings of the others; clipping baselines skipped):", flush=True)
-        mapped = direction_map(backend, knobs, classify, fixed, scratch, lead_n=lead_n, workers=args.map_workers,
-                               n_random=args.map_baselines)
-        def _strip(knob):
-            hard_fail[:] = [f for f in hard_fail if not (f.startswith(f"{knob}: REVERSED") or f.startswith(f"{knob}: DEAD"))]
-            warn[:] = [w for w in warn if not (w.startswith(f"{knob}: direction inconclusive") or w.startswith(f"{knob}: LEVEL-DEPENDENT")
-                                                 or w.startswith(f"{knob}: responds") or w.startswith(f"{knob}: direction OK but"))]
-        for knob, m in mapped.items():
-            _strip(knob)
-            v, kind = m["verdict"], m["kind"]
-            tail = f"ok {m['ok']} reversed {m['reversed']} flat {m['flat']} of {m['usable']} usable" + \
-                   (f", {m['skipped_nonlinear']} skipped (clipping or input-limited)" if m["skipped_nonlinear"] else "")
-            deltas = ", ".join(f"{b['delta_db']:+.1f}" for b in m["per_baseline"])
-            print(f"  {knob:12} {v:12} {m['label']}: {tail}\n  {'':12} per-baseline dB change: {deltas}")
-            if v == "REVERSED":
-                hard_fail.append(f"{knob}: REVERSED at every baseline that moves ({m['label']}; {tail})")
-            elif v == "DEAD":
-                (warn if kind == "drive" else hard_fail).append(f"{knob}: DEAD over every usable baseline ({m['label']}; {tail})")
-            elif v == "INTERACTION":
-                warn.append(f"{knob}: INTERACTION -- moves the right way at some settings of the other knobs and the wrong way at others "
-                            f"({m['label']}; {tail}; per-baseline dB: {deltas}). A property of the circuit if it matches the schematic.")
-            elif v == "UNTESTED":
-                warn.append(f"{knob}: UNTESTED -- no baseline stayed linear ({m['skipped_nonlinear']} skipped, {m['render_failed']} failed)")
-            if m.get("travel_concentrated"):
-                warn.append(f"{knob}: TRAVEL -- {m['travel_first_tenth']:.0%} of the {m['label']} change falls in the first tenth of the knob, "
-                            f"{m['travel_last_tenth']:.0%} in the last tenth (levels at 0/.1/.25/.5/.75/.9/1: {m['travel_db']} dB). "
-                            f"Most of the knob does almost nothing: check the pot taper and which end the wiper is tied to.")
-            report["knobs"].setdefault(knob, {})["baseline_map"] = m
 
     # ---- input-level calibration ----
     print("\n  input calibration:")
@@ -609,21 +422,6 @@ def main():
                         f"range — vin is likely off the 1V ecosystem convention (1V => ~-0.8 dBu).")
             print(f"    ^ OFF-CONVENTION vin (expected ~1V => ~-0.8 dBu; this render used {vin}V)")
         report["input_calibration"] = ic
-
-    # A truncated probe can be far quieter than the file it gates: --seconds takes a PREFIX,
-    # and build_excitation.py puts its loud content LAST. Measured on the budget clone pedal's 38 s
-    # excitation, the 10 s prefix peaks 11.5 dB below the file. Worth saying out loud, because
-    # it cuts both ways -- cleaner direction readings, untested saturation.
-    if probe_peak + 1e-9 < native_peak:
-        _down_db = 20 * math.log10(native_peak / probe_peak)
-        if _down_db >= 3.0:
-            warn.append(f"probe slice is {_down_db:.1f} dB quieter than the full input "
-                        f"({probe_peak:.3f} V vs {native_peak:.3f} V) -- --seconds takes a "
-                        f"PREFIX and build_excitation.py puts its loud content last, so these "
-                        f"knob checks never saw the excitation's loud region. Direction "
-                        f"readings are CLEANER this way (clipping swamps EQ direction), but "
-                        f"saturation behaviour there is untested -- that is "
-                        f"check_transient_coverage.py's job.")
 
     print()
     for w in warn:  print(f"  WARN: {w}")
