@@ -543,6 +543,19 @@ def _write_sized_record(config_path: Path, excitation_wav: Path, backend: str, n
     return path
 
 
+def _grid_report(config: Path) -> None:
+    """Print grid_adequacy.py's report for the placeholder grid. Advisory only: its over-target
+    cells do not stop the scaffold (grid_adequacy's own exit status is 0 for them), and a
+    failed probe is reported but does not abort the scaffold either."""
+    print("\n  grid report (grid_adequacy.py; advisory -- over-target cells do not stop anything):")
+    cmd = [sys.executable, str(Path(__file__).resolve().parent / "grid_adequacy.py"),
+           "--config", str(config), "--suggest"]
+    r = subprocess.run(cmd)
+    if r.returncode != 0:
+        print(f"  WARNING: grid report did not finish (exit {r.returncode}); no grid verdict for this "
+              f"placeholder grid. Re-run: python grid_adequacy.py --config {config} --suggest")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -636,6 +649,10 @@ def main() -> None:
                          "after any grid change. Default: write the config only, render nothing.")
     ap.add_argument("--force", action="store_true",
                     help="overwrite an existing --output config (it is refused otherwise, as it may hold your edits)")
+    ap.add_argument("--grid-report", action="store_true",
+                    help="also run grid_adequacy.py on the placeholder [knobs] grid before sizing, and print "
+                         "which knob axes it cannot interpolate (advisory only: it never stops the scaffold). "
+                         "Off by default; run grid_adequacy.py yourself when you want it.")
     ap.add_argument("--skip-prepare-excitation", action="store_true",
                     help="leave `input` pointed at the raw --input clip, and do not size the excitation. "
                          "By default the excitation is sized now via prepare_excitation.py (this measures the "
@@ -777,6 +794,8 @@ def main() -> None:
           f"{tot} combinations)")
 
     _excitation_backends = ("livespice", "acm", "ngspice-deck")
+    if args.grid_report and args.backend in _excitation_backends:
+        _grid_report(output)
     _onset_args = []
     if args.onset_floor_v is not None:
         _onset_args += ["--min-start-v", f"{args.onset_floor_v:g}"]
