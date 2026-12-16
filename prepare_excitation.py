@@ -47,6 +47,7 @@ Usage:
 import argparse
 import importlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -407,7 +408,7 @@ def worst_case_onset(backend, identity, cache_extra, knob_ranges, fixed, tmp,
         rows.append({"corner": label, "params": params, "onset_v": onset,
                      # The input at which this corner's output peaks (its ceiling): what the
                      # chirp ramp must reach to drive the amp to full output.
-                     "ceiling_at_input_v": (sat.get("ceiling_at_input_v") if sat else None),
+                     "top_decade_slope": (_top_decade_slope(sat["curve"]) if sat and sat.get("curve") else None),
                      "robust_ceiling_rms": (sat.get("robust_ceiling_rms") if sat else None),
                      "sweep_top_v": (max(a for a, _ in sat["curve"]) if sat and sat.get("curve") else None),
                      # Present only when pruning skipped this corner's downward extension: its
@@ -451,27 +452,51 @@ def worst_case_onset(backend, identity, cache_extra, knob_ranges, fixed, tmp,
     return worst, rows
 
 
-def _peak_check(rows, top_frac=10 ** -0.5, magnitude_ratio=4.0):
+STILL_RISING_SLOPE = 0.05   # log-log slope over the top decade above which the output is still climbing
+
+
+def _top_decade_slope(curve):
+    """Least-squares slope of log(output) on log(input) over the top decade of a saturation curve
+    [(in_v, out_rms), ...]. A plateau is ~0; a curve still climbing at the top of the sweep is
+    clearly positive. None if fewer than 3 points lie in that decade."""
+    if not curve:
+        return None
+    top = max(a for a, _ in curve)
+    pts = [(math.log(a), math.log(r)) for a, r in curve if a >= top / 10 and r > 0]
+    if len(pts) < 3:
+        return None
+    n = len(pts)
+    mx = sum(x for x, _ in pts) / n
+    my = sum(y for _, y in pts) / n
+    sxx = sum((x - mx) ** 2 for x, _ in pts)
+    if sxx <= 0:
+        return None
+    return sum((x - mx) * (y - my) for x, y in pts) / sxx
+
+
+def _peak_check(rows, magnitude_ratio=4.0):
     """Which corners have a real, plausible plateau? Returns (ok_flags, reasons).
 
-    A corner is rejected when its output maximum sits in the top half-decade of the sweep
-    (it never peaks: still climbing at the top of the swept range), or when its plateau is more
-    than `magnitude_ratio` times or less than 1/`magnitude_ratio` of the median corner's plateau
-    (a diverged solution, not the amp). The argmax input is NOT used for sizing -- on a plateau
-    it is decided by ripple (find_saturation_point documents this)."""
+    A corner is rejected when its output is still rising over the top decade of the sweep (log-log
+    slope above STILL_RISING_SLOPE: it never peaks), or when its plateau is more than
+    `magnitude_ratio` times or less than 1/`magnitude_ratio` of the median corner's plateau (a
+    diverged solution, not the amp). The argmax input is not used: on a plateau it is decided by
+    ripple (find_saturation_point documents this)."""
     import statistics
     ceils = [r["robust_ceiling_rms"] for r in rows if r.get("robust_ceiling_rms")]
     med = statistics.median(ceils) if ceils else None
     ok, why = [], []
     for r in rows:
         reason = ""
-        top = r.get("sweep_top_v")
-        at = r.get("ceiling_at_input_v")
+        slope = r.get("top_decade_slope")
         rc = r.get("robust_ceiling_rms")
-        if r.get("onset_v") is None or rc is None or at is None or top is None:
+        if r.get("onset_v") is None or rc is None:
             reason = "no plateau measured"
-        elif at >= top_frac * top:
-            reason = f"never peaks: maximum at {at:g} V, the top of the swept range ({top:g} V)"
+        elif slope is None:
+            reason = "too few points in the top decade of the sweep to judge a plateau"
+        elif slope > STILL_RISING_SLOPE:
+            reason = (f"never peaks: output still rising (log-log slope {slope:.3f} over the top decade "
+                      f"of the sweep; plateau judged above {STILL_RISING_SLOPE})")
         elif med and (rc > magnitude_ratio * med or rc < med / magnitude_ratio):
             reason = f"plateau {rc:.3g} V RMS is outside {magnitude_ratio:g}x of the median corner ({med:.3g} V RMS)"
         ok.append(not reason)
