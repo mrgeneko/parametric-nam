@@ -26,7 +26,7 @@ Example — full boutique dual-channel amp clean pipeline:
         --mmap --epochs 200
 """
 
-import argparse, csv, hashlib, importlib.util, json, math, os, platform, re, shutil, subprocess, sys, time, tomllib
+import argparse, csv, functools, hashlib, importlib.util, json, math, os, platform, re, shutil, subprocess, sys, time, tomllib
 from capture_chain import add_cli_args as _cc_add_cli_args, resolve as _cc_resolve
 import cpu_trainer
 import train_ledger as tl
@@ -321,33 +321,33 @@ def section(title, fh):
     fh.flush()
 
 
-def stream_run(cmd, fh, label):
-    """Run cmd, stream each output line with a timestamp to stdout and log.
-    Returns the wall-clock seconds the command took."""
-    env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+def stream_lines(cmd, fh):
+    """Run cmd, timestamp and tee each output line to stdout and fh, and log the command.
+    Returns (exit code, wall-clock seconds). The caller decides what an exit code means."""
     log(f"CMD: {' '.join(str(c) for c in cmd)}", fh)
     fh.write("\n")
     fh.flush()
-
     _t = time.time()
     proc = subprocess.Popen(
         [str(c) for c in cmd],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, bufsize=1, env=env,
+        text=True, bufsize=1, env={**os.environ, "PYTHONUNBUFFERED": "1"},
     )
     for line in proc.stdout:
-        stripped = line.rstrip("\n")
-        out = f"[{ts()}] {stripped}\n"
+        out = f"[{ts()}] {line.rstrip(chr(10))}\n"
         print(out, end="", flush=True)
         fh.write(out)
         fh.flush()
     proc.wait()
-    dur = time.time() - _t
+    return proc.returncode, time.time() - _t
 
-    if proc.returncode != 0:
-        log(f"ERROR: {label} exited with code {proc.returncode} — aborting pipeline.", fh)
-        sys.exit(proc.returncode)
 
+def stream_run(cmd, fh, label):
+    """Run cmd as a pipeline step: any nonzero exit aborts the pipeline. Returns the seconds taken."""
+    rc, dur = stream_lines(cmd, fh)
+    if rc != 0:
+        log(f"ERROR: {label} exited with code {rc} — aborting pipeline.", fh)
+        sys.exit(rc)
     log(f"{label} finished OK ({fmt_dur(dur)}).", fh)
     return dur
 
@@ -419,16 +419,32 @@ def git_rev(path):
         return None
 
 
-def env_info():
-    code = ("import sys,torch;print(sys.version.split()[0]);"
-            "print(torch.__version__);print(getattr(torch.version,'hip',None))")
+@functools.lru_cache(maxsize=1)
+def _torch_probe():
+    """(python, torch, hip, accelerator) from ONE interpreter launch that imports torch, cached so
+    the release's environment block and the training accelerator line share it. Any failure
+    reads as "?" / "unknown" rather than stopping the run."""
+    code = ("import sys,torch\n"
+            "print(sys.version.split()[0]); print(torch.__version__); print(getattr(torch.version,'hip',None))\n"
+            "if torch.cuda.is_available():\n"
+            "    print(torch.cuda.get_device_name(0))\n"
+            "elif getattr(torch.backends, 'mps', None) and torch.backends.mps.is_available():\n"
+            "    print('Apple GPU (MPS/Metal)')\n"
+            "else:\n"
+            "    print('CPU only (no GPU)')\n")
     try:
         r = subprocess.run([PYTHON, "-c", code], capture_output=True, text=True, timeout=120)
-        if r.returncode == 0:
-            return (r.stdout.strip().split("\n") + ["?", "?", "?"])[:3]
+        lines = r.stdout.strip().split("\n")
+        if r.returncode == 0 and len(lines) >= 4:
+            return tuple(lines[:4])
     except Exception:
         pass
-    return ["?", "?", "?"]
+    return ("?", "?", "?", "unknown")
+
+
+def env_info():
+    py, tv, hip, _ = _torch_probe()
+    return [py, tv, hip]
 
 
 def hw_info(probe_torch=True):
@@ -453,21 +469,7 @@ def hw_info(probe_torch=True):
     if not probe_torch:
         return cpu, os.cpu_count(), "none (CPU trainer)"
 
-    # Accelerator actually available to the training interpreter.
-    code = ("import torch\n"
-            "if torch.cuda.is_available():\n"
-            "    print(torch.cuda.get_device_name(0))\n"
-            "elif getattr(torch.backends, 'mps', None) and torch.backends.mps.is_available():\n"
-            "    print('Apple GPU (MPS/Metal)')\n"
-            "else:\n"
-            "    print('CPU only (no GPU)')\n")
-    gpu = "unknown"
-    try:
-        r = subprocess.run([PYTHON, "-c", code], capture_output=True, text=True, timeout=120)
-        if r.returncode == 0 and r.stdout.strip():
-            gpu = r.stdout.strip()
-    except Exception:
-        pass
+    gpu = _torch_probe()[3]
     return cpu, os.cpu_count(), gpu
 
 
@@ -1793,20 +1795,12 @@ def main():
                        "--nam", str(args.nam_output), "--reference", str(args.film_reference)]
                 if args.config:
                     cmd += ["--config", str(args.config)]
-                log(f"CMD: {' '.join(str(c) for c in cmd)}", fh)
-                fh.write("\n"); fh.flush()
-                proc = subprocess.Popen([str(c) for c in cmd], stdout=subprocess.PIPE,
-                                        stderr=subprocess.STDOUT, text=True, bufsize=1,
-                                        env={**os.environ, "PYTHONUNBUFFERED": "1"})
-                for line in proc.stdout:
-                    out = f"[{ts()}] {line.rstrip(chr(10))}\n"
-                    print(out, end="", flush=True); fh.write(out); fh.flush()
-                proc.wait()
-                if proc.returncode not in (0, 1):
-                    log(f"ERROR: FiLM-runaway scan itself failed (exit {proc.returncode}) — "
+                rc, _ = stream_lines(cmd, fh)
+                if rc not in (0, 1):   # 1 = flagged windows: reported, does not block
+                    log(f"ERROR: FiLM-runaway scan itself failed (exit {rc}) — "
                         f"aborting pipeline.", fh)
-                    sys.exit(proc.returncode)
-                elif proc.returncode == 1:
+                    sys.exit(rc)
+                elif rc == 1:
                     log("FiLM-runaway scan: FLAGGED windows found (see above) — continuing, this "
                         "does not block the pipeline, but check before shipping this model.", fh)
                 else:

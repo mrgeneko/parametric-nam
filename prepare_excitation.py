@@ -668,7 +668,9 @@ def _setup(args):
     sys.exit(f"unknown --backend {args.backend!r}")
 
 
-def main():
+def build_parser():
+    """The command-line parser, shared with check_input_headroom.py so both tools build the
+    same backend, identity and cache key from one place (see _setup)."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--backend", required=True,
                     choices=["livespice", "acm", "ngspice", "ngspice-deck", "ltspice-deck"])
@@ -905,6 +907,11 @@ def main():
     ap.add_argument("--excitation-lead-silence-s", type=float, default=3.0,
                      help="--lead-silence-s passed to build_excitation.py itself (distinct "
                           "from --lead-silence-s above, which is for the ngspice sweep probe)")
+    return ap
+
+
+def main():
+    ap = build_parser()
     args = ap.parse_args()
     if args.workspace and not args.output:
         d = args.workspace.expanduser() / "excitation"
