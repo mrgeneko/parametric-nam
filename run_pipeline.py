@@ -471,6 +471,18 @@ def portable(p) -> str:
     return s
 
 
+def trainer_steps_per_epoch(trainer, requested, derived):
+    """The --steps-per-epoch value to hand the trainer.
+
+    The C++ CPU trainer (pnam-train) takes its epoch length from this flag directly and does not
+    derive it, so it must get the count the pipeline DERIVED (`derived`, from _derive_repeats),
+    not the request. Handing it the request ran 50 steps per epoch where 357 were planned.
+    param_train.py derives repeats from the request itself, so it keeps the request."""
+    if trainer == "cpu" and derived:
+        return int(derived)
+    return int(round(requested))
+
+
 def _derive_repeats(steps_per_epoch, n_combos, batch_size, val_split, fh=None):
     """repeats needed to hit `steps_per_epoch`, floored so the val split stays per-combination.
 
@@ -1559,6 +1571,7 @@ def main():
             # (epochs=0 has no horizon), and reached `repeats` through an invented 450-epoch
             # schedule. Convert it to the quantity it was really setting.
             steps_per_epoch = args.steps_per_epoch
+            derived_spe = None   # steps/epoch derived from the grid (fixed-epoch branch); see trainer_steps_per_epoch
             if args.target_steps:
                 # NOT rounded: 25000/450 = 55.56, and rounding to 56 shifts repeats by one
                 # on small grids. Keeping the float makes the alias bit-identical to the old
@@ -1588,6 +1601,7 @@ def main():
                 # only set --steps-per-epoch must not silently fall through to repeats=1.
                 repeats, spe = _derive_repeats(steps_per_epoch, n_combos, args.batch_size,
                                                 args.val_split, fh)
+                derived_spe = spe
                 log(f"--steps-per-epoch {steps_per_epoch} → repeats {repeats} "
                     f"({spe} steps/epoch × {epochs} epochs = {spe*epochs:,} steps)", fh)
 
@@ -1643,8 +1657,11 @@ def main():
                     log(f"  NOTE: the budget DEPENDS ON THE GRID (steps ∝ n_combos). Change the knob "
                         f"grid and this number moves silently. Prefer target-steps.", fh)
 
-            train_cmd = build_train_cmd(args, dataset_dir, epochs,
-                                        int(round(steps_per_epoch)))
+            trainer_spe = trainer_steps_per_epoch(args.trainer, steps_per_epoch, derived_spe)
+            if args.trainer == "cpu" and derived_spe and trainer_spe != int(round(steps_per_epoch)):
+                log(f"  steps/epoch for the CPU trainer: {trainer_spe} (derived from the grid; the request "
+                    f"{steps_per_epoch} would have run {int(round(steps_per_epoch))})", fh)
+            train_cmd = build_train_cmd(args, dataset_dir, epochs, trainer_spe)
             # Say which trainer and device were chosen, so an auto device is never silent.
             if args.trainer == "cpu":
                 log(f"  trainer: cpu (pnam-train {args.pnam_train_bin}); device {args.device} means the CPU, "
