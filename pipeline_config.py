@@ -9,8 +9,8 @@ What it does that the old loader did not:
   - an unknown key is an error, naming the key and the nearest valid one. The old loader passed
     any key through, so a misspelling (or a key from another tool, such as `ranges` or `bounds`)
     was silently ignored until something failed later.
-  - the valid keys are the pipeline's own parser destinations (run_pipeline.build_parser), so the
-    config cannot set anything the pipeline does not accept, and does not need a second list.
+  - the valid keys are listed explicitly (CONFIG_KEYS), and a test keeps that list in step with the
+    pipeline's parser, so a config cannot set a key the pipeline does not know.
 
 What it keeps: the same keys (hyphens or underscores), the same tables ([knobs], [fixed],
 [defaults], [knob-boost], [knob-kind]), and the same flat dict from to_flat(), which is what the
@@ -28,15 +28,48 @@ class ConfigError(ValueError):
     """A config that cannot be used as written. The message names the file and the key."""
 
 
-def _valid_dests() -> "dict[str, str]":
-    """dest -> the flag it comes from, read from the pipeline's own parser. Imported lazily:
-    run_pipeline imports this module's callers, and the parser is the single source of truth."""
-    import run_pipeline
-    out = {}
-    for a in run_pipeline.build_parser()._actions:
-        if a.dest and a.dest != "help":
-            out[a.dest] = (a.option_strings[-1] if a.option_strings else a.dest)
-    return out
+# Every key a device config may set, as the pipeline's argparse destination name (hyphens in the
+# config map to underscores). Written out, not read from the parser: once a flag is removed it is
+# still a config key if it is config-only, and a list that followed the parser would lose it.
+# test_pipeline_config.py keeps this list and the parser in step: a new flag must be added here or
+# to CLI_ONLY, and an entry here must be a flag or listed in CONFIG_ONLY.
+CONFIG_KEYS = frozenset({
+    # the device and its signal chain
+    "schx", "input", "circuit", "backend", "conv", "amp", "gear_make", "gear_model", "gear_type",
+    "pedal_dir", "module", "probe_node", "maxstep", "oversample", "iterations", "method",
+    "input_upsample", "koren", "nfb_comp", "ot_damp", "ot_snub", "newton_check", "trust_region",
+    "max_crest", "start_rung", "trunc_target", "oracle_check", "no_anchors", "values", "ranges",
+    "knobs", "bounds", "random", "fixed_params", "defaults", "knob_boost", "knob_kind", "steps",
+    "gang", "speaker", "acm_run", "acm_tables", "acm_lead_in", "acm_emitted_lib",
+    "accept_changed_settings", "allow_missing_combos",
+    "capture_order", "capture_hp_hz", "no_capture_chain",
+    # the dataset and the training recipe
+    "widths", "cond_hidden", "steps_per_epoch", "epochs", "batch_size", "crop_len", "lr", "seed",
+    "val_split", "val_passes", "clip_norm", "lora_rank", "mrstft_weight", "repeats",
+    "restart_period", "restart_mult", "restart_max_period", "restart_decay", "stale_cycles",
+    "stale_epochs", "target_steps", "spectral_norm", "per_tier_clip", "mmap", "no_miopen",
+    "init_from", "resume", "timeout_mult",
+    # the gate and the checks
+    "transient_peak", "transient_margin", "skip_transient_check", "film_reference",
+    "skip_film_runaway_check", "skip_gate_check", "require_gate",
+    # fleet
+    "fleet_workers", "fleet_chunks", "fleet_chunk_size", "inventory",
+    # run-control (a run, not the device)
+    "config", "workspace", "force_workspace", "force_generate", "skip_generate", "skip_combine",
+    "skip_train", "release_only", "no_release", "dataset_dir", "nam_output", "checkpoint_dir",
+    "release_dir", "log", "trainer", "device", "workers", "pnam_train", "no_inhibit",
+})
+
+# Keys that exist only in a config (no command-line flag). Empty until step 3 moves keys here.
+CONFIG_ONLY = frozenset()
+
+# Flags deliberately not settable from a config. Empty until a flag is decided to be CLI-only.
+CLI_ONLY = frozenset()
+
+
+def valid_keys() -> frozenset:
+    """Every key a config may set. The loader uses this; it does not read the parser."""
+    return CONFIG_KEYS | CONFIG_ONLY
 
 
 def _path_dests() -> "set[str]":
@@ -91,7 +124,7 @@ def load(path) -> PipelineConfig:
     path = Path(path)
     with open(path, "rb") as f:
         raw = tomllib.load(f)
-    valid = _valid_dests()
+    valid = valid_keys()
     paths = _path_dests()
 
     tables = {}
@@ -112,7 +145,7 @@ def load(path) -> PipelineConfig:
         if dest == "knobs":
             raise ConfigError(f"{path}: `{key}` is not a scalar: list the knobs in a [knobs] table")
         if dest not in valid:
-            near = difflib.get_close_matches(dest, list(valid), n=1)
+            near = difflib.get_close_matches(dest, sorted(valid), n=1)
             hint = f" (did you mean `{near[0].replace('_', '-')}`?)" if near else ""
             raise ConfigError(f"{path}: unknown key `{key}`{hint}")
         if dest == "widths" and isinstance(value, list):

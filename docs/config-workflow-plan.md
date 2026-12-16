@@ -1,6 +1,6 @@
 # Config workflow: plan (draft, not started)
 
-Status: step 1 in progress (`pipeline_config.py` and its tests; no caller changed yet).
+Status: step 1 done (`pipeline_config.py`: explicit schema, tested against the parser; no caller changed yet). Step 2 next.
 
 ## Problem
 

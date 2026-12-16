@@ -119,3 +119,34 @@ def test_every_key_the_real_configs_use_is_accepted():
                 pytest.fail(str(e))
             raise
         assert cfg.to_flat() == rp.load_config(Path(p)), p
+
+
+# ---------------------------------------------------------------------------
+# the schema and the parser stay in step. Each flag is either a config key or CLI-only, and each
+# config key is either a flag or config-only. A new flag with no decision, or a stale entry, fails.
+# ---------------------------------------------------------------------------
+def _parser_keys():
+    return {a.dest for a in rp.build_parser()._actions if a.dest and a.dest != "help"}
+
+
+def test_every_parser_flag_is_decided_as_config_or_cli_only():
+    undecided = _parser_keys() - (pc.CONFIG_KEYS | pc.CLI_ONLY)
+    assert not undecided, f"add these to CONFIG_KEYS or CLI_ONLY in pipeline_config.py: {sorted(undecided)}"
+
+
+def test_every_config_key_is_a_flag_or_config_only():
+    stale = pc.CONFIG_KEYS - (_parser_keys() | pc.CONFIG_ONLY)
+    assert not stale, f"CONFIG_KEYS entries that are neither a flag nor in CONFIG_ONLY: {sorted(stale)}"
+
+
+def test_config_only_keys_have_no_flag():
+    clash = pc.CONFIG_ONLY & _parser_keys()
+    assert not clash, f"CONFIG_ONLY keys that still have a flag (remove the flag): {sorted(clash)}"
+
+
+def test_config_and_cli_only_do_not_overlap():
+    assert not (pc.CONFIG_KEYS & pc.CLI_ONLY)
+
+
+def test_the_loader_takes_its_keys_from_the_schema(tmp_path):
+    assert pc.valid_keys() == pc.CONFIG_KEYS | pc.CONFIG_ONLY
