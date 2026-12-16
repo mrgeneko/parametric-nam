@@ -10,7 +10,9 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from run_pipeline import reproduce_command
+from run_pipeline import reproduce_command, config_only_settings
+import pipeline_config
+import tempfile
 
 
 def _args(**kw):
@@ -40,12 +42,22 @@ class TestKnobsAreQuoted:
 
     def test_whole_command_round_trips_through_shlex(self):
         """Any unquoted spaced value anywhere would show up here."""
-        cmd = reproduce_command(_args(speaker="S 1", values="0.1,0.5"))
+        cmd = reproduce_command(_args(), have_config=False)
         toks = shlex.split(cmd.replace("\\\n", " "))
         for flag, want in (("--knobs", "OR Gain,Or Master,Or Bass"),
-                           ("--speaker", "S 1"),
                            ("--fixed-params", "Orange Presence=0.5")):
             assert toks[toks.index(flag) + 1] == want, flag
+
+    def test_config_only_values_with_spaces_are_quoted_in_the_generated_config(self):
+        """--speaker is config-only now: its spaced value goes into reproduce.config.toml, and must
+        load back as the same string."""
+        text = config_only_settings(_args(speaker="S 1", defaults="Orange Presence=0.5"), repeats=20)
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "reproduce.config.toml"
+            p.write_text(text)
+            cfg = pipeline_config.load(p)
+            assert cfg.scalars["speaker"] == "S 1"
+            assert cfg.to_flat()["defaults"] == "Orange Presence=0.5"
 
 
 class TestTheBudgetSurvives:
@@ -58,12 +70,17 @@ class TestTheBudgetSurvives:
         assert "--target-steps 25000" in reproduce_command(_args())
 
     def test_derived_repeats_wins_over_the_cli_default(self):
-        cmd = reproduce_command(_args(repeats=1), repeats=20)
-        assert "--repeats 20" in cmd
-        assert "--repeats 1 " not in cmd
+        # repeats is config-only now, so the derived value is written to the generated config
+        assert "repeats = 20" in config_only_settings(_args(repeats=1), repeats=20)
+        assert "--repeats" not in reproduce_command(_args(repeats=1), repeats=20)
 
     def test_falls_back_to_args_when_no_derived_value(self):
-        assert "--repeats 7" in reproduce_command(_args(repeats=7), repeats=None)
+        assert "repeats = 7" in config_only_settings(_args(repeats=7), repeats=None)
+
+    def test_restart_mult_is_in_the_generated_config_when_epochs_is_zero(self):
+        text = config_only_settings(_args(epochs=0, restart_mult=3))
+        assert "restart-mult = 3" in text
+        assert "--restart-mult" not in reproduce_command(_args(epochs=0, restart_mult=3), have_config=False)
 
 
 class TestConfigFormIsPreferred:
@@ -76,8 +93,9 @@ class TestConfigFormIsPreferred:
         assert "--knobs" not in cmd and "--range" not in cmd
 
     def test_expanded_form_used_when_no_config_present(self):
+        # the flags stay, and the config-only settings come from reproduce.config.toml beside the script
         cmd = reproduce_command(_args(config=None), have_config=False)
-        assert "--knobs" in cmd and "--config" not in cmd
+        assert "--knobs" in cmd and "reproduce.config.toml" in cmd
 
 
 @pytest.mark.parametrize("have_config", [True, False])

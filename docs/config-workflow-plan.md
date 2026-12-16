@@ -1,6 +1,6 @@
 # Config workflow: plan (draft, not started)
 
-Status: step 2 done (readers use pipeline_config; open items: two configs with stale `patience` keys, one JCM900 config with invalid TOML). Step 3 next.
+Status: step 3 done (45 flags moved to config or replaced by --stages; reproduce.sh carries config-only settings in reproduce.config.toml). Follow-ups in docs/pipeline-flags-review.md.
 
 ## Problem
 

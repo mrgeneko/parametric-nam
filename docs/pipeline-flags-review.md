@@ -100,3 +100,27 @@ the pipeline accepts on the command line.
 - The stage flags, the gate flags and the renderer flags all change what `run_pipeline` accepts
   on the command line. Each needs a deprecation message that gives the replacement, so an
   existing script fails with a clear reason rather than an unrecognised-argument error.
+
+## Status: step 3 done
+
+- The 45 flags in the decided groups are removed from the command line. Each is a config key
+  (the training, renderer and gate groups) or, for the five stage flags, replaced by
+  `--stages generate,combine,train,release`.
+- Removed flags are refused before argparse, with the replacement in the message
+  (`run_pipeline.REMOVED_FLAGS`, from `pipeline_config.py`). Removed config keys are refused by
+  the loader with the same kind of message (`pipeline_config.REMOVED_KEYS`).
+- A config-only setting has a default in `run_pipeline.CONFIG_ONLY_DEFAULTS`, equal to the flag's
+  old default, so a run that sets nothing behaves as before.
+- `reproduce.sh` for a run made without a config now points at `reproduce.config.toml` beside it,
+  which carries the config-only settings the run used (including the derived `repeats`). Runs
+  made with a config still point at the copied `config.toml`.
+- `--acm-run` stays a command-line flag (an environment setting). `--circuit`, `--amp` and the
+  renderer flags are config keys now.
+
+Known follow-ups (not done in step 3):
+- 14 of the 82 `reproduce.sh` scripts under parametric-nam-models use removed flags, so re-running
+  those 14 fails with the message above. Options: rewrite each to a generated config (mechanical,
+  but changes published scripts), or pin those releases to the commit they were built with.
+- Examples in docs/ still show the removed flags (for example docs/acm-backend.md,
+  docs/scaling-training.md, docs/new-circuit-walkthrough.md, docs/handoff-jcm900-parametric.md).
+  They are examples, not behaviour, and need updating to the config form.

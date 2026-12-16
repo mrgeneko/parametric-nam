@@ -138,7 +138,7 @@ def test_the_cpu_path_does_not_import_torch_before_training():
 
 def pipeline(tmp_path, *extra):
     ws = tmp_path / "ws"
-    return ws, [str(HERE / "run_pipeline.py"), "--workspace", str(ws), "--skip-generate", "--skip-combine",
+    return ws, [str(HERE / "run_pipeline.py"), "--workspace", str(ws), "--stages", "train,release",
                 "--no-inhibit", "--epochs", "2", *extra]
 
 
@@ -166,7 +166,8 @@ def test_whole_cpu_run_from_a_config(tmp_path, monkeypatch, capsys):
     cfg.write_text(f'trainer = "cpu"\npnam_train = "{binary}"\nbatch_size = 8\n')
     ref = tmp_path / "ref.wav"
     ref.write_bytes(b"")
-    ws, cmd = pipeline(tmp_path, "--config", str(cfg), "--film-reference", str(ref), "--skip-gate-check",
+    cfg.write_text(cfg.read_text() + f'film-reference = "{ref}"\n')   # config-only now (no flag)
+    ws, cmd = pipeline(tmp_path, "--config", str(cfg), "--skip-gate-check",
                       "--widths", "4,8")  # the fake trainer writes w4/w8 columns
     monkeypatch.setattr(sys, "argv", cmd)
     real = importlib.util.find_spec
@@ -200,10 +201,11 @@ def test_resumed_run_records_both_segments_in_manifest(tmp_path, monkeypatch, ca
     cfg.write_text(f'trainer = "cpu"\npnam_train = "{binary}"\nbatch_size = 8\n')
     ref = tmp_path / "ref.wav"
     ref.write_bytes(b"")
+    cfg.write_text(cfg.read_text() + f'film-reference = "{ref}"\n')   # config-only now (no flag)
     real = importlib.util.find_spec
     monkeypatch.setattr(importlib.util, "find_spec", lambda n, *a: None if n == "torch" else real(n, *a))
 
-    ws, cmd = pipeline(tmp_path, "--config", str(cfg), "--film-reference", str(ref), "--skip-gate-check",
+    ws, cmd = pipeline(tmp_path, "--config", str(cfg), "--skip-gate-check",
                        "--widths", "4,8")
     monkeypatch.setattr(sys, "argv", cmd)
     rp.main()
@@ -211,7 +213,7 @@ def test_resumed_run_records_both_segments_in_manifest(tmp_path, monkeypatch, ca
     ckpt = ws / "ckpt" / "latest.ckpt"
     ckpt.parent.mkdir(parents=True, exist_ok=True)
     ckpt.write_text("x")
-    ws2, cmd2 = pipeline(tmp_path, "--config", str(cfg), "--film-reference", str(ref), "--skip-gate-check",
+    ws2, cmd2 = pipeline(tmp_path, "--config", str(cfg), "--skip-gate-check",
                          "--widths", "4,8", "--resume", str(ckpt), "--force-workspace")
     monkeypatch.setattr(sys, "argv", cmd2)
     rp.main()

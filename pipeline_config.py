@@ -36,38 +36,63 @@ class ConfigError(ValueError):
 # to CLI_ONLY, and an entry here must be a flag or listed in CONFIG_ONLY.
 CONFIG_KEYS = frozenset({
     # the device and its signal chain
-    "schx", "input", "circuit", "backend", "conv", "amp", "gear_make", "gear_model", "gear_type",
-    "pedal_dir", "module", "probe_node", "maxstep", "oversample", "iterations", "method",
-    "input_upsample", "koren", "nfb_comp", "ot_damp", "ot_snub", "newton_check", "trust_region",
-    "max_crest", "start_rung", "trunc_target", "oracle_check", "no_anchors", "values", "ranges",
-    "knobs", "bounds", "random", "fixed_params", "defaults", "knob_boost", "knob_kind", "steps",
-    "gang", "speaker", "acm_run", "acm_tables", "acm_lead_in", "acm_emitted_lib",
-    "accept_changed_settings", "allow_missing_combos",
-    "capture_order", "capture_hp_hz", "no_capture_chain",
+    "schx", "input", "backend", "conv", "gear_make", "gear_model", "gear_type",
+    "pedal_dir", "module", "probe_node", "maxstep", "oversample", "iterations", "ranges",
+    "knobs", "bounds", "random", "fixed_params", "knob_kind", "steps",
+    "gang", "acm_run", "capture_order", "capture_hp_hz", "no_capture_chain",
     # the dataset and the training recipe
     "widths", "cond_hidden", "steps_per_epoch", "epochs", "batch_size", "crop_len", "lr", "seed",
-    "val_split", "val_passes", "clip_norm", "lora_rank", "mrstft_weight", "repeats",
-    "restart_period", "restart_mult", "restart_max_period", "restart_decay", "stale_cycles",
-    "stale_epochs", "target_steps", "spectral_norm", "per_tier_clip", "mmap", "no_miopen",
+    "restart_period", "target_steps", "spectral_norm", "per_tier_clip", "mmap", "no_miopen",
     "init_from", "resume", "timeout_mult",
     # the gate and the checks
-    "transient_peak", "transient_margin", "skip_transient_check", "film_reference",
-    "skip_film_runaway_check", "skip_gate_check", "require_gate",
+    "skip_gate_check", "require_gate",
     # fleet
     "fleet_workers", "fleet_chunks", "fleet_chunk_size", "inventory",
     # run-control (a run, not the device)
-    "config", "workspace", "force_workspace", "force_generate", "skip_generate", "skip_combine",
-    "skip_train", "release_only", "no_release", "dataset_dir", "nam_output", "checkpoint_dir",
+    "config", "workspace", "force_workspace", "force_generate", "dataset_dir", "nam_output", "checkpoint_dir",
     "release_dir", "log", "trainer", "device", "workers", "pnam_train", "no_inhibit",
 })
 
-# Keys that exist only in a config (no command-line flag). input_level_dbu is a measured input level
-# that overrides the one derived from the schematic. The DOD 250 config sets it; input_level.py
-# documents it, but no code reads it yet, so setting it has no effect today.
-CONFIG_ONLY = frozenset({"input_level_dbu"})
+# Keys that exist only in a config: the command-line flag was removed (see
+# docs/pipeline-flags-review.md). They take their defaults from run_pipeline.CONFIG_ONLY_DEFAULTS.
+CONFIG_ONLY = frozenset({
+    "input_level_dbu",  # accepted, no code reads it yet (input_level.py documents it)
+    "val_split", "val_passes", "clip_norm", "lora_rank", "mrstft_weight", "repeats",
+    "restart_decay", "restart_max_period", "restart_mult", "stale_cycles", "stale_epochs",
+    "speaker", "defaults", "knob_boost", "nfb_comp", "ot_damp", "ot_snub", "koren",
+    "newton_check", "trust_region", "max_crest", "method", "trunc_target", "start_rung",
+    "oracle_check", "acm_tables", "acm_lead_in", "acm_emitted_lib", "no_anchors", "values",
+    "input_upsample", "accept_changed_settings", "amp", "circuit", "transient_margin",
+    "transient_peak", "skip_transient_check", "skip_film_runaway_check", "film_reference",
+    "allow_missing_combos",
+})
 
-# Flags deliberately not settable from a config. Empty until a flag is decided to be CLI-only.
-CLI_ONLY = frozenset()
+# Command-line options that are settable only from the command line (not from a config).
+CLI_ONLY = frozenset({"stages"})
+
+# Config keys that were removed. A config that still sets one is an error that says what to do.
+REMOVED_KEYS = {
+    "skip_generate": "is no longer a config key: pass --stages on the command line (see --help)",
+    "skip_combine": "is no longer a config key: pass --stages on the command line (see --help)",
+    "skip_train": "is no longer a config key: pass --stages on the command line (see --help)",
+    "release_only": "is no longer a config key: pass --stages on the command line (see --help)",
+    "no_release": "is no longer a config key: pass --stages on the command line (see --help)",
+}
+
+# Command-line flags that were removed, with what to use instead. run_pipeline rejects these before
+# parsing, with this message, instead of an unrecognised-argument error.
+_STAGE_HINT = {
+    "--skip-generate": "--stages combine,train,release",
+    "--skip-combine": "--stages generate,train,release",
+    "--skip-train": "--stages generate,combine,release",
+    "--release-only": "--stages release",
+    "--no-release": "--stages generate,combine,train",
+}
+REMOVED_FLAGS = {}
+for _dest, _flags in {"skip_generate": ["--skip-generate"], "skip_combine": ["--skip-combine"], "skip_train": ["--skip-train"], "release_only": ["--release-only"], "no_release": ["--no-release"], "val_split": ["--val-split"], "val_passes": ["--val-passes"], "clip_norm": ["--clip-norm"], "lora_rank": ["--lora-rank"], "mrstft_weight": ["--mrstft-weight"], "repeats": ["--repeats"], "restart_decay": ["--restart-decay"], "restart_max_period": ["--restart-max-period"], "restart_mult": ["--restart-mult"], "stale_cycles": ["--stale-cycles"], "stale_epochs": ["--stale-epochs"], "speaker": ["--speaker"], "defaults": ["--defaults"], "knob_boost": ["--knob-boost"], "nfb_comp": ["--nfb-comp"], "ot_damp": ["--ot-damp"], "ot_snub": ["--ot-snub"], "koren": ["--koren"], "newton_check": ["--newton-check"], "trust_region": ["--trust-region"], "max_crest": ["--max-crest"], "method": ["--method"], "trunc_target": ["--trunc-target"], "start_rung": ["--start-rung"], "oracle_check": ["--oracle-check"], "acm_tables": ["--acm-tables"], "acm_lead_in": ["--acm-lead-in"], "acm_emitted_lib": ["--acm-emitted-lib"], "no_anchors": ["--no-anchors"], "values": ["--values"], "input_upsample": ["--input-upsample"], "accept_changed_settings": ["--accept-changed-settings"], "amp": ["--amp"], "circuit": ["--circuit"], "transient_margin": ["--transient-margin"], "transient_peak": ["--transient-peak"], "skip_transient_check": ["--skip-transient-check"], "skip_film_runaway_check": ["--skip-film-runaway-check"], "film_reference": ["--film-reference"], "allow_missing_combos": ["--allow-missing-combos"]}.items():
+    for _f in _flags:
+        REMOVED_FLAGS[_f] = (f"use {_STAGE_HINT[_f]}" if _f in _STAGE_HINT else
+                             f"set `{_dest}` in the device's config.toml (it is no longer a command-line option)")
 
 
 def valid_keys() -> frozenset:
@@ -149,6 +174,8 @@ def load(path) -> PipelineConfig:
         dest = key.replace("-", "_")
         if dest == "knobs":
             raise ConfigError(f"{path}: `{key}` is not a scalar: list the knobs in a [knobs] table")
+        if dest in REMOVED_KEYS:
+            raise ConfigError(f"{path}: `{key}` {REMOVED_KEYS[dest]}")
         if dest not in valid:
             near = difflib.get_close_matches(dest, sorted(valid), n=1)
             hint = f" (did you mean `{near[0].replace('_', '-')}`?)" if near else ""

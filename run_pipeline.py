@@ -499,6 +499,50 @@ def _derive_repeats(steps_per_epoch, n_combos, batch_size, val_split, fh=None):
     return repeats, math.ceil(n_combos * repeats * (1 - val_split) / batch_size)
 
 
+def _toml_scalar(v):
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    return json.dumps(str(v))   # a TOML basic string (paths and text)
+
+
+def config_only_settings(args, repeats=None) -> str:
+    """The config-only settings this run used, as a config.toml. A run made without a config file
+    still needs these to reproduce, and their flags are gone, so reproduce.sh points at this file.
+    `repeats` is the DERIVED value (see main), which is what the run trained with."""
+    import pipeline_config
+    lines, tables = [], []
+    for key in sorted(pipeline_config.CONFIG_ONLY):
+        if key == "input_level_dbu":
+            continue   # no code reads it, and a run never set it from the command line
+        v = repeats if (key == "repeats" and repeats is not None) else getattr(args, key, None)
+        if v is None:
+            continue
+        if key == "film_reference":
+            v = portable(v)   # a path: written relative to the environment, as the other paths are
+        if key in ("defaults", "knob_boost"):
+            # kept as 'name=value,...' text for the flags; written back as a table
+            entries = []
+            for item in str(v).split(","):
+                if "=" in item:
+                    name, val = item.split("=", 1)
+                    try:
+                        val = float(val)
+                    except ValueError:
+                        val = val.strip()
+                    entries.append(f"{json.dumps(name.strip())} = {_toml_scalar(val)}")
+            if entries:
+                tables.append((key.replace("_", "-"), entries))
+            continue
+        lines.append(f"{key.replace('_', '-')} = {_toml_scalar(v)}")
+    out = ["# Settings a run made without a config file used (they have no command-line flag).",
+           "# reproduce.sh reads this file. Written by run_pipeline.py."] + lines
+    for name, entries in tables:
+        out += ["", f"[{name}]"] + entries
+    return "\n".join(out) + "\n"
+
+
 def reproduce_command(args, repeats=None, have_config=False):
     """Reconstruct a one-shot run_pipeline.py command from parsed args.
 
@@ -532,6 +576,8 @@ def reproduce_command(args, repeats=None, have_config=False):
             *extra,
         ])
     c = ['HIP_VISIBLE_DEVICES=0 "$PY" run_pipeline.py \\',
+         # the settings that are config-only (no flag) travel in this file, written beside this script
+         '    --config         "$(cd "$(dirname "$0")" && pwd)/reproduce.config.toml" \\',
          f'    --dataset-dir    "{portable(args.dataset_dir)}" \\',
          f'    --nam-output     "{portable(args.nam_output)}" \\',
          f'    --checkpoint-dir "{portable(args.checkpoint_dir)}" \\',
@@ -541,53 +587,32 @@ def reproduce_command(args, repeats=None, have_config=False):
     if trainer == "cpu" and getattr(args, "pnam_train", None):
         c.append(f'    --pnam-train "{portable(args.pnam_train)}" \\')
     if args.schx:          c.append(f'    --schx "{portable(args.schx)}" \\')
-    if args.circuit:       c.append(f'    --circuit "{args.circuit}" \\')
     # QUOTED: knob names routinely contain spaces ("OR Gain", "Or Master"), so an
     # unquoted list makes bash split one flag into five. Every published bundle with a
     # spaced knob name carries this broken line; the --range lines below were already quoted.
-    if args.knobs:         c.append(f'    --knobs "{args.knobs}" \\')
     if args.oversample != "2": c.append(f'    --oversample {args.oversample} \\')
     if getattr(args, "iterations", 256) != 256: c.append(f'    --iterations {args.iterations} \\')
-    if getattr(args, "trust_region", 0.0): c.append(f'    --trust-region {args.trust_region:g} \\')
-    if getattr(args, "newton_check", "fail") != "fail": c.append(f'    --newton-check {args.newton_check} \\')
-    if args.trunc_target is not None: c.append(f'    --trunc-target {args.trunc_target} \\')
     if getattr(args, "acm_run", None): c.append(f'    --acm-run "{portable(args.acm_run)}" \\')
-    if getattr(args, "acm_lead_in", None) is not None: c.append(f'    --acm-lead-in {args.acm_lead_in:g} \\')
-    if getattr(args, "acm_tables", None): c.append(f'    --acm-tables {args.acm_tables} \\')
-    if getattr(args, "acm_emitted_lib", None): c.append(f'    --acm-emitted-lib "{portable(args.acm_emitted_lib)}" \\')
+    if args.knobs:         c.append(f'    --knobs "{args.knobs}" \\')
     if args.random:        c.append(f'    --random {args.random} \\')
-    if args.no_anchors:    c.append('    --no-anchors \\')
-    if getattr(args, "koren", False): c.append('    --koren \\')
-    if getattr(args, "ot_damp", "47k") != "47k": c.append(f'    --ot-damp {args.ot_damp} \\')
-    if getattr(args, "ot_snub", "10n") != "10n": c.append(f'    --ot-snub {args.ot_snub} \\')
-    if getattr(args, "nfb_comp", None): c.append(f'    --nfb-comp {args.nfb_comp} \\')
-    if getattr(args, "method", ""): c.append(f'    --method {args.method} \\')
-    if getattr(args, "input_upsample", 0): c.append(f'    --input-upsample {args.input_upsample} \\')
-    if args.max_crest != 50.0: c.append(f'    --max-crest {args.max_crest:g} \\')
-    if args.values:        c.append(f'    --values "{args.values}" \\')
     for r in (args.ranges or []):  c.append(f'    --range "{r}" \\')
     for b in (args.bounds or []):  c.append(f'    --bounds "{b}" \\')
     for g in (args.gang or []):    c.append(f'    --gang "{g}" \\')
     for s in (args.steps or []):   c.append(f'    --steps "{s}" \\')
     if args.fixed_params:  c.append(f'    --fixed-params "{args.fixed_params}" \\')
-    if getattr(args, "defaults", None): c.append(f'    --defaults "{args.defaults}" \\')
-    if args.speaker:       c.append(f'    --speaker "{args.speaker}" \\')
     if args.input:         c.append(f'    --input "{portable(args.input)}" \\')
     if args.widths:        c.append(f'    --widths {args.widths} \\')
     if not args.mmap:      c.append('    --no-mmap \\')
-    if getattr(args, "knob_boost", None): c.append(f'    --knob-boost "{args.knob_boost}" \\')
     if getattr(args, "per_tier_clip", False): c.append('    --per-tier-clip \\')
     if getattr(args, "no_miopen", False): c.append('    --no-miopen \\')
-    if getattr(args, "clip_norm", 1.0) != 1.0: c.append(f'    --clip-norm {args.clip_norm} \\')
     epochs_part = f'--epochs {args.epochs}'
     if args.epochs == 0:
-        epochs_part += f' --restart-period {args.restart_period} --restart-mult {args.restart_mult}'
-        if getattr(args, "restart_max_period", None) is not None:
-            epochs_part += f' --restart-max-period {args.restart_max_period}'
+        # restart-mult and restart-max-period are config-only now: the generated config carries them
+        epochs_part += f' --restart-period {args.restart_period}'
     if getattr(args, "target_steps", 0):
         c.append(f'    --target-steps {args.target_steps} \\')
-    eff_repeats = args.repeats if repeats is None else repeats
-    c.append(f'    --repeats {eff_repeats} {epochs_part} '
+    # repeats is config-only now: the generated config carries the derived value
+    c.append(f'    {epochs_part} '
              f'--crop-len {args.crop_len} --batch-size {args.batch_size} --lr {args.lr}')
     return "\n".join(c)
 
@@ -795,6 +820,10 @@ Run `./reproduce.sh`.
             log(f"  WARNING: could not copy config.toml ({e}); "
                 f"reproduce.sh will fall back to expanded flags", fh)
 
+    if not have_config:
+        (release_dir / "reproduce.config.toml").write_text(config_only_settings(args, repeats))
+        log("  + reproduce.config.toml (config-only settings this run used)", fh)
+
     repro = f"""#!/usr/bin/env bash
 # Replicate this model (generate dataset + train). Auto-generated.
 set -euo pipefail
@@ -938,6 +967,34 @@ def build_train_cmd(args, dataset_dir, epochs, steps_per_epoch_arg):
 # main
 # ---------------------------------------------------------------------------
 
+# Defaults for the settings that are config-only (their command-line flags were removed; see
+# docs/pipeline-flags-review.md). Each equals the default the flag had, so a run that sets nothing
+# behaves exactly as it did. A config value overrides these.
+CONFIG_ONLY_DEFAULTS = {
+    "val_split": 0.05, "val_passes": 4, "clip_norm": 1.0, "lora_rank": 0, "mrstft_weight": 0.1,
+    "repeats": 1, "restart_decay": 0.97, "restart_max_period": None, "restart_mult": 2,
+    "stale_cycles": None, "stale_epochs": None, "speaker": None, "defaults": None, "knob_boost": None,
+    "nfb_comp": None, "ot_damp": "47k", "ot_snub": "10n", "koren": False, "newton_check": "fail",
+    "trust_region": 0.0, "max_crest": 50.0, "method": "", "trunc_target": None, "start_rung": 0,
+    "oracle_check": 0, "acm_tables": None, "acm_lead_in": None, "acm_emitted_lib": None,
+    "no_anchors": False, "values": None, "input_upsample": 0, "accept_changed_settings": False,
+    "amp": "off", "circuit": None,
+    "transient_margin": 1.0, "transient_peak": None, "skip_transient_check": False,
+    "skip_film_runaway_check": False, "film_reference": HERE / "reference" / "film_runaway_reference.wav",
+    "allow_missing_combos": False,
+}
+
+
+def reject_removed_flags(argv):
+    """Refuse a command-line flag that was removed, with what to use instead. Before argparse, so
+    the user gets the replacement rather than 'unrecognized arguments'."""
+    import pipeline_config
+    for tok in argv:
+        flag = tok.split("=", 1)[0]
+        if flag in pipeline_config.REMOVED_FLAGS:
+            sys.exit(f"run_pipeline.py: {flag} was removed: {pipeline_config.REMOVED_FLAGS[flag]}")
+
+
 def build_parser():
     """The command-line parser. Shared with pipeline_config.py, which takes its set of valid
     config keys from this parser, so a key the pipeline accepts is always a key a config can set."""
@@ -976,19 +1033,12 @@ def build_parser():
                         "config, overwriting it")
     g.add_argument("--force-generate", action="store_true",
                    help="Re-run generation even if outputs.npy already exists")
-    g.add_argument("--accept-changed-settings", action="store_true",
-                   help="Forwarded to gen_dataset_from_schx.py: resume, or reuse outputs.npy, although the settings differ")
-    g.add_argument("--skip-generate",  action="store_true")
-    g.add_argument("--skip-combine",   action="store_true")
-    g.add_argument("--skip-train",     action="store_true")
-    g.add_argument("--release-only",   action="store_true",
-                   help="Skip generate/combine/train entirely and just (re)build the release "
-                        "folder from what's already at --checkpoint-dir/--nam-output. For "
-                        "rebuilding after a release-step-only bug fix, without re-training.")
+    g.add_argument("--stages", default="generate,combine,train,release", metavar="STAGES",
+                   help="which stages to run, comma-separated: generate, combine, train, release. "
+                        "Default: all four. Replaces --skip-generate/--skip-combine/--skip-train/"
+                        "--release-only/--no-release (rejected with the new form).")
     g.add_argument("--release-dir",    type=Path, default=None,
                    help="Durable release folder (default: <nam-output>_release)")
-    g.add_argument("--no-release",     action="store_true",
-                   help="Skip building the release folder after training")
     g.add_argument("--no-inhibit", "--no-caffeinate", dest="no_inhibit",
                    action="store_true",
                    help="Don't hold a sleep inhibitor for the run "
@@ -998,24 +1048,13 @@ def build_parser():
     # --- generation (gen_dataset_from_schx.py) ---
     g = ap.add_argument_group("generation")
     g.add_argument("--backend",      choices=["cpp", "livespice", "acm", "ngspice", "ngspice-deck"], default="livespice")
-    g.add_argument("--koren",        action="store_true",
-                   help="ngspice: Koren triode model (softer, for stiff amps)")
-    g.add_argument("--ot-damp",      default="47k", help="ngspice: OT plate-to-plate damper R")
-    g.add_argument("--ot-snub",      default="10n", help="ngspice: OT snubber C")
-    g.add_argument("--nfb-comp",     default=None, help="ngspice: NFB compensation cap NODE=value")
     g.add_argument("--conv",         default="",
                    help="ngspice: device-model convergence/fidelity overrides key=val,... "
                         "(diode_cjo/diode_tt/bjt_*/jfet_*/tmax/klu; e.g. bjt_vaf=102.207,"
                         "bjt_rb=173.312 for a real datasheet-fitted transistor). Forwarded to "
                         "gen_dataset_from_schx.py -- see its own --conv help.")
-    g.add_argument("--method",       default="", choices=["", "trap", "gear"],
-                   help="ngspice: integration method. Auto-set per-circuit if omitted.")
-    g.add_argument("--input-upsample", type=int, default=0,
-                   help="ngspice: upsample input audio N-fold before the filesource write "
-                        "(fixes near-Nyquist solver non-convergence). Auto-set per-circuit if omitted.")
     g.add_argument("--schx",         type=Path, help="Path to .schx (livespice, ngspice, acm; acm also: .acmod, or .cir/.asc with its .acmod; optional "
                    "metadata-only for ngspice-deck -- see gen_dataset_from_schx.py's --schx help)")
-    g.add_argument("--circuit",      help="Circuit name (cpp)")
     g.add_argument("--gear-make",    default="", help="Gear manufacturer, written into the exported .nam's metadata "
                    "(forwarded to gen_dataset_from_schx.py; falls back to the circuit name).")
     g.add_argument("--gear-model",   default="", help="Gear model name, written into the exported .nam's metadata "
@@ -1039,57 +1078,24 @@ def build_parser():
     g.add_argument("--knobs",        help="Comma-separated knob names")
     g.add_argument("--input",        type=Path, help="Input sweep WAV")
     g.add_argument("--workers",      type=int,  default=os.cpu_count())
-    g.add_argument("--values",       help="Default sweep values for all knobs")
     g.add_argument("--range",        action="append", metavar="KNOB=v1,v2,...",
                    dest="ranges",    help="Per-knob value list (repeatable)")
     g.add_argument("--iterations",   type=int, default=256,
                    help="livespice Newton iteration cap for every retry rung (default 256). Forwarded to "
                         "gen_dataset_from_schx.py --iterations; settable per device as `iterations` in a config.")
-    g.add_argument("--oracle-check", type=int, default=0, dest="oracle_check", metavar="N",
-                   help="after combining, re-render N combinations of the dataset with an independent renderer (livespice-cli) and record the "
-                        "ESR in the dataset's config.json (renderer.esr_vs_oracle); see oracle_check.py. 0 = off (default).")
     g.add_argument("--acm-run", type=Path, default=None, dest="acm_run", metavar="PATH",
                    help="acm: the acm_run-compatible renderer (default: $ACM_RUN, then acm_run on PATH). Forwarded to gen_dataset_from_schx.py "
                         "--acm-run and exported as $ACM_RUN for the coverage and sizing steps; settable per device as `acm_run` in a config.")
-    g.add_argument("--acm-lead-in", type=float, default=None, dest="acm_lead_in", metavar="S",
-                   help="acm: seconds of silence run through the circuit before the input (default 6, 0 = cold start); settable as `acm_lead_in`.")
-    g.add_argument("--acm-tables", choices=["on", "off"], default=None, dest="acm_tables",
-                   help="acm: tabulated tube characteristics (default on); settable as `acm_tables`.")
-    g.add_argument("--acm-emitted-lib", type=Path, default=None, dest="acm_emitted_lib", metavar="PATH",
-                   help="acm: a shared library (or directory of them) of emitted solver tables for acm_run (default: $ACM_EMITTED_LIB). Circuits "
-                        "with a matching table render 1.3-1.4x faster; others, and renderers without --tables-lib, run as before. Forwarded to "
-                        "gen_dataset_from_schx.py and exported as $ACM_EMITTED_LIB for the probe steps; settable as `acm_emitted_lib`. Fleet workers use their own $ACM_EMITTED_LIB.")
-    g.add_argument("--trust-region", type=float, default=0.0, dest="trust_region", metavar="V",
-                   help="livespice: limit each Newton step to a norm of V volts (default 0 = off). Circuit-specific; forwarded to "
-                        "gen_dataset_from_schx.py --trust-region; settable per device as `trust_region` in a config.")
-    g.add_argument("--newton-check", choices=["off", "warn", "fail"], default="fail", dest="newton_check",
-                   help="livespice: what to do with livespice_cli's unconverged-solve report (default fail). Forwarded to "
-                        "gen_dataset_from_schx.py --newton-check; settable per device as `newton_check` in a config.")
     g.add_argument("--oversample",   type=str, default="2",
                    help="oversampling factor, or 'auto' to measure the truncation-error-minimizing "
                         "value per circuit (ngspice and livespice both supported -- see "
                         "gen_dataset_from_schx.py --oversample auto). Default 2; high-gain amps need more "
                         "for stability, e.g. the stiff amp head's Lead full circuit = 32.")
-    g.add_argument("--trunc-target", type=float, default=None,
-                   help="with --oversample auto: the truncation ESR to get under (default 1e-3)")
     g.add_argument("--random",       type=int, metavar="N",
                    help="N random combinations instead of a grid (for high knob counts)")
     g.add_argument("--bounds",       action="append", metavar="KNOB=lo,hi",
                    dest="bounds", help="Per-knob sample range under --random (repeatable)")
-    g.add_argument("--no-anchors",   action="store_true",
-                   help="Under --random, skip the boundary/corner anchor points")
-    g.add_argument("--max-crest",    type=float, default=50.0,
-                   help="Fail combos whose output crest factor exceeds this "
-                        "(catches numerical divergence; 0 disables)")
     _cc_add_cli_args(g)
-    g.add_argument("--start-rung",   type=int, default=0,
-                   help="Skip straight to this solver-retry rung for every combination with no "
-                        "rung memory yet, instead of always starting at rung 0. See "
-                        "gen_dataset_from_schx.py --start-rung's help for when this is worth it.")
-    g.add_argument("--allow-missing-combos", action="store_true",
-                   help="Proceed to combine/train even if some combinations failed to "
-                        "generate. Default is to stop -- a convergence failure can "
-                        "indicate a real circuit/solver issue, not just bad luck.")
     g.add_argument("--gang",         action="append", metavar="KNOB=Name1,Name2,...")
     g.add_argument("--steps",        action="append", metavar="KNOB=N")
     g.add_argument("--fixed-params", help="Fixed k=v,... for every combination")
@@ -1105,17 +1111,6 @@ def build_parser():
                         "per-circuit via `timeout-mult = N` in --config once measured, rather "
                         "than discovering it from a failed run and re-running with the flag. "
                         "Forwarded to gen_dataset_from_schx.py.")
-    g.add_argument("--skip-transient-check", action="store_true",
-                   help="Skip gen_dataset_from_schx.py's pre-generation transient/saturation coverage "
-                        "gate -- see internal engineering notes. Forwarded to gen_dataset_from_schx.py.")
-    g.add_argument("--transient-peak", type=float, default=None,
-                   help="Excitation's transient-segment peak, volts (auto from <input>.recipe.json "
-                        "if omitted). Forwarded to gen_dataset_from_schx.py.")
-    g.add_argument("--transient-margin", type=float, default=1.0,
-                   help="Transient check margin (default: %(default)s). Forwarded to gen_dataset_from_schx.py.")
-    g.add_argument("--defaults", help="Per-knob baked-tone default k=v,... (in trained units); "
-                   "recorded in the .nam so a no-args bake uses the circuit's real default")
-    g.add_argument("--speaker",      help="Speaker name (e.g. S1)")
 
     # --- training (param_train.py) ---
     g = ap.add_argument_group("training")
@@ -1123,51 +1118,9 @@ def build_parser():
                    help="Training epochs, or 0 = open-ended (run until touch <ckpt>/STOP)")
     g.add_argument("--restart-period", type=int,   default=50,
                    help="Open-ended SGDR restart period in epochs")
-    g.add_argument("--restart-mult",   type=int,   default=2,
-                   help="Open-ended SGDR period multiplier per restart. Always forwarded to "
-                        "param_train.py (unlike --restart-max-period/--stale-cycles below, "
-                        "which are only forwarded when explicit) -- so this default must be "
-                        "kept in sync with param_train.py's own default by hand; see that "
-                        "flag's help there for the full rationale/caveats behind 2 "
-                        "(changed from 1 on 2026-09-20).")
-    g.add_argument("--restart-max-period", type=int, default=None,
-                   help="Open-ended SGDR cycle-length ceiling in epochs, forwarded to "
-                        "param_train.py. Pass 0 to opt out of its default cap (1200) and get "
-                        "uncapped geometric growth. Deliberately default=None rather than "
-                        "mirroring 1200 here: param_train.py's default is the single source of "
-                        "truth, including its auto-disable when --restart-period is itself >= "
-                        "the ceiling, and duplicating the number in two files is how those two "
-                        "drift apart. Only forwarded when explicitly passed. See param_train.py "
-                        "--help for why the cap exists and why 1200.")
-    g.add_argument("--restart-decay", type=float, default=0.97,
-                   help="Open-ended SGDR restart-ceiling decay, forwarded to param_train.py "
-                        "(whose own default this mirrors). Was NOT forwarded at all before "
-                        "2026-09-04, so a pipeline run silently took param_train's default and "
-                        "there was no way to express a different one short of calling "
-                        "param_train.py directly -- which loses this script's post-training "
-                        "FiLM-runaway scan and release packaging. See param_train.py --help for "
-                        "why the default is 0.97 rather than 1.0.")
-    g.add_argument("--stale-cycles",   type=int,   default=None,
-                   help="Open-ended auto-stop: stop after this many consecutive SGDR cycles "
-                        "with no new best on any tier (0 = disabled). Default=None and "
-                        "forwarded ONLY when explicitly passed: since 2026-09-16 param_train.py "
-                        "picks this per-run (0 when the cycle cap is active, 3 when not), and "
-                        "a default mirrored here would override that and silently restore the "
-                        "rule the flip exists to retire -- it would have stopped 14 of 41 real "
-                        "runs early, one of them forfeiting a 2.615x better model. See "
-                        "param_train.py --help for --stale-epochs.")
-    g.add_argument("--stale-epochs",   type=int,   default=None,
-                   help="Open-ended auto-stop: stop after this many consecutive epochs with no "
-                        "new best on any tier (0 = disabled). This is param_train.py's default "
-                        "plateau rule when the cycle cap is active. Same default=None "
-                        "pass-through rule as --stale-cycles: param_train.py's own default is a "
-                        "flat 750 (since 2026-09-20, was 1500), and duplicating that constant "
-                        "here is how the two drift apart.")
     g.add_argument("--batch-size",     type=int,   default=16)
     g.add_argument("--lr",             type=float, default=3e-4)
     g.add_argument("--crop-len",       type=int,   default=44100)
-    g.add_argument("--repeats",        type=int,   default=1)
-    g.add_argument("--mrstft-weight",  type=float, default=0.1)
     g.add_argument("--widths",         type=str,   default=None,
                    help="Slimmable channel widths, e.g. '3,4,8' (default 4,8)")
     g.add_argument("--mmap",           action="store_true", default=True,
@@ -1227,26 +1180,7 @@ def build_parser():
                    help="fleet mode: distribute_pull.py's own --chunk-size (per-item dispatch "
                         "when 1 -- see per-item-sharding-proposal.md). Default: the legacy "
                         "--chunks-based path, unchanged, same as distribute_pull.py itself.")
-    g.add_argument("--film-reference", type=Path, default=HERE / "reference" / "film_runaway_reference.wav",
-                   help="a reference WAV, distinct from the training excitation, used ONLY for the "
-                        "post-training FiLM/LeakyReLU runaway scan (scan_film_runaway.py). Default: the bundled "
-                        "synthesized clip reference/film_runaway_reference.wav (built by build_film_reference.py), "
-                        "so no licensed capture is needed. A real recording works too; what matters is varied, "
-                        "hard transient dynamics. To skip the check, pass --skip-film-runaway-check. This check is not "
-                        "derivable from the training excitation, which is the gap that let two published "
-                        "models ship with an 80-260x runaway nobody had checked for.")
-    g.add_argument("--skip-film-runaway-check", action="store_true",
-                   help="skip the post-training FiLM-runaway scan even when --film-reference is set")
     g.add_argument("--seed",           type=int,   default=42)
-    g.add_argument("--val-split",      type=float, default=0.05,
-                   help="Val fraction (was 0.1 -- see param_train.py --help for why 0.05)")
-    g.add_argument("--amp",            choices=["off", "fp16", "bf16"], default="off",
-                   help="Mixed-precision training forward (default: off, i.e. fp32 -- bf16/"
-                        "fp16 give ~2x throughput on MPS but bf16's reduced mantissa was found "
-                        "to mask further ESR improvement once a run nears convergence, "
-                        "separate from the fp16-overflow/nan issue it was chosen to fix -- see "
-                        "param_train.py --help). Forwarded to param_train.py; pass --amp bf16 "
-                        "or fp16 to opt into mixed precision.")
     g.add_argument("--trainer",        choices=["torch", "cpu"], default="cpu",
                    help="cpu (default): pnam-train, the standalone C++ CPU trainer. It writes .ckpt checkpoints and "
                         "writes no per-combination ESR. A run it cannot do is refused before anything starts, and "
@@ -1264,31 +1198,13 @@ def build_parser():
                         "separately instead of one joint call over every tier combined "
                         "(default off, matches NAM's own PackedLightningModule -- see "
                         "param_train.py --help). Forwarded to param_train.py.")
-    g.add_argument("--clip-norm",      type=float, default=1.0,
-                   help="Gradient clip norm, joint or per-tier depending on "
-                        "--per-tier-clip (default: %(default)s). Forwarded to param_train.py.")
     g.add_argument("--init-from",      type=Path,  default=None,
                    help="Weights-only warm start from a previous run's best.pt (fresh "
                         "optimizer/schedule/bests). Forwarded to param_train.py.")
-    g.add_argument("--val-passes",     type=int,   default=4,
-                   help="Repeat the full validation pass this many times per epoch and average "
-                        "-- reduces noise in reported val_esr and best-checkpoint selection. "
-                        "Forwarded to param_train.py.")
-    g.add_argument("--knob-boost",     type=str,   default=None,
-                   help="Per-knob FiLM gradient boost: NAME=mult,NAME2=mult2,... (e.g. "
-                        "'Drive=3.0'). For a knob whose audible effect is small relative "
-                        "to others, so a capacity-limited tier doesn't learn to ignore "
-                        "it. Forwarded to param_train.py; also settable per-circuit via "
-                        "a [knob-boost] table in --config. Generic over any knob name.")
     g.add_argument("--spectral-norm",  action="store_true",
                    help="Lipschitz-bound every A2Layer's conv/mixin/l1x1 -- see "
                         "internal engineering notes ('A2'). Default off. "
                         "Forwarded to param_train.py.")
-    g.add_argument("--lora-rank",      type=int,   default=0,
-                   help="Low-rank ('LoRA-style') additive weight update on every A2Layer's "
-                        "l1x1, alongside FiLM. DISABLED 2026-08-27 -- has not paid off on "
-                        "shipped ESR; see the README's 'LoRA-style knob conditioning' status "
-                        "note. Set PARAMETRIC_NAM_ALLOW_LORA=1 to override for an ablation.")
     g.add_argument("--cond-hidden",    type=int,   default=None,
                    help="Hidden units of the knob-conditioning encoder MLP placed before every FiLM "
                         "layer. Default: 8 for 3+ knobs, off (0) below that; 0 forces it off. Exports as "
@@ -1297,17 +1213,22 @@ def build_parser():
 
     # Load --config (if any) into defaults BEFORE parsing, so CLI flags override it.
     _pre = argparse.ArgumentParser(add_help=False)
+    ap.set_defaults(**CONFIG_ONLY_DEFAULTS)
+    ap._config_keys = set()   # the keys the config file set (main() uses them to tell explicit values)
     _pre.add_argument("--config", type=Path)
     _cfg_ns, _ = _pre.parse_known_args()
     if _cfg_ns.config is not None:
         if not _cfg_ns.config.exists():
             ap.error(f"--config not found: {_cfg_ns.config}")
-        ap.set_defaults(**load_config(_cfg_ns.config))
+        flat = load_config(_cfg_ns.config)
+        ap.set_defaults(**flat)
+        ap._config_keys = set(flat)
 
     return ap
 
 
 def main():
+    reject_removed_flags(sys.argv[1:])
     ap = build_parser()
     args = ap.parse_args()
     # Bound unconditionally so every downstream reader has a value. It is REASSIGNED below
@@ -1324,15 +1245,22 @@ def main():
                  "README's 'LoRA-style knob conditioning' status note). Prefer widening a "
                  "tier. Set PARAMETRIC_NAM_ALLOW_LORA=1 to override for an ablation.")
 
-    if args.release_only:
-        args.skip_generate = args.skip_combine = args.skip_train = True
+    # --stages picks the stages to run. The pipeline below reads its skip flags, derived here.
+    stages = {x.strip() for x in args.stages.split(",") if x.strip()}
+    unknown = stages - {"generate", "combine", "train", "release"}
+    if unknown:
+        ap.error(f"--stages: unknown stage(s) {sorted(unknown)}; choose from generate, combine, train, release")
+    args.skip_generate = "generate" not in stages
+    args.skip_combine = "combine" not in stages
+    args.skip_train = "train" not in stages
+    args.no_release = "release" not in stages
 
     # Did the USER pass --epochs / --repeats on the command line, or did they merely come from the
     # config's defaults? target-steps derives both, but an explicit flag must always win over a
     # derivation -- otherwise you cannot override it, and a silently-ignored flag is worse than none.
     _cli = set(sys.argv[1:])
     args.epochs_explicit  = any(a == "--epochs"  or a.startswith("--epochs=")  for a in _cli)
-    args.repeats_explicit = any(a == "--repeats" or a.startswith("--repeats=") for a in _cli)
+    args.repeats_explicit = "repeats" in ap._config_keys   # --repeats is config-only now
     args.trainer_explicit = any(a == "--trainer" or a.startswith("--trainer=") for a in _cli)
 
     # Everything the CPU trainer cannot do is refused here, before any dataset work.
@@ -1783,7 +1711,7 @@ def main():
         # ------------------------------------------------------------------
         # Release folder (durable copy of models + provenance)
         # ------------------------------------------------------------------
-        # Outside the `skip_train` gate so --release-only (or a plain re-run after training
+        # Outside the `skip_train` gate so --stages release (or a plain re-run after training
         # already finished) can rebuild the release folder without re-training — e.g. after
         # fixing a bug in build_release() itself, which used to require burning another full
         # training run just to re-reach this step.

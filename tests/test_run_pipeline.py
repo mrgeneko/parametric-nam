@@ -638,6 +638,6 @@ def test_cpu_refuses_a_gpu_run_and_names_the_way_out(tmp_path):
 
 def test_explicit_torch_is_not_refused_by_the_cpu_check(tmp_path):
     r = _run_pipeline("--workspace", str(tmp_path / "ws"), "--trainer", "torch", "--device", "cuda",
-                      "--skip-generate", "--skip-combine", "--skip-train")
+                      "--stages", "release")
     assert "cannot do this run" not in r.stderr
     assert r.returncode == 0
