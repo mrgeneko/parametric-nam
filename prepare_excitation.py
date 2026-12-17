@@ -570,10 +570,10 @@ def _setup(args):
             _cfg = cfg if args.config else {}
             steps, speaker = acm_steps(_cfg.get("steps"), knob_ranges), _cfg.get("speaker")
             backend = AcmBackend(schx, oversample=oversample, iterations=args.iterations, steps=steps, speaker=speaker)
-            identity = Path(schx).read_bytes() + Path(schx).with_suffix(".acmod").read_bytes()
-            cache_extra = (f"backend=acm|steps={sorted(steps.items())}|speaker={speaker}|os={oversample}|it={args.iterations}|maxv={args.peak_max_v}"
-                           f"|minv={args.min_start_v}|startv={args.sweep_start_v}"
-                           f"|solver={solver_identity('acm')}") + cache_tag(_capture)
+            from check_transient_coverage import acm_onset_cache_parts
+            identity, cache_extra = acm_onset_cache_parts(
+                schx, oversample, args.iterations, args.peak_max_v, args.min_start_v,
+                args.sweep_start_v, steps=steps, speaker=speaker, capture=_capture)
         else:
             backend = LiveSpiceBackend(schx, oversample=oversample, iterations=args.iterations)
             identity = Path(schx).read_bytes()

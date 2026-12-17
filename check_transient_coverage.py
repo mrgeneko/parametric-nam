@@ -303,6 +303,21 @@ def _transient_peak_from_recipe(input_wav: Path) -> "float | None":
         return None
 
 
+def acm_onset_cache_parts(schx, oversample, iterations, peak_max_v, min_start_v, start_v,
+                          steps=None, speaker=None, capture=None):
+    """(identity, cache_extra) for the ACM saturation-onset cache. ONE definition, used by the
+    transient check AND by prepare_excitation.py's worst-case sizing. Both used to build this
+    key separately, in different field orders and with different solver-identity functions, so
+    the same corner's onset hashed to two different cache files and was rendered twice in one
+    gate run. Change the key here and both sides follow."""
+    from prepare_excitation import solver_identity
+    identity = Path(schx).read_bytes() + Path(schx).with_suffix(".acmod").read_bytes()
+    cache_extra = (f"backend=acm|steps={sorted((steps or {}).items())}|speaker={speaker}"
+                   f"|os={oversample}|it={iterations}|maxv={peak_max_v}|minv={min_start_v}"
+                   f"|startv={start_v}|solver={solver_identity('acm')}") + cache_tag(capture)
+    return identity, cache_extra
+
+
 def _check_corners(backend, identity: bytes, cache_extra: str, knob_ranges: dict, fixed: dict,
                     transient_peak: float, label: str, margin: float = 1.0,
                     peak_max_v: float = 40.0, no_cache: bool = False, quiet: bool = False,
@@ -514,12 +529,10 @@ def check_coverage_acm(schx: str, knob_ranges: dict, fixed: dict, oversample: in
     of the solver the dataset is rendered with, and the probes cost a fraction of livespice's."""
     from render_backends import require_current_acm_circuit
     require_current_acm_circuit(schx)
-    from render_backends import acm_solver_identity
     backend = AcmBackend(schx, oversample=oversample, iterations=iterations, steps=steps, speaker=speaker)
-    identity = Path(schx).read_bytes() + Path(schx).with_suffix(".acmod").read_bytes()
-    cache_extra = (f"backend=acm|os={oversample}|it={iterations}|maxv={peak_max_v}|minv={min_start_v}"
-                   f"|startv={start_v}|solver={acm_solver_identity()}"
-                   f"|steps={sorted((steps or {}).items())}|speaker={speaker}") + cache_tag(capture)
+    identity, cache_extra = acm_onset_cache_parts(schx, oversample, iterations, peak_max_v,
+                                                  min_start_v, start_v, steps=steps,
+                                                  speaker=speaker, capture=capture)
     return _check_corners(backend, identity, cache_extra, knob_ranges, fixed, transient_peak,
                            capture=capture, min_start_v=min_start_v, start_v=start_v,
                            label=Path(schx).name, margin=margin, peak_max_v=peak_max_v,
