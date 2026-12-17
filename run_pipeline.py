@@ -30,6 +30,7 @@ import argparse, csv, functools, hashlib, importlib.util, json, math, os, platfo
 from capture_chain import add_cli_args as _cc_add_cli_args, resolve as _cc_resolve
 import cpu_trainer
 import train_ledger as tl
+from cpu_topology import physical_cpu_count
 from datetime import datetime
 from pathlib import Path
 
@@ -438,10 +439,10 @@ def hw_info(probe_torch=True):
         pass
 
     if not probe_torch:
-        return cpu, os.cpu_count(), "none (CPU trainer)"
+        return cpu, physical_cpu_count(), "none (CPU trainer)"
 
     gpu = _torch_probe()[3]
-    return cpu, os.cpu_count(), gpu
+    return cpu, physical_cpu_count(), gpu
 
 
 def portable(p) -> str:
@@ -1114,7 +1115,8 @@ def build_parser():
                         "gen_dataset_from_schx.py --maxstep help.")
     g.add_argument("--knobs",        help="Comma-separated knob names")
     g.add_argument("--input",        type=Path, help="Input sweep WAV")
-    g.add_argument("--workers",      type=int,  default=os.cpu_count())
+    g.add_argument("--workers",      type=int,  default=physical_cpu_count(),
+                   help="parallel renders; defaults to the PHYSICAL core count, the same default as gen_dataset_from_schx.py (not the SMT/logical count)")
     g.add_argument("--range",        action="append", metavar="KNOB=v1,v2,...",
                    dest="ranges",    help="Per-knob value list (repeatable)")
     g.add_argument("--iterations",   type=int, default=256,
