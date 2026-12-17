@@ -311,6 +311,19 @@ Presence = 0.5
 ''', encoding="utf-8")
         return p
 
+    def test_random_is_carried(self, tmp_path):
+        """`random = N` selects N samples instead of the grid. Dropping it silently renders
+        every grid cell (a 1000-combination device dispatched without it ran 6561)."""
+        cfg = self._cfg(tmp_path)
+        cfg.write_text(cfg.read_text().replace('backend = "livespice"',
+                                               'backend = "livespice"\nrandom = 1000'), encoding="utf-8")
+        a = dp.gen_args_from_config(cfg, tmp_path / "repo")
+        assert "--random" in a and a[a.index("--random") + 1] == "1000"
+
+    def test_random_absent_adds_no_flag(self, tmp_path):
+        a = dp.gen_args_from_config(self._cfg(tmp_path), tmp_path / "repo")
+        assert "--random" not in a
+
     def test_backend_is_included(self, tmp_path):
         """The specific flag whose omission quarantined a whole fleet: gen_dataset's
         --backend defaults to `cpp`, which then demands --circuit and dies instantly."""

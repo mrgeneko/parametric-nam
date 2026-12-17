@@ -674,6 +674,11 @@ def gen_args_from_config(config_path: Path, repo_root: Path) -> "list[str]":
         v = cfg.get(key) or []
         for item in ([v] if isinstance(v, str) else v):
             out += [flag, str(item)]
+    # `random` selects WHICH combinations are rendered (N samples instead of the full grid).
+    # Dropping it is silent and multiplies the work: a 1000-combination config dispatched
+    # without it renders every grid cell (6561 here).
+    if cfg.get("random") is not None:
+        out += ["--random", str(int(cfg["random"]))]
     for key, flag in (("speaker", "--speaker"), ("defaults", "--defaults"), ("values", "--values"), ("iterations", "--iterations"),
                       ("trust_region", "--trust-region"), ("newton_check", "--newton-check")):
         if cfg.get(key) not in (None, ""):
