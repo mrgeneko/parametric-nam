@@ -70,8 +70,9 @@ Vulkan fp16 32.1 ms.
 - Losses after 3 epochs of the C++ runs agree across devices (CPU 1310.98, Vulkan fp32 1310.98, fp16 1312.15
   training loss), as expected from the parity tests. The PyTorch trainer is a different implementation and
   its losses are not directly comparable.
-- Vulkan fp16 costs about 0.1% in loss and about 0.4% in output amplitude on trained checkpoints; see
-  `vulkan-mlp-film-plan.md`, round 8.
+- Vulkan fp16 costs about 0.1% in loss and about 0.4% in output amplitude when evaluating trained checkpoints
+  (`vulkan-mlp-film-plan.md`, round 8). That is a different question from how well a model TRAINED in fp16 ends up:
+  see "fp16 versus fp32 training quality" below, where the validation ESR is about 8% worse after 80 epochs.
 
 ## Historical numbers (different configuration, kept for reference)
 
@@ -135,3 +136,66 @@ loops over specialization constants, so `conv_film_fwd` ships a copy per width (
 MoltenVK). `conv_film_fwd` is about half the step on MoltenVK (68 of ~139 ms by timestamps) and runs at roughly 10% of
 the GPU's arithmetic peak even with every load removed; the cause is not found. Tried without effect: weights in
 workgroup memory (slower), vector loads of the activations and weights, `[[unroll]]`.
+
+
+## fp16 versus fp32 training quality (blackbox, RX 9070 XT, 2026-12-18)
+
+Question: does training in `--gpu-precision fp16` end up as good as fp32? Recipe: JCM900 data (343 combinations), width 8,
+`--cond-hidden 8`, batch 64 x 48000, 100 steps per epoch, exponential learning-rate decay 1e-3 to 1e-5, 80 epochs, seeds 1-5,
+`--val-passes 2`. Best validation ESR per run (lower is better). Training is not deterministic, so the same seed does not
+give the same trajectory and pairs by seed are only approximate.
+
+| Seed | fp32 | fp16 | fp16 64 ep, then fp32 16 ep | fp32 16 ep, then fp16 64 ep |
+|---:|---:|---:|---:|---:|
+| 1 | 0.0684 | 0.0753 | 0.0751 | 0.0678 |
+| 2 | 0.0522 | 0.0575 | 0.0572 | 0.0522 |
+| 3 | 0.0509 | 0.0550 | 0.0547 | 0.0505 |
+| 4 | 0.0476 | 0.0532 | 0.0531 | 0.0474 |
+| 5 | 0.0746 | 0.0770 | 0.0769 | 0.0735 |
+| **Mean** | **0.0587** | **0.0636** | **0.0634** | **0.0583** |
+
+Time per 80-epoch run: fp32 546 s, fp16 333 s (1.64x faster), fp32-then-fp16 about 378 s.
+
+Findings:
+
+- **fp16 was worse on all 5 seeds**, by 0.002-0.007 (mean +0.0048, about 8%). The spread between seeds (sd about 0.012) is
+  2.5 times that gap, so a single run cannot tell the two apart; only the consistent sign across seeds does.
+- **The loss happens in the first epochs.** An fp16 run that finishes with 16 epochs of fp32 scores the same as pure fp16
+  (within 0.0003 on every seed). A run that starts with 16 epochs of fp32 and then switches to fp16 matches pure fp32 on
+  every seed (within 0.0006). The early phase has the highest learning rate and the largest gradients.
+- **Not built:** a mid-run precision switch. It would need the engine to be rebuilt at the switch, and the extra
+  complexity is not wanted. The `--resume` path does carry the epoch and learning-rate schedule across a precision change,
+  which is how these runs were done.
+- **Caveat: 80 epochs is probably undertrained** for this recipe, and the gap may shrink or grow with a longer schedule. A
+  300-epoch comparison (fp32 and fp16, seeds 1-3, learning rate decayed over the whole run) was started on 2026-12-18;
+  its results are not in this document yet.
+- **If a gap remains at 300 epochs,** the options are fp32 for everything (about 1.6x slower), or a gentler early
+  learning-rate schedule inside pure fp16. Neither is tested.
+
+## CPU trainer: where a step goes (OptiPlex 7000, i5-12500, 2026-12-18)
+
+`PNAM_PROFILE=1` printed zeros on x86 builds because only the interleaved (ARM) tier had the per-layer timers; the planar
+tier now has them (trainer commit `e4922b4`). One run, batch 64 x 48000, width 8, 12 steps at about 0.89 s per step (the
+9600X on blackbox takes 0.50 s). Times are summed over the 12 hardware threads, so compare shares.
+
+| Phase | Share |
+|---|---:|
+| forward conv | 33.0% |
+| backward conv | 29.8% |
+| forward mixin | 12.2% |
+| backward film | 12.3% |
+| forward film | 7.1% |
+| backward mixin | 5.6% |
+
+- Both machines build with `PNAM_AVX512=OFF`, so both run 8-wide AVX2 kernels; the speed difference is the chip, not the
+  instruction set.
+- **Large-dilation layers read more input.** The forward conv in the layers with dilation 239 (layers 6, 13, 22) takes
+  3.4 s against 1.45 s for ordinary layers; dilation 101 takes 2.3 s, dilation 41 about 1.6 s. The extra time follows
+  (chunk + padding) / chunk (1.2x, 1.5x, 2.2x). Rounding dilations to multiples of 16 changed nothing (so it is not
+  misaligned loads) and a smaller chunk made it worse (so it is not the window failing to fit in L1): each chunk
+  re-reads the previous chunk's overlap, and 22 other layers have evicted it from L2.
+- **Prefetching each layer's window into L2** cut the summed forward-conv time by 10% but left the wall-clock step
+  unchanged (10.64 s against 10.65 s for the 12 steps), so it was not kept. Removing the overlap re-read would need a
+  restructure and is worth at most about 6% of the summed layer time.
+- Larger targets not yet examined: the K=15 layers (14 and 15), whose backward conv costs about twice a K=6 layer, and the
+  mixin forward (12%), which is large for a 1x1 convolution plus a residual add.
