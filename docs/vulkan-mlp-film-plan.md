@@ -311,6 +311,21 @@ the critical path (it was 14% of their step on the GPU).
 - Measurement lesson: the GPU's clock state moves single benchmark runs by up to 30% (first runs after idle are
   slow), so compare versions with interleaved runs after a warm-up, or with timestamps.
 
+#### Round 4 (2026-12-17): widths 4 to 10
+
+- Parametric models will train at widths 4 to 10. `batch_test` now also covers C = 4, 5, 6 (with bounds), 7, 9
+  and 10; all pass on lavapipe and the RX 9070 XT. Occasional gradient errors around 1e-4 (in one channel's
+  convolution bias and FiLM gradients of one layer) come and go with the seed, at any width including 8 and 32:
+  one sample whose pre-activation sits at the leaky kink rounds to the other side on one device. Not a defect.
+- Matrix-multiply-style convolution (tried, reverted): one thread per sample computing all C outputs in
+  registers, lane-uniform weight reads, outputs staged through shared memory, built for C <= 8 and C <= 16.
+  Wall-clock step, batch 16, committed -> row kernels: C = 4 12.5 -> 12.0 ms; 5: 16.1 -> 15.5; 6: 19.9 -> 20.2;
+  7: 25.0 -> 24.5; 8: 29.5 -> 29.1; 9: 40.0 -> 41.3; 10: 46.0 -> 47.4. No gain.
+- Why: at these widths the convolutions are close to their memory traffic, not limited by arithmetic. The
+  forward kernel moves x plus hpre, a and a read-modify-write of sk, about 2.6 GB per step at C = 8, so 4 ms at
+  640 GB/s against the measured 5.8 ms; the earlier estimate (1.6 GB) left out the epilogue's arrays. The remaining
+  levers are fewer bytes per step: not storing hpre (recompute it in the backward pass), or fp16 activations.
+
 ### Phase 4: integration
 
 `pnam-train --device vulkan`, with the same checkpoint and export format, and a clean
