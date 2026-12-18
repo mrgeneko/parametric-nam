@@ -42,10 +42,21 @@ Vulkan fp16 59.6 ms.
 - **The MacBook Air was in use** (Xcode and an app build running, load average 5) while it was measured, so its
   figures are pessimistic. The other machines were idle.
 - **The Mac mini** was reached as user `chewie`, was idle (load 1.6), and ran the C++ trainer binary in `~/work/pnam-mini/bin` and PyTorch from `parametric-nam` at `30ad58e`.
-- **Different code versions.** Linux machines: C++ trainer at `d5c3399` (the Vulkan alignment fix), PyTorch
+- **Different code versions.** Linux machines: C++ trainer at `b56c08f` (the Vulkan alignment fix), PyTorch
   trainer `parametric-nam` at `30ad58e`. The Macs: C++ trainer `33044d3` (Air) and `1948787` (Studio), PyTorch
-  trainer `6931b20` (Air) and `871fdd2` (Studio). The Macs' builds predate the Vulkan work and the recent CPU
+  trainer `e7da9a7` (Air) and `343b6b1` (Studio). The Macs' builds predate the Vulkan work and the recent CPU
   work; they are what is installed there.
+- **Batch size on the Vulkan trainer.** This comparison uses batch 32, the largest that works at 48000 samples: a
+  Vulkan buffer holds at most 4 GiB on the RX 9070 XT (RADV), and the activations of width 8 at batch 32 take just
+  under that. At batch 64 (the Mark V and Dumble recipe) they take 7 GB; the driver does not refuse the buffer,
+  the part past 4 GiB reads and writes garbage, and training goes to NaN. Before `bd0f079` in the C++ trainer
+  repository that happened silently; now the trainer exits with the sizes. There are therefore no batch 64 figures
+  for Vulkan here, and the Vulkan trainer cannot yet run that recipe. Supporting it means splitting a step into
+  sub-batches while keeping the loss's whole-batch terms (the batch size and the mean target energy).
+- **The Vulkan figures are before the loss moved to the GPU** (`bee8186`; about 15% faster at width 8 fp32 and
+  about 30% at widths 4,6,8 fp16 on batch 16, see `vulkan-mlp-film-plan.md`, round 10) and were not repeated.
+- **Commit hashes** are the ones after the history rewrite of 2026-12-18 (author address changed): `d5c3399` is now
+  `b56c08f`, `6931b20` is `e7da9a7` and `871fdd2` is `343b6b1`.
 - **PyTorch on MPS ran with `--amp off`**; on ROCm it ran with `--amp fp16` as in the September measurement.
 - Losses after 3 epochs of the C++ runs agree across devices (CPU 1310.98, Vulkan fp32 1310.98, fp16 1312.15
   training loss), as expected from the parity tests. The PyTorch trainer is a different implementation and
