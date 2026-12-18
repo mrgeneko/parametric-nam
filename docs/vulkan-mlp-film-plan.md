@@ -236,6 +236,28 @@ the critical path (it was 14% of their step on the GPU).
   layer and every example.
 - (Superseded by the batched results below.)
 
+#### Review round 1 (2026-12-17): where a real training step goes, and the first fixes
+
+- Timed inside real Vulkan training steps (toy set, batch 16, T = 44100, C = 8), steady state about 75 ms per step:
+  target preparation 1.3 ms; GPU forward 18.0 ms (including uploads and the output readback); loss on the CPU
+  9.9 ms (one thread, 16 examples in turn); GPU backward 42.5 ms (including the gradient readback); host gradient
+  mapping 3.5 ms. The trainer's reported average (about 98 ms) includes the first step's tier and pipeline setup.
+- Fixes (done):
+  1. Loss on the worker threads: `Tier::stepBatch` now calls the loss once with all examples (`BatchLossFn` takes
+     `y` and `dy` for the whole batch), and the engine runs the examples over its workers, each with its own loss state.
+  2. Input-gain gradient on the GPU (`input_gain_grad_part` plus the shared reduce). The backward pass no longer
+     reads back every example's input gradient (22.6 MB per step) and the host loop over it is gone.
+  3. Fewer copies and fills: `conv_bwd_dx` reads its starting values from a separate binding, so the per-layer copy
+     of the skip gradient (about 520 MB of copies per step) is gone; forward zeroes only each layer's front pad and the
+     skip accumulator, not the whole activation arena (about 600 MB per step); backward zeroes only the tail of `dh`.
+- Parity: both tests pass on lavapipe and the RX 9070 XT. `batch_test` now runs a warm-up batch with other data on
+  the same tier first, so values left in a buffer by an earlier step would be caught.
+- Measured, RX 9070 XT, T = 44100, C = 8: single example 6.4-6.6 ms (was 7.2); batch of 16 2.7-2.9 ms per example
+  (was 3.65). Toy trainer (2 epochs x 20 steps, batch 16): Vulkan 0.042 s/step and 1.2 s/epoch (was about 0.075 s
+  and 1.8 s); CPU 0.124 s/step and 2.6 s/epoch. Losses at epoch 2, step 20: CPU 2.374895, Vulkan 2.374861 (unchanged).
+- Next: remove the barriers that are not needed (each dispatch now ends with a full barrier, so nothing overlaps),
+  and batch the validation and render path (it still runs one example at a time on per-worker GPU tiers).
+
 ### Phase 4: integration
 
 `pnam-train --device vulkan`, with the same checkpoint and export format, and a clean
