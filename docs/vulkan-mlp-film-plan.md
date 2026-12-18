@@ -484,6 +484,39 @@ model output is not read back and dy is not uploaded.
 What is left: matrix instructions for the weight gradient (3.8 of the 10.6 ms of kernel time; needs a fallback
 where the extension is missing), then fusing the skip sums (1 ms).
 
+#### Round 11 (2026-12-18): the weight gradient, two input channels per thread
+
+Per-kernel times (width 8, B = 16, T = 44100, serialised) put `wgrad_part` first: 4.0 ms for the convolutions and
+1.2 ms for the mixins, of 13.3 ms. The arithmetic is about 0.2 ms of that, and the memory traffic about 1 ms, so
+the kernel is limited by load instructions: each thread issued 7 loads (4 packed pairs of d, 3 single x values)
+for 24 multiply-adds.
+
+- `conv_bwd_wgrad_tile` now gives each thread two adjacent input channels (j, j+1) of x. One packed load serves
+  both, so a thread issues 7 loads for 48 multiply-adds, with the same 48 accumulator registers (taps per thread
+  went from 6 to 3, and the host forms the tap blocks to match). Odd channel counts take two scalar loads for the
+  last pair; the reduction through shared memory carries the extra index.
+- Serialised kernel time, conv weight gradient: 4.0 -> 3.2 ms; mixin: 1.2 -> 1.1 ms.
+- Step time (median of 5 runs, B = 16, T = 44100, RX 9070 XT, GPU loss):
+
+| Tiers | fp32 before | fp32 after | fp16 before | fp16 after |
+|---|---|---|---|---|
+| width 8 | 22.2 ms | 21 ms | 15 ms | 11.4 ms |
+| widths 4,6,8 | 49 ms | 43.5 ms | 30 ms | 30.8 ms |
+
+  Widths 4,6,8 in fp16 did not gain: the width 4 and 6 tiers have few combos per workgroup, and the step there
+  is not limited by this kernel.
+- Parity: `gpu_tier_test`, `batch_test` (C = 4, 5, 6, 7, 8, 9, 16, 32), `engine_test` and `half_test` pass on the
+  9070 XT and on lavapipe.
+- Tried and dropped: four input channels per thread (96 accumulators; 10 loads for 96 multiply-adds): slower,
+  24 / 50 ms in fp32 and 17 / 35 ms in fp16 at width 8 / widths 4,6,8, most likely register pressure cutting the
+  occupancy. Processing two samples per iteration of the sample loop (unrolled, to overlap the loads of the
+  second with the multiply-adds of the first): no change (20.6 / 44.0 ms against 20.3 / 43.9 ms in fp32). Chunk
+  sizes of 256 and 512 samples are slower than 1024; 2048 is the same as 1024.
+
+What is left: matrix instructions for the weight gradient (a 16 x 16 tile holds two samples' 8 channels per row, so
+half of the product is useful; fp16 only, with this kernel as the fallback), fusing the skip sums (0.6 ms),
+`conv_film_fwd` (2.4 ms) and `mixin_film_bwd` (2.1 ms) are the largest of the rest.
+
 ### Phase 4: integration
 
 `pnam-train --device vulkan`, with the same checkpoint and export format, and a clean
