@@ -745,6 +745,39 @@ Result on the real trainer (JCM900, batch 64, 48000 samples, width 8, 100 steps 
 (was 1.8), fp16 1.0 (was 1.3). Dumble 124 (297 steps an epoch, 2500 epochs) at these rates: fp16 about 9.5-11 h,
 fp32 about 16-18 h.
 
+#### Round 13 (2026-12-18): the next five ideas
+
+1. **Validation loss on the GPU (done, `3e6a90c`).** `evaluate()` runs the forward and the training loss kernels in one
+   submission per chunk (`forwardTogetherGpuLoss`; each part is given the whole batch's size and mean target energy)
+   and takes the raw ESR as plain sums. Loss and ESR match the CPU engine to 5e-9 / 3e-8 (`engine_test`). CPU loss
+   and target spectra were 0.8 s of an 8-epoch validation, now 0.08 s; the fp32 forward (30 ms per 64 windows)
+   remains, so an epoch of the short test goes 1.7 -> 1.6 s. Validation frequency and `--val-passes` are recipe
+   choices left alone.
+2. **hpre (a variant, done, `7ad7fff`).** Recomputing hpre in the backward pass was measured on paper and rejected:
+   the convolutions have 6 taps (15 in two layers), so a thread would need 96-240 weights and as many multiply-adds
+   per row to save a 16-byte read. Instead the forward pass no longer stores `a` for widths <= 8 (the only readers
+   were skip_sum and the mixin weight gradient, which already recomputes it): skip_sum reads hpre and computes
+   a = leaky(hpre*gm + bt) as conv_film_fwd does, rounded as the stored a was. conv_film_fwd 4.5 -> 3.3 ms per
+   32-example sub-batch, and the activation arena is one array per layer smaller. Batch 64 x 48000 width 8: fp32
+   78.5 -> 73.3 ms, fp16 45.3 -> 42.5 ms. All tests pass.
+3. **Fusing the weight gradient with conv_bwd_dx (not done).** Both read dh, but the weight gradient pairs dh[r] with
+   x[r + k*dil] while conv_bwd_dx gathers into one output sample from dh[t - k*dil]: a fused thread would scatter
+   into dx, which needs atomics or a different decomposition. Estimated gain 0.5 ms (2.5%); not worth it.
+4. **A better convolution weight-gradient kernel (not found).** Taps per thread 2 / 3 / 4: 4.04 / 3.81 / 4.77 ms (3
+   kept); earlier: two samples per thread, 4 channels per thread, matrix instructions, chunk sizes. With 6 taps every
+   sample reads six x rows (112 bytes of L2 traffic per sample against 32 from memory), about 1 TB/s at the measured
+   time: the kernel looks L2-bound, and the remaining fix, staging x in shared memory per tile, only helps the layers
+   with small dilation (about half). Estimated 0.5 ms; not done.
+5. **Overlapping the two sub-batches (not done).** The host work around the GPU is 2.1 ms of a 39 ms fp16 step
+   (upload 1.3, readback 0.5, the rest). Overlap needs a second set of activation buffers (+3.7 GB) and two batches in
+   flight, but `Batch` holds one global lock and resets the one descriptor pool at construction, so concurrent batches
+   need a per-batch pool and a different lock: an estimated 3% for a structural change. Splitting the upload memcpy
+   over four threads gave 0.2 ms per step and was dropped.
+
+Real trainer (JCM900, batch 64, 48000 samples, width 8, 100 steps per epoch): fp16 0.038 s/step (0.042 before this
+round), fp32 0.065 (0.070); CPU 0.50. klon comparison: Vulkan fp32 1.2 s/epoch, fp16 0.9. Dumble 124 (297 steps an
+epoch, 2500 epochs) at these rates, with 1-3 s of validation an epoch: fp16 about 9-10 h, fp32 about 15 h.
+
 ### Phase 4: integration
 
 `pnam-train --device vulkan`, with the same checkpoint and export format, and a clean

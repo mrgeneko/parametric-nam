@@ -14,8 +14,8 @@ is the 1x reference.**
 | PyTorch, ROCm 7.2 (torch 2.12), fp16 | blackbox, RX 9070 XT | 152.6 | 0.085x |
 | C++ CPU trainer | ThinkCentre M920q, Core i5-8400 (6c/6t) | 25.8 | 0.50x |
 | C++ CPU trainer | blackbox, Ryzen 5 9600X (6c/12t) | 7.6 | 1.7x |
-| **C++ trainer, Vulkan fp32** | blackbox, RX 9070 XT | 1.45 | 9.0x |
-| **C++ trainer, Vulkan `--gpu-precision fp16`** | blackbox, RX 9070 XT | 1.0 | 13x |
+| **C++ trainer, Vulkan fp32** | blackbox, RX 9070 XT | 1.2 | 11x |
+| **C++ trainer, Vulkan `--gpu-precision fp16`** | blackbox, RX 9070 XT | 0.9 | 14x |
 | C++ CPU trainer | Mac Studio, M5 Ultra (30 cores) | 2.2 | 5.9x |
 | PyTorch, MPS (torch 2.12) | Mac Studio, M5 Ultra | 6.6 | 2.0x |
 | C++ CPU trainer | MacBook Pro, M3 Max (14 cores) | 4.7 | 2.8x |
@@ -26,11 +26,11 @@ is the 1x reference.**
 | PyTorch, MPS (torch 2.12) | Mac mini, M4 Pro | 16.9 | 0.77x |
 
 Per-step times printed by the C++ trainer in the same runs: ThinkCentre 1.19 s, blackbox CPU 0.33 s,
-blackbox Vulkan fp32 0.052 s and fp16 0.036 s, Mac Studio 0.093 s, MacBook Pro 0.19-0.20 s, Mac mini 0.20-0.21 s, MacBook Air 0.38-0.41 s.
+blackbox Vulkan fp32 0.048 s and fp16 0.033 s, Mac Studio 0.093 s, MacBook Pro 0.19-0.20 s, Mac mini 0.20-0.21 s, MacBook Air 0.38-0.41 s.
 
 Engine step only (forward, loss and backward; no data preparation, optimizer or validation), same widths,
-batch 32 and 48000 samples, from `gpu/engine_bench.cpp` on blackbox: CPU 355 ms, Vulkan fp32 57.3 ms,
-Vulkan fp16 34.0 ms.
+batch 32 and 48000 samples, from `gpu/engine_bench.cpp` on blackbox: CPU 355 ms, Vulkan fp32 53.2 ms,
+Vulkan fp16 32.1 ms.
 
 ## Notes and caveats
 
@@ -53,12 +53,10 @@ Vulkan fp16 34.0 ms.
   driver let that through silently and training went to NaN. Now the trainer splits such a step into sub-batches
   (`538561c`). Measured on the JCM900 data, width 8, batch 64, 48000 samples, 10 steps per epoch: CPU trainer
   0.50 s/step, Vulkan fp32 0.088 s/step (5.7x), fp16 0.060 s/step (8.3x), same losses.
-- **The Vulkan rows were re-measured on 2026-12-18 at `9ca98a3`** (the loss on the GPU, the paired weight-gradient
-  kernel, the mixin weight gradient inside the backward kernel, batches cut on a second thread; they were 1.8 and
-  1.3 s/epoch at `b56c08f`). Two runs each: fp32 1.5 and 1.4 s/epoch, fp16 1.0 and 1.0 s/epoch; losses after 3 epochs
-  1310.98 (fp32) and 1312.06 (fp16).
-- **Commit hashes** are the ones after the history rewrite of 2026-12-18 (author address changed): `d5c3399` is now
-  `b56c08f`, `6931b20` is `e7da9a7` and `871fdd2` is `343b6b1`.
+- **The Vulkan rows were re-measured on 2026-12-18 at `7ad7fff`** (the loss on the GPU for training and validation,
+  the paired weight-gradient kernel, the mixin weight gradient inside the backward kernel, `a` not stored, batches cut
+  on a second thread; they were 1.8 and 1.3 s/epoch at `b56c08f`). Two runs each: 1.2 and 1.2 s/epoch fp32, 0.9 and
+  0.9 s/epoch fp16 (whole seconds are printed, so about +-0.1); losses after 3 epochs 1310.98 (fp32) and 1312.03 (fp16).
 - **The MacBook Pro (M3 Max)** was measured minutes after a reboot, with macOS indexing in the background (load
   average 6-26 during the runs), so its figures are somewhat pessimistic: the C++ trainer took 4.7, 5.2, 5.3 and
   5.7 s/epoch in four runs (best shown), PyTorch MPS 13.4 and 11.7 s/epoch (best shown). It ran the current
