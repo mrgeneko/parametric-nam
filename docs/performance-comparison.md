@@ -20,6 +20,9 @@ is the 1x reference.**
 | PyTorch, MPS (torch 2.12) | Mac Studio, M5 Ultra | 6.6 | 2.0x |
 | C++ CPU trainer | MacBook Pro, M3 Max (14 cores) | 4.7 | 2.8x |
 | PyTorch, MPS (torch 2.12) | MacBook Pro, M3 Max | 11.7 | 1.1x |
+| **C++ trainer, Vulkan fp32, KosmicKrisp** | MacBook Pro, M3 Max | 3.3 | 3.9x |
+| **C++ trainer, Vulkan `--gpu-precision fp16`, KosmicKrisp** | MacBook Pro, M3 Max | 2.8 | 4.6x |
+| C++ trainer, Vulkan (either precision), MoltenVK | MacBook Pro, M3 Max | 5.0 | 2.6x |
 | C++ CPU trainer | MacBook Air, M5 (10 cores) | 8.7 | 1.5x |
 | PyTorch, MPS (torch 2.12) | MacBook Air, M5 | 40.6 | 0.32x |
 | C++ CPU trainer | Mac mini, M4 Pro (12 cores) | 4.6 | 2.8x |
@@ -110,3 +113,25 @@ venv/bin/pip install --index-url https://stable.repo.amd.com/rocm/whl-next/ --ex
 ```
 
 The wheels carry their own ROCm libraries, so no system ROCm change is needed.
+
+## Vulkan on the Mac (MacBook Pro, M3 Max)
+
+The Vulkan trainer runs on macOS through either MoltenVK (Vulkan on Metal, Apache-2.0) or KosmicKrisp (Mesa's
+conformant Vulkan 1.4 driver on Metal 4, in the LunarG Vulkan SDK; macOS 26 and Apple silicon needed). Neither ships
+with the trainer: the user installs the Vulkan loader plus one driver (`brew install molten-vk vulkan-loader`, or the
+LunarG SDK). With both installed the trainer picks KosmicKrisp. Both pass the full GPU test set (CPU engine
+comparison, fp16, batch, multi-step) after one KosmicKrisp compiler bug was worked around in `conv_film_fwd`.
+
+Engine step, width 8, B=32 x 48000 (the CPU engine takes 278 ms; the RX 9070 XT 43 ms fp32):
+
+| Driver | fp32 | fp16 |
+|---|---:|---:|
+| MoltenVK | 159 ms | 160 ms |
+| KosmicKrisp | 104 ms | 83 ms |
+
+The klon rows above use `--steps-per-epoch 20`, widths 4,8, batch 32 x 48000; the CPU trainer took 5.4 s/epoch in that
+same run (4.7 in the table). Findings: MoltenVK gains nothing from fp16; KosmicKrisp does. KosmicKrisp does not unroll
+loops over specialization constants, so `conv_film_fwd` ships a copy per width (20% faster there; no effect on
+MoltenVK). `conv_film_fwd` is about half the step on MoltenVK (68 of ~139 ms by timestamps) and runs at roughly 10% of
+the GPU's arithmetic peak even with every load removed; the cause is not found. Tried without effect: weights in
+workgroup memory (slower), vector loads of the activations and weights, `[[unroll]]`.
