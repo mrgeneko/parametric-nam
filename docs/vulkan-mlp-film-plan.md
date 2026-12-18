@@ -453,6 +453,37 @@ widths, with the readback and upload around it; needs FFT kernels), then matrix 
 gradient (3.8 of the 10.6 ms of kernel time; needs a fallback where the extension is missing), then fusing the
 skip sums (1 ms).
 
+#### Round 10 (2026-12-18): the loss on the GPU (`d977f9d`)
+
+The MR-STFT (512, 1024, 2048; hop N/4; reflect padding) plus the pre-emphasised ESR (or MSE) loss and its
+gradient now run on the device, so a step is one submission from the audio upload to the gradient readback: the
+model output is not read back and dy is not uploaded.
+
+- Five shaders: `loss_stft` (one complex FFT per frame carries both the output and the target; Hann window,
+  magnitudes, per-frame loss terms and the spectral gradient), `loss_grad` (gradient back to the time domain by
+  the conjugate trick with a complex inverse FFT, overlap-add of the frames, folding the reflect padding),
+  `loss_energy` and `loss_den` (the ESR numerator and denominator reductions), `loss_scale` (the loss
+  normalisation, the largest |dy| for the fp16 loss scale, and the final sum).
+- Used when B <= 64 and no tier is frozen; `PNAM_CPU_LOSS=1` keeps the CPU loss. A non-finite fp16 gradient redoes
+  the step in fp32 as before.
+- Parity (`gpu/engine_test`, lavapipe and RADV): step loss and gradients against the CPU loss agree to about
+  1e-7 for the default loss, MSE, no pre-emphasis, no spectral term, other weights and floor, an odd length and
+  a short one. fp16 steps are covered by `half_test`.
+- Step time (median, B = 16, T = 44100, RX 9070 XT):
+
+| Tiers | fp32, CPU loss | fp32, GPU loss | fp16, CPU loss | fp16, GPU loss |
+|---|---|---|---|---|
+| width 8 | 25.8 ms | 22.2 ms | 18.5 ms | 15 ms |
+| widths 4,6,8 | 55 ms | 49 ms | 42.5 ms | 30 ms |
+
+  The gain is the CPU loss (2.3 ms at width 8, 5-6 ms for three widths), the output readback and the dy upload.
+  Three widths in fp16 gain most (12 ms) because the CPU loss between the passes is no longer a serial step.
+- Found on the way: the CPU `LossWork::reflectPad` read past its buffer when an example was no longer than the
+  padding (T <= 1024 for the 2048 STFT). Real crops are 48000 samples, so training never hit it; it now throws.
+
+What is left: matrix instructions for the weight gradient (3.8 of the 10.6 ms of kernel time; needs a fallback
+where the extension is missing), then fusing the skip sums (1 ms).
+
 ### Phase 4: integration
 
 `pnam-train --device vulkan`, with the same checkpoint and export format, and a clean
