@@ -397,6 +397,44 @@ the critical path (it was 14% of their step on the GPU).
   mixin + FiLM backward 3.9, conv_bwd_dx 2.0, skip sums 1.5, transfers 0.8. The remaining step time beyond the GPU
   is the CPU loss between the passes (about 2 ms at C = 8).
 
+#### Round 8 (2026-12-18): half-precision activations (`--gpu-precision fp16`)
+
+- What it is: with `--device vulkan --gpu-precision fp16` the training steps store x, hpre, a, the skip accumulator, the
+  skip gradient, dx and dh as IEEE half (packed in pairs, `half.glsl`); all arithmetic and every gradient sum stays
+  float32. Default is fp32. Even widths only (odd widths run fp32: a pair of channels is one 32-bit word). Validation
+  and rendering stay float32, so reported ESRs do not carry the half-precision noise. The gradient is scaled by a power
+  of two (largest dy in [1, 2)) before the backward pass and unscaled when read back, because unscaled gradients sit
+  below half precision's smallest normal number; a step whose gradient overflows is redone in float32.
+- Rounding: `packHalf2x16` rounds toward zero on RADV (measured: every error one-sided). Stored values shrank by half an
+  ulp on average, the 23 layers' errors added up to a gain error of about 0.7% in the output, and the head gradients came
+  out 16x too large (a DC bias in the residual). Values are now rounded to nearest first (Veltkamp split, three float
+  operations; exact in half), after which the pack is exact. A bit-twiddling round-to-nearest was correct but took
+  3.7 ms where the Veltkamp version takes 1.7 ms for the layer forward.
+- Numerics, trained checkpoints (width 8, 3 and 5 from the Dec 9 and Dec 17 runs), 8 windows of 1 s, a target = the
+  float32 output plus noise at the level of the residual (`gpu/half_probe.cpp`, `gpu/half_cmp.cpp`):
+
+  | residual (ESR) | loss, half vs fp32 | training-pass output error | gradient: relative L2 error | cosine |
+  |---|---|---|---|---|
+  | 0.14 amplitude (about 0.02) | 0.08-0.13% | 0.40-0.53% | 1.1-4.8% | 0.99997-0.99999 |
+  | 0.07 amplitude (about 0.005) | 0.3-0.5% | 0.40-0.53% | 2.0-9.7% | 0.99995-0.99999 |
+
+  The output error is -46 to -48 dB (an ESR of about 2e-5), 0.4% of an ESR of 0.005 and 0.06% of the ESR 0.0365 of the
+  Mark V run. It would start to matter below an ESR of about 3e-4. The gradient error is far below the batch-to-batch
+  noise of a 16-window step, and the worst parameters are the head weights and the last layer's FiLM sums. Odd widths
+  and validation are bit-identical to fp32 (`gpu/half_test.cpp`).
+- Speed, RX 9070 XT, B = 16, T = 44100, step medians (fp32 -> fp16): C = 4 13.2 -> 11.3 ms (-14%); 8 25.6 -> 18.9 (-26%);
+  widths 4,6,8 56.3 -> 41.3 (-27%). GPU time at C = 8, T = 50446: 20.5 -> 10.6 ms (skip sums 1.5 -> 1.0, mixin + FiLM
+  backward 3.9 -> 1.8, layer forward 4.5 -> 1.7, input gradient 2.0 -> 0.85, weight gradients 6.3 -> 3.8). Loading a
+  pair of channels per word matters (two scalar loads of the same word were no faster than fp32); the fp32 path keeps
+  its scalar loads. `ctest` and the GPU parity tests pass in both modes.
+- Where the step goes now (C = 8, fp16, 12 worker threads): forward 4.8 ms, backward 10.0, loss 2.3, host work 1.3. The
+  loss between the passes is 12-13% of the step (5.2 of 39.7 ms for widths 4,6,8), the ceiling for overlapping it with
+  GPU work: it would need the batch split in two with the second half's forward running during the first half's loss,
+  and the split costs some GPU efficiency. Not built.
+- The host loss-scale scan is cheaper (0.42 -> 0.16 ms, 1.3 -> 0.56 for three widths).
+- Not tried: half-precision storage of the weight-gradient partials and the reduction workspaces (small), and fp16
+  arithmetic.
+
 ### Phase 4: integration
 
 `pnam-train --device vulkan`, with the same checkpoint and export format, and a clean
