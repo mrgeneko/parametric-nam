@@ -354,6 +354,39 @@ the critical path (it was 14% of their step on the GPU).
   16 x 44100 samples, control and gradient mapping) and waiting, which overlapping the next batch's preparation
   with GPU work would address.
 
+#### Round 6 (2026-12-18): per-width kernels, fewer bytes per layer
+
+- Correction to round 5's "what is left": the gap between the step and the per-kernel timestamps was mostly GPU
+  clock state from run to run, not CPU work. Run back to back, the engine's forward and backward fences at C = 8
+  took about 35 ms against a 30 ms single-tier step. Engine comparisons must be interleaved runs.
+- Smaller batches are not faster per example (B = 2 to 16 all about 2 ms per example at C = 8), so the kernels were
+  not limited by DRAM but by instruction issue: the convolutions ran one invocation per output element, with
+  K*C loads of x and K*C weight loads through vector memory (the weight index depended on the lane's channel).
+- Specialization constant for the channel count (one pipeline per width, `vku::makePipe(..., &C)`):
+  conv_film_fwd and conv_bwd_dx now run one invocation per sample over all channels, with uniform weight indices
+  (scalar loads) and each input row loaded once per tap: 1.6x (C = 8) to 3x (C = 4) faster each. The weight-
+  gradient tile and the fused mixin + FiLM backward take the same constant: 1.7-1.9x and 1.1x. Sums run in the same
+  order, so outputs match exactly.
+- After that the layer kernels run near the card's DRAM bandwidth (about 500-580 GB/s), so the next gains came from
+  moving fewer bytes:
+  - the mixin forward is computed inside the layer forward from the last tap's row (x_i at t) and a in registers;
+    conv_res_fwd is gone (saves reading a and x again, and one barrier per layer);
+  - the skip accumulator is no longer read and written in every layer: `skip_sum.comp` adds the saved activations
+    every 8 layers, beside the next layer's forward, in the same order (bit-identical). Tried every 1, 2, 4 and 8
+    layers and an in-layer mode for small widths; 8 measured best at every width from 4 to 10;
+  - the mixin + FiLM backward computes leaky's slope from hpre*gm + bt (`precise` in both kernels, so it is the same
+    value as the forward's) instead of reading a: 5.2 -> 3.9 ms at C = 8;
+  - the activation arena is zeroed once per tier: the history pads and the dh tail are never written, so the
+    ~400 small fills per step are gone. The backward's gradient fills were redundant too (the forward's upload of
+    the parameter arena already zeroes them).
+- The engine prepares the loss targets on the worker threads while the GPU runs the forward pass (step and
+  validation).
+- Engine-level result, RX 9070 XT, B = 16, T = 44100, step medians, a15403d -> now (interleaved): C = 4
+  23.2 -> 13.4 ms (-42%); C = 8 50.3 -> 26.0 ms (-48%); widths 4,6,8 about 98 -> 57.6 ms (-41%). Validation (64
+  windows): C = 8 78 -> 41 ms. GPU time at C = 8 (serialised timestamps, T = 50446): 34 -> about 21 ms.
+- Not done: the CPU loss between the passes (about 2 ms at C = 8, 6 ms for 4,6,8) still leaves the GPU idle;
+  fp16 activations would halve the remaining traffic but change the numerics.
+
 ### Phase 4: integration
 
 `pnam-train --device vulkan`, with the same checkpoint and export format, and a clean
