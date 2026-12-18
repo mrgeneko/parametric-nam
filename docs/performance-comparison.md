@@ -14,21 +14,23 @@ is the 1x reference.**
 | PyTorch, ROCm 7.2 (torch 2.12), fp16 | blackbox, RX 9070 XT | 152.6 | 0.085x |
 | C++ CPU trainer | ThinkCentre M920q, Core i5-8400 (6c/6t) | 25.8 | 0.50x |
 | C++ CPU trainer | blackbox, Ryzen 5 9600X (6c/12t) | 7.6 | 1.7x |
-| **C++ trainer, Vulkan fp32** | blackbox, RX 9070 XT | 1.8 | 7.2x |
-| **C++ trainer, Vulkan `--gpu-precision fp16`** | blackbox, RX 9070 XT | 1.3 | 10x |
+| **C++ trainer, Vulkan fp32** | blackbox, RX 9070 XT | 1.45 | 9.0x |
+| **C++ trainer, Vulkan `--gpu-precision fp16`** | blackbox, RX 9070 XT | 1.0 | 13x |
 | C++ CPU trainer | Mac Studio, M5 Ultra (30 cores) | 2.2 | 5.9x |
 | PyTorch, MPS (torch 2.12) | Mac Studio, M5 Ultra | 6.6 | 2.0x |
+| C++ CPU trainer | MacBook Pro, M3 Max (14 cores) | 4.7 | 2.8x |
+| PyTorch, MPS (torch 2.12) | MacBook Pro, M3 Max | 11.7 | 1.1x |
 | C++ CPU trainer | MacBook Air, M5 (10 cores) | 8.7 | 1.5x |
 | PyTorch, MPS (torch 2.12) | MacBook Air, M5 | 40.6 | 0.32x |
 | C++ CPU trainer | Mac mini, M4 Pro (12 cores) | 4.6 | 2.8x |
 | PyTorch, MPS (torch 2.12) | Mac mini, M4 Pro | 16.9 | 0.77x |
 
 Per-step times printed by the C++ trainer in the same runs: ThinkCentre 1.19 s, blackbox CPU 0.33 s,
-blackbox Vulkan fp32 0.072 s and fp16 0.052 s, Mac Studio 0.093 s, Mac mini 0.20-0.21 s, MacBook Air 0.38-0.41 s.
+blackbox Vulkan fp32 0.052 s and fp16 0.036 s, Mac Studio 0.093 s, MacBook Pro 0.19-0.20 s, Mac mini 0.20-0.21 s, MacBook Air 0.38-0.41 s.
 
 Engine step only (forward, loss and backward; no data preparation, optimizer or validation), same widths,
-batch 32 and 48000 samples, from `gpu/engine_bench.cpp` on blackbox: CPU 370 ms, Vulkan fp32 82.6 ms,
-Vulkan fp16 59.6 ms.
+batch 32 and 48000 samples, from `gpu/engine_bench.cpp` on blackbox: CPU 355 ms, Vulkan fp32 57.3 ms,
+Vulkan fp16 34.0 ms.
 
 ## Notes and caveats
 
@@ -51,10 +53,18 @@ Vulkan fp16 59.6 ms.
   driver let that through silently and training went to NaN. Now the trainer splits such a step into sub-batches
   (`538561c`). Measured on the JCM900 data, width 8, batch 64, 48000 samples, 10 steps per epoch: CPU trainer
   0.50 s/step, Vulkan fp32 0.088 s/step (5.7x), fp16 0.060 s/step (8.3x), same losses.
-- **The Vulkan figures are before the loss moved to the GPU** (`bee8186`; about 15% faster at width 8 fp32 and
-  about 30% at widths 4,6,8 fp16 on batch 16, see `vulkan-mlp-film-plan.md`, round 10) and were not repeated.
+- **The Vulkan rows were re-measured on 2026-12-18 at `9ca98a3`** (the loss on the GPU, the paired weight-gradient
+  kernel, the mixin weight gradient inside the backward kernel, batches cut on a second thread; they were 1.8 and
+  1.3 s/epoch at `b56c08f`). Two runs each: fp32 1.5 and 1.4 s/epoch, fp16 1.0 and 1.0 s/epoch; losses after 3 epochs
+  1310.98 (fp32) and 1312.06 (fp16).
 - **Commit hashes** are the ones after the history rewrite of 2026-12-18 (author address changed): `d5c3399` is now
   `b56c08f`, `6931b20` is `e7da9a7` and `871fdd2` is `343b6b1`.
+- **The MacBook Pro (M3 Max)** was measured minutes after a reboot, with macOS indexing in the background (load
+  average 6-26 during the runs), so its figures are somewhat pessimistic: the C++ trainer took 4.7, 5.2, 5.3 and
+  5.7 s/epoch in four runs (best shown), PyTorch MPS 13.4 and 11.7 s/epoch (best shown). It ran the current
+  C++ trainer (`9ca98a3`, CPU only: the Mac has no Vulkan port yet, so "GPU" there means PyTorch on MPS) and PyTorch
+  trainer `30ad58e` with torch 2.12.1. Its C++ test suite (`ctest`, 20 tests) passes; the loss after 3 epochs
+  (1310.978459) matches the Linux CPU and Vulkan runs.
 - **PyTorch on MPS ran with `--amp off`**; on ROCm it ran with `--amp fp16` as in the September measurement.
 - Losses after 3 epochs of the C++ runs agree across devices (CPU 1310.98, Vulkan fp32 1310.98, fp16 1312.15
   training loss), as expected from the parity tests. The PyTorch trainer is a different implementation and
@@ -76,6 +86,7 @@ Mac mini rows above were measured later on the same configuration.
 | ThinkCentre M920q | Intel Core i5-8400 (Coffee Lake) | 6 / 6 | 4.0 GHz | 9 MB / 22 GB | none | |
 | Mac Studio (Mac17,15) | Apple M5 Ultra | 30: 10 Super + 20 Performance | | 96 GB (unified) | integrated | |
 | MacBook Air (Mac17,3) | Apple M5 | 10: 4 Super + 6 Efficiency | | 24 GB (unified) | integrated | in use during the run |
+| MacBook Pro (Mac15,10) | Apple M3 Max | 14: 10 Performance + 4 Efficiency | | 36 GB (unified) | integrated | just rebooted, indexing in the background |
 | Mac mini (Mac16,11) | Apple M4 Pro | 12: 8 Performance + 4 Efficiency | | 24 GB (unified) | integrated | login `chewie` |
 
 The C++ trainer used all hardware threads on each machine (`--threads` default; the ThinkCentre run passed 6).

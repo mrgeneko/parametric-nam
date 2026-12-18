@@ -704,6 +704,47 @@ batch's mean target energy), which is not done.
 
 What is left: fusing the skip sums (0.6 ms); `conv_film_fwd` and `mixin_film_bwd` (2.2 and 2.0 ms).
 
+#### Round 12 (2026-12-18): the six remaining ideas, evaluated
+
+Per-kernel times at the start (width 8, B = 32, T = 49200, fp16, serialised, 20.6 ms): `conv_film_fwd` 4.52,
+`mixin_film_bwd` 4.06, conv weight gradient 3.97, `conv_bwd_dx` 2.17, mixin weight gradient 2.02, skip sum 1.47,
+transfers 1.19, reduces 0.49. A real batch-64 step was 54 ms against 46.6 ms in `engine_bench`.
+
+1. **Mixin weight gradient inside `mixin_film_bwd` (done, `3e12098`).** That pass already holds dx's row and each
+   thread's channel pair of `a` (recomputed from z, as it is for the sign), so it accumulates the outer product and
+   writes the chunk sums into `wsM_`; the separate `wgrad_tile` pass is gone for widths <= 8. Step sum 20.6 -> 19.3 ms;
+   batch 64 x 48000: fp32 87.1 -> 79.1 ms, fp16 49.1 -> 46.6 ms. Tested by `step_seq_test`, `engine_test`,
+   `half_test`, `batch_test` (C = 4..32) and `gpu_tier_test`.
+2. **Convolution weight gradient (little).** Two samples per thread with all loads first: registers spill, 3.85 ->
+   6.5 ms, reverted. Chunk size: 512 samples worse (4.43 ms, reduces 0.88), 4096 worse (4.37 ms), 2048 the same
+   kernel time with fewer rows to reduce (reduce 0.48 -> 0.30 ms; adopted, `9ca98a3`).
+3. **`conv_film_fwd` and `mixin_film_bwd` (analysed; one small gain).** Counting the bytes each kernel must move
+   (x, hpre, a, skip sum in half storage: 80 bytes per sample and layer forward, about 70 backward) puts both within
+   about 1.2x of what the memory system gives, so there is nothing left to tune in them without moving less data (that
+   needs the skip sum fused into the forward kernel or hpre recomputed, which saves no traffic or trades loads for
+   arithmetic the kernels are not short of). The only gain: giving the fused backward kernel 4096-sample chunks
+   (its per-chunk tree reduction amortised over more samples): 4.82 -> 4.48 ms. The weight gradient of the
+   convolutions sits at about 2x its byte count and fusing it with `conv_bwd_dx` (both read dh) would save an
+   estimated 0.5 ms; not done.
+4. **Transfers (nothing to gain).** Removing the 32 per-example fills of dx (invalid results, timing only) changed
+   the step by 0.2 ms at most. The 1.2 ms "transfer" time is the PCIe upload of audio and targets and the readback
+   of the gradient; it is paid once per step and is part of 5.
+5. **Host work around the GPU step (done, `255882d`).** `PNAM_PROFILE` now splits a step: of 48.5 ms, target energy
+   1.2, upload 1.2, GPU 45, readback 0.6. The next batch is cut from the dataset on another thread during the
+   current step, with its mean target energy: real run (JCM900, B = 64, 48000 samples, fp16) 0.054 -> 0.047 s/step
+   (with item 1), losses identical. What is left is about 2 ms of upload and readback per step; hiding them needs
+   two tier sets (another 4 GB of activations) so one sub-batch's upload overlaps the other's run, not done.
+6. **Validation (partly done, `65cb599`).** A validation batch of 64 windows costs 30 ms of fp32 GPU forward, 3.5 ms
+   to cut and about 5 ms of CPU loss and ESR (the target spectra are prepared during the forward). Cutting the next
+   batch on another thread saves the 3.5 ms: 2.0 -> 1.7 s per 8-epoch run of 20 steps on the JCM900 data (whose
+   validation set is large: 21 batches an epoch). The forward stays fp32 on purpose. Validation scales with the number
+   of held-out windows, so for Dumble (about 1000 combinations) it adds an estimated 1-3 s to a 13 s epoch.
+
+Result on the real trainer (JCM900, batch 64, 48000 samples, width 8, 100 steps per epoch): fp32 0.070 s/step
+(was 0.088), fp16 0.042 s/step (was 0.060); CPU 0.50. klon comparison (widths 4,8, batch 32): Vulkan fp32 1.45 s/epoch
+(was 1.8), fp16 1.0 (was 1.3). Dumble 124 (297 steps an epoch, 2500 epochs) at these rates: fp16 about 9.5-11 h,
+fp32 about 16-18 h.
+
 ### Phase 4: integration
 
 `pnam-train --device vulkan`, with the same checkpoint and export format, and a clean
