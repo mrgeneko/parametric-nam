@@ -326,6 +326,34 @@ the critical path (it was 14% of their step on the GPU).
   640 GB/s against the measured 5.8 ms; the earlier estimate (1.6 GB) left out the epilogue's arrays. The remaining
   levers are fewer bytes per step: not storing hpre (recompute it in the backward pass), or fp16 activations.
 
+#### Round 5 (2026-12-18): backward fusion, reductions, tiers in one submission
+
+- Fused mixin + FiLM backward (`mixin_film_bwd.comp`): one kernel computes da (skip gradient plus the mixin's 1x1
+  backward), dh, and per-chunk sums of the mixin bias and the four FiLM gradients. It replaces conv_bwd_dx (1x1),
+  mixin_bias_part and film_bwd, removes the da round trip, and cuts the backward pass from three barrier-separated
+  groups per layer to two. Each example's FiLM sums land in one buffer, read back with a single copy.
+  First version (one thread per sample, channels in a loop) was slower than the three kernels (C = 8: 8.4 vs 6.0 ms):
+  every access strided by C. Final mapping: 256 / C rows at a time, one channel per thread (coalesced), 1024-sample
+  chunks, mixin weights in shared memory, tree sum per channel. GPU time, B = 16: C = 4 2.0 ms (was 3.2 for the
+  three kernels), C = 8 4.7 ms (was 6.0).
+- Reductions: one general `chunk_reduce.comp` (subgroup sums) replaces conv_bwd_wgrad_reduce and also does the
+  per-example FiLM sums; input_gain_grad_part uses subgroup sums. The head's weight/bias/scale gradient
+  (`head_bwd_part.comp`, chunked like the rest) replaces head_bwd_reduce, which ran one workgroup per output over
+  all B*T samples: 1.0 -> 0.1 ms per step. The weight-gradient tile's final sum was left as is (its combos are not
+  contiguous lanes). The Vulkan setup now asks for 1.2 and refuses devices without compute subgroup arithmetic
+  (RADV: 64 lanes, lavapipe: 8).
+- Tiers in one submission: passes are recorded as lists of independent groups; `gpu::stepTogether` and
+  `gpu::forwardTogether` record every tier's group s, then one barrier, so the widths share barriers and fill the GPU
+  together. The engine uses them for the training step (one parallel loss call over all widths) and validation.
+- Engine-level result, RX 9070 XT, B = 16, T = 44100, medians of three interleaved rounds (`gpu/engine_bench`),
+  training step old -> new: C = 4 26.0 -> 23.2 ms (-11%); 8: 55.6 -> 50.6 (-9%); 10: 85.6 -> 60.5 (-29%, the old
+  build was the noisiest here); widths 4,9: 76.7 -> 72.7 (-5%); 4,6,8: 97.8 -> 86.3 (-12%). Validation (64
+  windows) within noise except C = 10 (-10%). On the new build, widths run together take 11% (4,9) and 18% (4,6,8)
+  less than their single-width steps summed; part of that is per-step CPU work done once.
+- What is left: the engine step at C = 8 is about 50 ms against about 28 ms of GPU time; the rest is CPU (loss over
+  16 x 44100 samples, control and gradient mapping) and waiting, which overlapping the next batch's preparation
+  with GPU work would address.
+
 ### Phase 4: integration
 
 `pnam-train --device vulkan`, with the same checkpoint and export format, and a clean
