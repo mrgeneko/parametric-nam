@@ -258,6 +258,59 @@ the critical path (it was 14% of their step on the GPU).
 - Next: remove the barriers that are not needed (each dispatch now ends with a full barrier, so nothing overlaps),
   and batch the validation and render path (it still runs one example at a time on per-worker GPU tiers).
 
+#### Review round 2 (2026-12-17): barriers and batched forward
+
+- Barriers (done): the backward pass runs each layer as three groups of independent dispatches with one barrier
+  after each (was one barrier per dispatch, about 9 per layer). The mixin weight and bias partials and the input
+  gain get their own scratch buffers (`wsM_`, `wsB_`), so they can be in flight with the convolution weight partials
+  (`wsA_`); each layer's convolution weight reduce runs in the next layer's first group. The two head kernels run
+  together. Parity: both tests pass five times in a row on the RX 9070 XT, and on lavapipe.
+- Measured, interleaved runs after warm-up (the GPU's clock state moves single runs by up to 30%): single example
+  4.8-4.9 -> 4.2 ms (about 13%); batch of 16 2.3 -> 2.2-2.3 ms per example (within noise). A batch of 16 already fills
+  the GPU, so there is little idle time for overlap to recover. Putting any one of the five barriers back costs
+  nothing measurable; none of the groups hurts.
+- Batched forward (done): `Tier::forwardBatch` (one-at-a-time default; the GPU tier runs the batch). In GPU mode the
+  engine's `evaluate`, `forward` and `render` use the engine's batch tier for that length, in chunks of its capacity
+  (16 if there is none yet), instead of one capacity-1 GPU tier per worker thread behind the GPU lock. The CPU path is
+  unchanged. New test `gpu/engine_test.cpp`: CPU and Vulkan engines agree on step, chunked evaluate, forward and
+  render (including a block that starts before the signal) for widths 8 and 16.
+- Measured, width 8, best of 4: evaluate 64 windows of 44100: CPU (12 threads) 242 ms, Vulkan 71 -> 58 ms; render 60 s:
+  CPU 229 ms, Vulkan 66 -> 47 ms. GPU memory is not measured; one shared tier replaces up to 12 per-worker tiers.
+- Toy trainer: Vulkan 0.044 s/step, 1.2 s/epoch; validation results unchanged (val_loss 1.881503).
+
+#### Review round 3 (2026-12-17): the remaining items, measured first
+
+- Threads (CPU path, Ryzen 5 9600X: 6 cores, 12 hardware threads): toy step 0.121 s at 12 threads, 0.119 s at 6,
+  0.188 s at 3. The second hardware thread per core adds nothing to this AVX-bound work. Vulkan: 0.043 / 0.042 /
+  0.053 s.
+- Where a Vulkan training step goes now (batch 16, C = 8, 6 or 12 threads): forward 11.5 ms, loss 2.3 ms (on the
+  workers), backward 27 ms, gradient mapping 0.2 ms; total 41 ms.
+- Loss on the GPU: not done. At most the 2.3 ms loss and a few small transfers (under 6% of the step), for porting
+  the multi-resolution STFT loss and its FFTs.
+- Per-kernel GPU timestamps (remote-only profiling patch; every dispatch serialised), batch 16, T = 44100:
+  C = 8: convolution weight gradient 8.8 ms, forward convolution + FiLM 6.8, convolution input gradient 5.5, FiLM
+  backward 3.5, all others 12.3; total 36.9 ms. At C = 16 and 32 the forward convolution and input gradient
+  dominate (39 of 92 ms; 170 of 313 ms).
+- Weight gradient, register-blocked (done): `conv_bwd_wgrad_tile` replaces the three `conv_bwd_wgrad_part` variants.
+  A thread keeps the sums of one input channel, up to 8 output channels and up to 6 taps in registers and reads d
+  and x straight from memory over a 1024-sample chunk; the workgroup's sums are added through shared memory 8 slots
+  per round at the end (one slot per round, as first written, made the mixin case slower than before). Chunks of
+  512-1024 samples are fastest; smaller ones pay the final sum more often. Wall-clock step, batch 16, same driver,
+  old -> new kernel: C = 8 33.4 -> 29.4 ms (-12%); C = 16 112.7 -> 92.1 ms (-18%); C = 32 604 -> 360 ms (-40%).
+  Parity: lavapipe, and three runs of each test on the RX 9070 XT; engine_test passes. Toy trainer losses move in
+  the 6th digit (summation order): epoch 2 step 20 Vulkan 2.374890, CPU 2.374895.
+- Forward convolution and input gradient, register-blocked (tried, reverted): 8 output channels per thread with
+  workgroup-uniform weight reads. Writing each thread's 8 outputs directly made the forward 3x slower (scattered
+  partial-line writes to hpre, a and sk); staging the sums in shared memory and writing the contiguous region
+  brought it back to the original speed, but no better (C = 8: 6.2 vs 6.8 ms; C = 32: 101 vs 89 ms). At C = 32 these
+  kernels run about 10x above both the compute and memory limits, so a GEMM-style kernel (input and weight tiles in
+  shared memory, several samples and channels per thread) could still pay off at C >= 16; not attempted.
+- fp16 activations: not started. The convolution kernels are not bandwidth-bound, so halving their bytes would not
+  help them; the memory-bound kernels (FiLM backward, mixin residual, partial sums, transfers) are about 10 ms of the
+  37 ms at C = 8, so the ceiling is about 15%, at the cost of looser numerics.
+- Measurement lesson: the GPU's clock state moves single benchmark runs by up to 30% (first runs after idle are
+  slow), so compare versions with interleaved runs after a warm-up, or with timestamps.
+
 ### Phase 4: integration
 
 `pnam-train --device vulkan`, with the same checkpoint and export format, and a clean
