@@ -435,6 +435,24 @@ the critical path (it was 14% of their step on the GPU).
 - Not tried: half-precision storage of the weight-gradient partials and the reduction workspaces (small), and fp16
   arithmetic.
 
+#### Round 9 (2026-12-18): where the remaining step time is, and two things that did not help
+
+Width 8, fp16, B = 16, T = 44100, RX 9070 XT: a step is about 18 ms; the forward submit takes 4.2 ms and the
+backward 9.7 ms; the kernels timed one by one add up to 10.6 ms. Recording the command buffers is not the gap
+(0.02-0.1 ms forward, 0.33 ms backward); the loss between the passes is 2.3 ms on the CPU. About 3 ms of the
+two submits is not kernel time: the gaps between dependent dispatches.
+
+- Overlapping the convolution weight gradient with the next layer's fused FiLM/mixin backward (moving it from
+  group B to group A, timing only, not numerically valid): 18.8 -> 18.9 ms at width 8 and 41.5 -> 42.6 ms at
+  widths 4,6,8. No gain: the kernel already fills the GPU. Dropped.
+- Compute-only pipeline barriers (stage and access masks without transfer) instead of the compute + transfer
+  ones: 18.4 -> 18.4 ms and 40.6 -> 41.7 ms. No effect on RADV.
+
+What is left, in order of expected return: the loss on the GPU (about 2.3 ms at width 8, 5-6 ms for three
+widths, with the readback and upload around it; needs FFT kernels), then matrix instructions for the weight
+gradient (3.8 of the 10.6 ms of kernel time; needs a fallback where the extension is missing), then fusing the
+skip sums (1 ms).
+
 ### Phase 4: integration
 
 `pnam-train --device vulkan`, with the same checkpoint and export format, and a clean
