@@ -1,0 +1,261 @@
+# Plan: GPU (Vulkan) training for the parametric MLP+FiLM model
+
+Status: phase 1 done (controller profile; Mac confirmation pending). Owner: Gene. Written 2026-12-18.
+
+## Goal
+
+Cut the time per training step of the parametric WaveNet with FiLM knob conditioning and
+the optional knob MLP (`--cond-hidden`), so that a long run such as the Mark V continuation
+(1,125 epochs, about 14 hours at 48 s per epoch on the Mac Studio's CPU) finishes in a
+fraction of the time, with the same results.
+
+## Why now
+
+ParaNAM Trainer's author (DLC86) moved their A2 forward and backward passes to Vulkan and
+reported real gains. Their engine targets its own A2 variants and does not implement FiLM,
+so this is a port of ideas, not of code. The notes that matter are in
+`~/work/tmp/ParaNAM-Trainer/docs/vulkan-speedups.md`:
+
+- Profile per kernel and per layer before changing anything (their point 0).
+- Split the weight-gradient kernel per convolution tap: about 4% per step (kept).
+- Halve the MRSTFT FFT work: about 4% per step (kept). Not bit-identical, so tests need tolerances.
+- Keep the small losses and the optimizer on the CPU: the waveform loss cost 1% (kept).
+- Rejected on their hardware, do not repeat: a shared-memory cache for the dPre
+  term, and fusing the dPre pass into the backward convolution.
+
+Their own numbers (HyperA2, RX 7600, batch 16) were about 14.5 ms per step on the GPU.
+Ours is not the same model, so their numbers are not a forecast for us.
+
+## Where our time goes today (to be measured)
+
+Per training step, the CPU trainer's work is, per layer I of NL = 23:
+
+- forward: dilated causal convolution, FiLM activation (`filmAct`), 1x1 mixin (`conv<1>`)
+- backward: `reAct` and `filmBack`, the mixin backward, and the convolution and weight-gradient
+  (`corr`) kernels
+
+plus the output head, the loss (MRSTFT and ESR), and the Adam step.
+
+The code is in `parametric-nam-cpu-trainer`: `src/tier_interleaved.inc` (the channel-interleaved
+path, used on NEON and Zen 5 AVX2) and `src/tier_planar.inc` (the planar path, used on x86).
+
+## Phases
+
+### Phase 1: profile (go/no-go)
+
+Add an opt-in profiler (`PNAM_PROFILE=1`) to the CPU trainer. It times each layer's
+forward and backward, split into convolution, FiLM and mixin, plus the engine step and the
+Adam step, and prints a table at exit. Run it on the Mark V configuration (width 8, batch
+16, crop 44100) and report each part's share of the step.
+
+- Gate: if convolutions plus FiLM are under about 60% of the step, stop. A GPU port cannot
+  pay back the effort, and the work goes into the CPU path instead (fewer barriers, Adam
+  fusion, loss work).
+- Gate: if they are above that, continue to phase 2.
+
+Measurement notes: the layer timers sum time across threads, so compare shares, not absolute
+times, with the wall-clock step. The Mac Studio is busy with the Mark V continuation, so
+profile it on an idle machine first, then confirm the split on the Mac once it is free.
+
+#### Phase 1 result (2026-12-18)
+
+Profiler: `PNAM_PROFILE=1` on the CPU trainer's interleaved path (branch `profile-phase1` in
+`parametric-nam-cpu-trainer`, not committed). Run on the controller, x86, interleaved path forced
+with `-DPNAM_PLANAR=0`: width 8, batch 16, crop 44100, 20 steps per epoch, 2 epochs, a 120 s toy
+dataset with 6 combinations. The network is the Mark V shape; the data is not.
+
+Share of all layer time, summed over threads (129.1 s):
+
+| part | share |
+|---|---|
+| forward convolution | 39.5% |
+| backward convolution | 26.0% |
+| forward mixin (1x1) | 16.2% |
+| forward FiLM | 7.5% |
+| backward mixin | 4.9% |
+| backward FiLM | 5.8% |
+
+Convolutions plus FiLM are 79% of layer time, and the mixins add 21%. Layers 14 and 15 cost
+about twice as much as the rest, matching ParaNAM's note on their K=15 layers. Adam is
+negligible (3 ms). Wall-clock engine step: 15.4 s for 40 steps.
+
+Gate: above 60%, so continue to phase 2. Open: confirm the split on the Mac Studio, which runs
+the interleaved path in production; the controller only runs it because it is forced on.
+
+### Phase 2: Vulkan kernels for the hot path
+
+Write the dilated causal convolution and the FiLM activation, forward and backward, as Vulkan
+compute shaders in a standalone harness. Use the per-tap weight-gradient split from their
+point 2. Test against the CPU kernels with tolerances, on lavapipe in CI, as they do.
+
+- Gate: outputs and gradients within tolerance of the CPU kernels on random and real
+  inputs; per-step GPU time at or below a target set from the phase 1 numbers.
+
+#### Phase 2 progress (2026-12-18)
+
+Work lives in `parametric-nam-cpu-trainer/gpu/` (untracked, not committed).
+
+- Toolchain: no root on the controller, so `glslc`, `libshaderc` and the Vulkan headers were
+  unpacked from the Ubuntu archive into `~/work/tmp/vk-root` (no system changes).
+- Done: dilated causal convolution forward (`conv_fwd.comp`) with a standalone host test
+  (`conv_fwd_test.cpp`). It matches the CPU reference exactly (max error 0) on six cases: C=8,
+  kernels 6 and 15, dilations 1 to 239, lengths 1 to 4096. Run on lavapipe (`VK_ICD_FILENAMES`
+  pointing to the lvp manifest). The test fails if the reference is near zero.
+- Done: backward convolution, both parts: input gradient (`conv_bwd_dx.comp`, the transposed
+  weights built as in `tier_interleaved.inc`) and weight gradient (`conv_bwd_wgrad.comp`, one
+  invocation per weight, accumulating onto the existing gradient). `bwd_conv_test.cpp` checks both
+  against the trainer's own `src/kern.h` kernels, the same calls `bwdLayer` makes. Six cases, all
+  within float rounding (worst relative difference about 3e-7). Shared Vulkan helpers are in `gpu/vk_util.h`.
+- Done: FiLM forward (`film_fwd.comp`: mixin term, bound, leaky activation, skip accumulate),
+  activation recompute (`film_react.comp`), and FiLM backward (`film_bwd.comp`: one workgroup per
+  channel with a shared-memory reduction for the gain, bias, mixin and bias-gradient sums).
+  `film_test.cpp` checks all three against a transcription of the CPU scalar path (the path that
+  runs whenever the bound is set). Cases: n = 1, 100, 4096, bound 0 and 3. All pass; worst
+  difference is 9e-5 on sums of 4096 terms (float rounding from reduction order).
+- Caveat: the reference is a transcription of the scalar code, not a call into the trainer,
+  because the FiLM functions are private to the tier class. The vector path (bound 0 on the
+  CPU) computes the same formulas; a call-level check would need the tier code exposed.
+- Done: the 1x1 mixin, forward (conv with bias, then residual add into the next layer), backward
+  input gradient, weight gradient and bias gradient. The mixin reuses the convolution shaders with
+  K=1 and no dilation; new shaders are `mixin_residual.comp` and `mixin_bias_grad.comp`.
+  `mixin_test.cpp` checks against the CPU kernels in `src/kern.h` directly (no transcription). Passes.
+- Done: the skip head, forward (`head_fwd.comp`), gradient into the skip accumulator
+  (`head_bwd_dskip.comp`, written as a gather), and the head's weight, bias and scale gradients
+  (`head_bwd_reduce.comp`, one workgroup per output scalar). `head_test.cpp` checks against a
+  transcription of the CPU code in `tier_interleaved.inc` (the head is private to the tier class).
+  Passes at T = 1, 100 and 4096.
+- Done: the knob encoder MLP, forward (`enc_fwd.comp`: hidden layer, SiLU, tanh output) and
+  backward (`enc_bwd.comp`: gradients for both linear layers, through the tanh and the SiLU). Each
+  runs as one workgroup, since P and H are small. `enc_test.cpp` checks (P, H) = (8, 8) and (5, 16)
+  against a transcription of `encode` and `encoderGrad`. Passes.
+- Done: the default loss, ESR with pre-emphasis (`esr.comp`), and MRSTFT at three resolutions
+  (`mrstft.comp`: reflect pad, periodic Hann, radix-2 complex FFT in shared memory, magnitudes,
+  L1 gradient and inverse; `mrstft_fold.comp`: overlap-add and reflect-fold back to the signal).
+  `loss_test.cpp` calls the trainer's own `LossWork` (PFFFT, built with -ffast-math), so it checks
+  against the real CPU code. At T = 4410 and 9000: loss relative error 3e-8, gradient error 1e-10
+  against a gradient of 1e-3 scale; target magnitudes match to 4e-6.
+- Done: AdamW (`adam.comp`; learning-rate groups and masks as in the trainer). `adam_test.cpp` calls
+  the trainer's own `AdamW::step` on a real layout (8 channels, 8 knobs, 8 hidden) over three steps:
+  weights, first and second moments match exactly.
+- Every part of the training step now has a GPU version checked against the CPU, except the MSE loss
+  (an option, not the default). Nothing is wired into `pnam-train` yet, and nothing has run on a real
+  GPU: all tests ran on lavapipe.
+- Not yet: timing on real hardware (lavapipe is a CPU emulator, so its wall times say nothing
+  about GPU speed), and wiring the kernels into the trainer. The weight-gradient
+  shader runs a serial loop over samples per weight, which will be slow on a GPU; it needs a
+  reduction before any timing is meaningful.
+- The shader is a naive one-thread-per-output version. Optimise only after the phase 1 hot
+  parts are all ported, and measure each change.
+
+### Phase 3: full forward and backward on the GPU
+
+Add the skip head, the mixin, and the batched weight gradients. Keep Adam, the knob MLP and
+the checkpoint code on the CPU. Add the MRSTFT loss on the GPU only if phase 1 shows it on
+the critical path (it was 14% of their step on the GPU).
+
+- Gate: a short training run's validation ESR matches the CPU trainer within the run-to-run
+  noise, measured on the same seed.
+
+#### Phase 3-4 progress (2026-12-18): integration and first run on blackbox
+
+- `src/gpu_tier.{h,cpp}` implements `pnam::Tier` on the GPU: the whole forward and backward pass
+  for one example. Control path, encoder, loss and gradient mapping stay on the host (they are tiny,
+  and the CPU loss is reused unchanged). Shaders are in `src/gpu_shaders/` (SPIR-V, checked in).
+- Parity against the CPU tier (`makeTier`) on the same weights, audio, knobs and loss: forward output
+  about 1e-6, loss relative 1e-7 or better, gradient about 1e-6 on values of order 1. Three layouts:
+  with encoder, without, and with FiLM and activation bounds. Passes on lavapipe and on blackbox's
+  RX 9070 XT (RADV).
+- The trainer builds with `-DPNAM_GPU=ON` (off by default, so the CPU build is unchanged) and runs
+  with `--device vulkan`. Device choice prefers a discrete GPU.
+- End to end on blackbox, toy set, 2 epochs x 20 steps, same seed: losses agree to about six
+  significant figures (for example step 20 of epoch 2: CPU 2.374895, Vulkan 2.374870).
+- Speed, first measurement (T = 44100, width 8): one example, CPU 114 ms, GPU 52 ms (after
+  parallelising the weight-gradient reduction; it was 516 ms before). In the trainer the GPU path is
+  slower overall (0.84 s/step against 0.12 s/step on the CPU with 12 threads), because the engine runs
+  examples in parallel on the CPU but the GPU path serialises them behind one lock.
+- Device-local arenas (done): parameters and activations now live in device-local memory, with
+  host-visible staging and I/O buffers copied inside the command buffer. On the RX 9070 XT, one example
+  at T = 44100 takes 15.7 ms (was 52 ms), against 114 ms on the CPU. Parity unchanged (lavapipe and RX 9070 XT).
+- Trainer, same toy run (2 epochs x 20 steps, same seed): CPU 2.6 s/epoch, Vulkan 5.1 s/epoch. The GPU
+  path is still slower overall. Losses still match (step 20 of epoch 2: CPU 2.374895, Vulkan 2.374870).
+- Correction to the numbers above: 114 ms is one example on one thread (bench.cpp), not a 12-thread step.
+  The trainer log gives the 12-thread CPU figure: 2.6 s/epoch = 130 ms per 16-example step, about 8 ms
+  per example in aggregate. The GPU runs one example at a time at about 16 ms, so the GPU is about 2x
+  slower in the trainer.
+- Convolution tiling (tried, reverted): one workgroup per 32 samples, taps staged in shared memory, with
+  one barrier (C <= 16) or one barrier per tap (C <= 32). Parity held, but the step time did not improve
+  (16.0 ms per tap-staged version, 22.0 ms with 45 KB of shared memory per workgroup, 15.3 ms after reverting).
+  Shrinking the shared tiles to 8 channels still gave no gain.
+- Where the time goes (scratch microbenchmark, RX 9070 XT): 280 dispatches with barriers cost about 11 us
+  each even with almost no arithmetic (about 3 ms per step). A real layer-shaped dispatch (K = 6) costs about
+  40 us. Each kernel launches about 1,400 workgroups for one example, which run in waves, so each kernel
+  is bounded by wave latency and dispatch overhead rather than arithmetic (about 1 GFLOP per example).
+- Batching measured before the refactor (scratch microbenchmark, naive forward kernel, K = 6, T = 44100,
+  C = 8, 280 dispatches): one example per dispatch costs 24 us each; four examples 71 us (about 18 us per
+  example); sixteen examples 204 us (about 13 us per example). So batching by 16 gives about 1.9x on the
+  convolution. Scaled to the whole step, that suggests roughly 7-8 ms per example, about the CPU's
+  aggregate 8 ms. Batching alone is unlikely to make the GPU clearly faster than the CPU here.
+- Batched GPU tier (done, 2026-12-18): one call processes a minibatch. Activations are replicated per example
+  at a fixed stride; every kernel takes the example from group y. FiLM gain and bias are per example (they depend
+  on the knobs), and FiLM partial gradients are per example (summed on the host). Parity holds for 4 layouts and
+  batch sizes 2 and 3 (tests/batch_test on lavapipe and RX 9070 XT, loss rel <= 1e-6, gradient error <= 1e-5 relative).
+  Trainer: `Engine::step` calls `stepBatch` once per tier when `--device vulkan`; the CPU path is unchanged.
+- Two bugs found on the way: reading the gradient readback through host-visible write-combined memory cost
+  about 35 ms per example (fixed: copy once; the readback buffer is now cached host memory). Single-example
+  step went 48 -> 12 ms after this.
+- Measured, RX 9070 XT, T = 44100, C = 8: single example 12.3 ms; batch of 16: 7.3 ms per example.
+  Toy trainer (2 epochs x 20 steps, batch 16): CPU 2.6 s/epoch, Vulkan 2.8 s/epoch; losses agree to ~1e-5.
+- Where the batched time goes (kernel families removed one at a time, per example): weight gradient
+  (`conv_bwd_wgrad`, one workgroup per weight looping over all samples) 7.3 -> 3.4 ms; mixin bias gradient
+  -1.3 ms; all forward kernels together -1.5 ms; FiLM backward -0.5 ms.
+- Tiled weight gradient (done): `conv_bwd_wgrad_part` takes 128 samples of one example per workgroup and computes
+  the partial sums for all weights; `conv_bwd_wgrad_reduce` adds the chunks. Tile size follows the layout (8, 16 or 32
+  channels); the 32-channel tiles alone gave no gain, because the shared memory per workgroup limited occupancy.
+  Parity unchanged (lavapipe; not yet re-run on RX for the 8/16 variants except the benchmark and toy run).
+- Measured after tiling, RX 9070 XT, T = 44100, C = 8: single example 8.8 ms; batch of 16 4.8 ms per example
+  (was 7.3). Toy trainer (2 epochs x 20 steps, batch 16): CPU 2.6 s/epoch, Vulkan 2.5 s/epoch; losses agree to ~1e-5.
+  The Vulkan path is now slightly faster than the CPU on this toy run; it is not yet tested on a real training run.
+- Mixin bias gradient tiled the same way (chunk partial sums, then the shared reduce): batch per example 4.8 -> 3.8 ms.
+  The partial-sum kernel now shares each (j,i) pair among 256/(C*C) threads when C <= 16 (was: 64 of 256 threads at C = 8).
+  Parity re-run: lavapipe and RX 9070 XT, for 4 layouts including C = 32 (added to batch_test).
+- Fusion (done, small): the layer's convolution and FiLM run in one kernel (`conv_film_fwd`), and the mixin's 1x1
+  convolution and residual add run in one (`conv_res_fwd`). Forward dispatches 4 -> 2 per layer; the intermediate
+  `tmp` buffer is gone. Parity unchanged. Gain: 3.8 -> about 3.65 ms per example (~4%), as the ceiling predicted.
+- Current numbers, RX 9070 XT, T = 44100, C = 8: single example 7.2 ms; batch of 16 3.65 ms per example.
+  Toy trainer (2 epochs x 20 steps, batch 16): CPU 2.6 s/epoch, Vulkan 1.8 s/epoch; losses agree to ~3e-5.
+- Lesson from this round: the largest wins came from removing work that scaled with the whole batch in one workgroup
+  (the weight and mixin bias gradients), not from fusion. Remaining cost by family (per example, before fusion):
+  weight gradient ~0.8 ms, backward convolution and FiLM ~0.6 ms, forward ~0.7 ms (now lower).
+- Option 3 (kernel fusion), tested as a ceiling: fusing the forward FiLM and mixin residual into the convolutions
+  can remove at most the forward kernels' share (about 1.5 ms per example), and only part of that is dispatch
+  overhead. Batching already amortises dispatch overhead, so fusion is a small win. Not implemented.
+- Next: the remaining items are small (each under 15%). The gradient readback and the host mapping are now cheap.
+  Open: the old standalone tests (gpu/bwd_conv_test, gpu/mixin_test, conv_fwd_test, film_test) still load the removed
+  shader layouts; update or remove them.
+- Implication: one example per dispatch is too little work for the GPU. Fixed costs repeat for every
+  layer and every example.
+- (Superseded by the batched results below.)
+
+### Phase 4: integration
+
+`pnam-train --device vulkan`, with the same checkpoint and export format, and a clean
+fallback to the CPU when Vulkan is unavailable or fails at start-up. Document the flag.
+
+## Targets
+
+- blackbox: AMD RX 9070 XT, a good Linux Vulkan target. It is currently a render worker, so
+  it has to be free for training runs.
+- Mac Studio: Vulkan through MoltenVK. Their release notes call this experimental.
+
+## Risks
+
+- The gain on our model may be smaller than theirs, because our model differs.
+- Their MRSTFT change was not bit-identical. Our parity tests need tolerances, and a
+  difference in results has to be shown to be within noise.
+- Vulkan on macOS is experimental, so the Mac may need the CPU path.
+- Maintenance: a second implementation of the model has to stay in step with the CPU trainer.
+
+## Open decisions
+
+- Which machine is the first Vulkan target (blackbox or the Mac Studio)?
+- Whether the GPU path replaces the CPU path or sits beside it.
