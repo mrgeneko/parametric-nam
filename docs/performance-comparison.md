@@ -46,13 +46,11 @@ Vulkan fp16 59.6 ms.
   trainer `parametric-nam` at `30ad58e`. The Macs: C++ trainer `33044d3` (Air) and `1948787` (Studio), PyTorch
   trainer `e7da9a7` (Air) and `343b6b1` (Studio). The Macs' builds predate the Vulkan work and the recent CPU
   work; they are what is installed there.
-- **Batch size on the Vulkan trainer.** This comparison uses batch 32, the largest that works at 48000 samples: a
-  Vulkan buffer holds at most 4 GiB on the RX 9070 XT (RADV), and the activations of width 8 at batch 32 take just
-  under that. At batch 64 (the Mark V and Dumble recipe) they take 7 GB; the driver does not refuse the buffer,
-  the part past 4 GiB reads and writes garbage, and training goes to NaN. Before `bd0f079` in the C++ trainer
-  repository that happened silently; now the trainer exits with the sizes. There are therefore no batch 64 figures
-  for Vulkan here, and the Vulkan trainer cannot yet run that recipe. Supporting it means splitting a step into
-  sub-batches while keeping the loss's whole-batch terms (the batch size and the mean target energy).
+- **Batch size on the Vulkan trainer.** This comparison uses batch 32. A Vulkan buffer holds at most 4 GiB on the
+  RX 9070 XT (RADV), and the activations of width 8 at batch 64 and 48000 samples take 7 GB; before `bd0f079` the
+  driver let that through silently and training went to NaN. Now the trainer splits such a step into sub-batches
+  (`538561c`). Measured on the JCM900 data, width 8, batch 64, 48000 samples, 10 steps per epoch: CPU trainer
+  0.50 s/step, Vulkan fp32 0.088 s/step (5.7x), fp16 0.060 s/step (8.3x), same losses.
 - **The Vulkan figures are before the loss moved to the GPU** (`bee8186`; about 15% faster at width 8 fp32 and
   about 30% at widths 4,6,8 fp16 on batch 16, see `vulkan-mlp-film-plan.md`, round 10) and were not repeated.
 - **Commit hashes** are the ones after the history rewrite of 2026-12-18 (author address changed): `d5c3399` is now

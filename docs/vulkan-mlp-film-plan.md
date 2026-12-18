@@ -490,15 +490,194 @@ Per-kernel times (width 8, B = 16, T = 44100, serialised) put `wgrad_part` first
 1.2 ms for the mixins, of 13.3 ms. The arithmetic is about 0.2 ms of that and the memory traffic about 1 ms, so the
 kernel is limited by something else (load instructions, latency).
 
-- **Two input channels per thread (`0b5aa9b`, reverted in `08f59a9`).** One packed load of x served a pair of
-  channels: 7 loads for 48 multiply-adds instead of 24. It looked like a clear gain (width 8 fp16 15 -> 11-12 ms,
-  fp32 22 -> 21 ms) and passed every single-step test, but **it made the gradient wrong from the second step on**:
-  the same step repeated on one engine returned a gradient that grew by about 0.09 per call, nearly every tensor
-  drifted (the FiLM biases most), and a real 2-epoch run on the JCM900 data went to NaN. It was found by running
-  the real trainer; the cause is not known (every entry of the kernel's output buffer is written, which a sentinel
-  test confirmed). The speed figures of that change are void. New tests that would have caught it:
-  `gpu/step_seq_test.cpp` (twelve training-like steps against the CPU engine) and `gpu/repeat_test.cpp` (one step
-  repeated). Four input channels per thread was slower still.
+- **Two input channels per thread (`0b5aa9b`, reverted in `08f59a9`, restored in `94ed0d6`).** One packed load of x
+  serves a pair of channels: 7 loads for 48 multiply-adds instead of 24. It was reverted after real runs at batch 64
+  went to NaN and multi-step gradients drifted, which I blamed on the kernel (a bisect pointed at it). **That was
+  wrong:** the cause was the 4 GiB buffer limit below (batch 64 of 48000 samples overflowed the activation buffer;
+  the garbage past 4 GiB changes with the memory layout and timing, which made the bisect land on whatever commit
+  moved things). With the buffer limit handled the kernel passes everything: `step_seq_test` against the CPU engine
+  at B = 16/32/64, T = 6000/44100/48000, fp32 and half; `repeat_test` returns the identical gradient on every call;
+  a real JCM900 run (batch 64, 48000 samples, 3 epochs x 10 steps) gives the CPU trainer's losses on Vulkan fp32 and
+  fp16. Four input channels per thread was slower.
+- **Matrix instructions (`VK_KHR_cooperative_matrix`), not kept.** A fp16-only kernel on 16 x 16 x 16 tiles (two
+  samples of 8 channels per row; the diagonal blocks of `D^T X` are the gradient) passed the parity tests and gave
+  the same weight-gradient time as the register kernel (3.0 against 3.15 ms serialised) and the same step time
+  run for run, at chunk sizes 256 to 2048. The kernel reads about 22 MB per layer in 130 us, a quarter of the
+  memory bandwidth, so the multiply-adds are not what limits it. Dropped with the device-feature plumbing.
+- **Per-example zeroing of the input-gradient buffer** (16 fills a step): removing it changed nothing measurable.
+- **The GPU clocks need about 2 s under load to ramp up.** `engine_bench` used 3 warm-up and 10 measured steps,
+  which measured them still ramping (width 8 fp16 varied from 10.5 to 14.9 ms for the same binary). It now warms up
+  for 2 s and measures 40 steps; the numbers are stable to 0.2 ms. Steady figures at B = 16, T = 44100, with the
+  loss on the GPU: width 8 fp32 19.4 ms, fp16 10.8 ms; widths 4,6,8 fp32 43.4 ms, fp16 26.1 ms. Per-kernel at width
+  8 (serialised, sums to 11.5 ms): weight gradient of the convolutions 2.9, `conv_film_fwd` 2.2, `mixin_film_bwd`
+  2.0, `conv_bwd_dx` 1.1, mixin weight gradient 1.0, skip sum 0.6. `conv_film_fwd` moves about 52 bytes per
+  sample, 1.3 ms at the full memory bandwidth, so it is within a factor of 1.7 of the limit.
+
+**The bug behind it: batches too big for one buffer.** On the RX 9070 XT a buffer holds at most 4 GiB
+(`maxBufferSize` 0xfffffffc, `maxStorageBufferRange` 4 GiB - 1). At batch 64 with 48000-sample crops the activation
+arena is 7 GB. RADV does not refuse it; the part past 4 GiB reads and writes garbage, every gradient is wrong from
+step 0 (error about 1e6 against the CPU) and training goes to NaN. The earlier `engine_bench` figures at batch 64
+(158 ms, "about 33 hours for Dumble on the 9070") and the 0.131 s per step from a real run were for that wrong
+computation and are void. `bd0f079` makes the program exit with the sizes; `538561c` splits a step that does not fit
+into equal sub-batches (`maxExamples` asks the tier), summing losses and gradients. The loss divides by the whole
+batch's size and mean pre-emphasised target energy, so each part is given both (`LossSpec::batchTotal`,
+`meanEnergy`). `PNAM_GPU_MAX_EXAMPLES=n` forces a split for tests.
+
+Steady figures with the pair kernel, loss on the GPU (`engine_bench`, 2 s warm-up): width 8, B = 16, T = 44100:
+fp32 18.9 ms, fp16 10.3 ms; widths 4,6,8: fp32 42.9 ms, fp16 25.6 ms; width 8, B = 32, T = 48000: 42.9 / 24.0 ms;
+width 8, **B = 64, T = 48000: 87.1 ms fp32, 49.1 ms fp16** (two sub-batches). Real trainer on the JCM900 data,
+batch 64, 48000 samples, width 8: 0.088 s/step fp32 and 0.060 s/step fp16, against 0.50 s/step for the CPU trainer
+on the same machine (5.7x and 8.3x), with the same losses.
+
+What is left: the engine step at C = 8 is about 50 ms against about 28 ms of GPU time; the rest is CPU (loss over
+  16 x 44100 samples, control and gradient mapping) and waiting, which overlapping the next batch's preparation
+  with GPU work would address.
+
+#### Round 6 (2026-12-18): per-width kernels, fewer bytes per layer
+
+- Correction to round 5's "what is left": the gap between the step and the per-kernel timestamps was mostly GPU
+  clock state from run to run, not CPU work. Run back to back, the engine's forward and backward fences at C = 8
+  took about 35 ms against a 30 ms single-tier step. Engine comparisons must be interleaved runs.
+- Smaller batches are not faster per example (B = 2 to 16 all about 2 ms per example at C = 8), so the kernels were
+  not limited by DRAM but by instruction issue: the convolutions ran one invocation per output element, with
+  K*C loads of x and K*C weight loads through vector memory (the weight index depended on the lane's channel).
+- Specialization constant for the channel count (one pipeline per width, `vku::makePipe(..., &C)`):
+  conv_film_fwd and conv_bwd_dx now run one invocation per sample over all channels, with uniform weight indices
+  (scalar loads) and each input row loaded once per tap: 1.6x (C = 8) to 3x (C = 4) faster each. The weight-
+  gradient tile and the fused mixin + FiLM backward take the same constant: 1.7-1.9x and 1.1x. Sums run in the same
+  order, so outputs match exactly.
+- After that the layer kernels run near the card's DRAM bandwidth (about 500-580 GB/s), so the next gains came from
+  moving fewer bytes:
+  - the mixin forward is computed inside the layer forward from the last tap's row (x_i at t) and a in registers;
+    conv_res_fwd is gone (saves reading a and x again, and one barrier per layer);
+  - the skip accumulator is no longer read and written in every layer: `skip_sum.comp` adds the saved activations
+    every 8 layers, beside the next layer's forward, in the same order (bit-identical). Tried every 1, 2, 4 and 8
+    layers and an in-layer mode for small widths; 8 measured best at every width from 4 to 10;
+  - the mixin + FiLM backward computes leaky's slope from hpre*gm + bt (`precise` in both kernels, so it is the same
+    value as the forward's) instead of reading a: 5.2 -> 3.9 ms at C = 8;
+  - the activation arena is zeroed once per tier: the history pads and the dh tail are never written, so the
+    ~400 small fills per step are gone. The backward's gradient fills were redundant too (the forward's upload of
+    the parameter arena already zeroes them).
+- The engine prepares the loss targets on the worker threads while the GPU runs the forward pass (step and
+  validation).
+- Engine-level result, RX 9070 XT, B = 16, T = 44100, step medians, a15403d -> now (interleaved): C = 4
+  23.2 -> 13.4 ms (-42%); C = 8 50.3 -> 26.0 ms (-48%); widths 4,6,8 about 98 -> 57.6 ms (-41%). Validation (64
+  windows): C = 8 78 -> 41 ms. GPU time at C = 8 (serialised timestamps, T = 50446): 34 -> about 21 ms.
+- Not done: the CPU loss between the passes (about 2 ms at C = 8, 6 ms for 4,6,8) still leaves the GPU idle;
+  fp16 activations would halve the remaining traffic but change the numerics.
+
+#### Round 7 (2026-12-18): small transfers
+
+- `ctl_scatter.comp` moves every example's per-layer FiLM gains and biases from the upload buffer into the arena in
+  one dispatch (it replaces 2 x 23 small copies per example, 736 per step at B = 16): transfers 1.3 -> 0.8 ms of GPU
+  time; step medians C = 4 13.4 -> 12.7 ms, C = 8 26.0 -> 25.6, widths 4,6,8 57.6 -> 56.4.
+- Workgroup size of the layer convolutions (32, 64, 128, 256): all within 0.5 ms of each other; kept 64.
+- What is left at C = 8 (GPU time per step, T = 50446): conv_film_fwd 4.6 ms, weight-gradient partials 6.1,
+  mixin + FiLM backward 3.9, conv_bwd_dx 2.0, skip sums 1.5, transfers 0.8. The remaining step time beyond the GPU
+  is the CPU loss between the passes (about 2 ms at C = 8).
+
+#### Round 8 (2026-12-18): half-precision activations (`--gpu-precision fp16`)
+
+- What it is: with `--device vulkan --gpu-precision fp16` the training steps store x, hpre, a, the skip accumulator, the
+  skip gradient, dx and dh as IEEE half (packed in pairs, `half.glsl`); all arithmetic and every gradient sum stays
+  float32. Default is fp32. Even widths only (odd widths run fp32: a pair of channels is one 32-bit word). Validation
+  and rendering stay float32, so reported ESRs do not carry the half-precision noise. The gradient is scaled by a power
+  of two (largest dy in [1, 2)) before the backward pass and unscaled when read back, because unscaled gradients sit
+  below half precision's smallest normal number; a step whose gradient overflows is redone in float32.
+- Rounding: `packHalf2x16` rounds toward zero on RADV (measured: every error one-sided). Stored values shrank by half an
+  ulp on average, the 23 layers' errors added up to a gain error of about 0.7% in the output, and the head gradients came
+  out 16x too large (a DC bias in the residual). Values are now rounded to nearest first (Veltkamp split, three float
+  operations; exact in half), after which the pack is exact. A bit-twiddling round-to-nearest was correct but took
+  3.7 ms where the Veltkamp version takes 1.7 ms for the layer forward.
+- Numerics, trained checkpoints (width 8, 3 and 5 from the Dec 9 and Dec 17 runs), 8 windows of 1 s, a target = the
+  float32 output plus noise at the level of the residual (`gpu/half_probe.cpp`, `gpu/half_cmp.cpp`):
+
+  | residual (ESR) | loss, half vs fp32 | training-pass output error | gradient: relative L2 error | cosine |
+  |---|---|---|---|---|
+  | 0.14 amplitude (about 0.02) | 0.08-0.13% | 0.40-0.53% | 1.1-4.8% | 0.99997-0.99999 |
+  | 0.07 amplitude (about 0.005) | 0.3-0.5% | 0.40-0.53% | 2.0-9.7% | 0.99995-0.99999 |
+
+  The output error is -46 to -48 dB (an ESR of about 2e-5), 0.4% of an ESR of 0.005 and 0.06% of the ESR 0.0365 of the
+  Mark V run. It would start to matter below an ESR of about 3e-4. The gradient error is far below the batch-to-batch
+  noise of a 16-window step, and the worst parameters are the head weights and the last layer's FiLM sums. Odd widths
+  and validation are bit-identical to fp32 (`gpu/half_test.cpp`).
+- Speed, RX 9070 XT, B = 16, T = 44100, step medians (fp32 -> fp16): C = 4 13.2 -> 11.3 ms (-14%); 8 25.6 -> 18.9 (-26%);
+  widths 4,6,8 56.3 -> 41.3 (-27%). GPU time at C = 8, T = 50446: 20.5 -> 10.6 ms (skip sums 1.5 -> 1.0, mixin + FiLM
+  backward 3.9 -> 1.8, layer forward 4.5 -> 1.7, input gradient 2.0 -> 0.85, weight gradients 6.3 -> 3.8). Loading a
+  pair of channels per word matters (two scalar loads of the same word were no faster than fp32); the fp32 path keeps
+  its scalar loads. `ctest` and the GPU parity tests pass in both modes.
+- Where the step goes now (C = 8, fp16, 12 worker threads): forward 4.8 ms, backward 10.0, loss 2.3, host work 1.3. The
+  loss between the passes is 12-13% of the step (5.2 of 39.7 ms for widths 4,6,8), the ceiling for overlapping it with
+  GPU work: it would need the batch split in two with the second half's forward running during the first half's loss,
+  and the split costs some GPU efficiency. Not built.
+- The host loss-scale scan is cheaper (0.42 -> 0.16 ms, 1.3 -> 0.56 for three widths).
+- Not tried: half-precision storage of the weight-gradient partials and the reduction workspaces (small), and fp16
+  arithmetic.
+
+#### Round 9 (2026-12-18): where the remaining step time is, and two things that did not help
+
+Width 8, fp16, B = 16, T = 44100, RX 9070 XT: a step is about 18 ms; the forward submit takes 4.2 ms and the
+backward 9.7 ms; the kernels timed one by one add up to 10.6 ms. Recording the command buffers is not the gap
+(0.02-0.1 ms forward, 0.33 ms backward); the loss between the passes is 2.3 ms on the CPU. About 3 ms of the
+two submits is not kernel time: the gaps between dependent dispatches.
+
+- Overlapping the convolution weight gradient with the next layer's fused FiLM/mixin backward (moving it from
+  group B to group A, timing only, not numerically valid): 18.8 -> 18.9 ms at width 8 and 41.5 -> 42.6 ms at
+  widths 4,6,8. No gain: the kernel already fills the GPU. Dropped.
+- Compute-only pipeline barriers (stage and access masks without transfer) instead of the compute + transfer
+  ones: 18.4 -> 18.4 ms and 40.6 -> 41.7 ms. No effect on RADV.
+
+What is left, in order of expected return: the loss on the GPU (about 2.3 ms at width 8, 5-6 ms for three
+widths, with the readback and upload around it; needs FFT kernels), then matrix instructions for the weight
+gradient (3.8 of the 10.6 ms of kernel time; needs a fallback where the extension is missing), then fusing the
+skip sums (1 ms).
+
+#### Round 10 (2026-12-18): the loss on the GPU (`bee8186`; was `d977f9d` before the history rewrite)
+
+The MR-STFT (512, 1024, 2048; hop N/4; reflect padding) plus the pre-emphasised ESR (or MSE) loss and its
+gradient now run on the device, so a step is one submission from the audio upload to the gradient readback: the
+model output is not read back and dy is not uploaded.
+
+- Five shaders: `loss_stft` (one complex FFT per frame carries both the output and the target; Hann window,
+  magnitudes, per-frame loss terms and the spectral gradient), `loss_grad` (gradient back to the time domain by
+  the conjugate trick with a complex inverse FFT, overlap-add of the frames, folding the reflect padding),
+  `loss_energy` and `loss_den` (the ESR numerator and denominator reductions), `loss_scale` (the loss
+  normalisation, the largest |dy| for the fp16 loss scale, and the final sum).
+- Used when B <= 64 and no tier is frozen; `PNAM_CPU_LOSS=1` keeps the CPU loss. A non-finite fp16 gradient redoes
+  the step in fp32 as before.
+- Parity (`gpu/engine_test`, lavapipe and RADV): step loss and gradients against the CPU loss agree to about
+  1e-7 for the default loss, MSE, no pre-emphasis, no spectral term, other weights and floor, an odd length and
+  a short one. fp16 steps are covered by `half_test`.
+- Step time (median, B = 16, T = 44100, RX 9070 XT):
+
+| Tiers | fp32, CPU loss | fp32, GPU loss | fp16, CPU loss | fp16, GPU loss |
+|---|---|---|---|---|
+| width 8 | 25.8 ms | 22.2 ms | 18.5 ms | 15 ms |
+| widths 4,6,8 | 55 ms | 49 ms | 42.5 ms | 30 ms |
+
+  The gain is the CPU loss (2.3 ms at width 8, 5-6 ms for three widths), the output readback and the dy upload.
+  Three widths in fp16 gain most (12 ms) because the CPU loss between the passes is no longer a serial step.
+- Found on the way: the CPU `LossWork::reflectPad` read past its buffer when an example was no longer than the
+  padding (T <= 1024 for the 2048 STFT). Real crops are 48000 samples, so training never hit it; it now throws.
+
+What is left: matrix instructions for the weight gradient (3.8 of the 10.6 ms of kernel time; needs a fallback
+where the extension is missing), then fusing the skip sums (1 ms).
+
+#### Round 11 (2026-12-18): the weight gradient: one idea reverted for a correctness bug, one dropped as no gain
+
+Per-kernel times (width 8, B = 16, T = 44100, serialised) put `wgrad_part` first: 4.0 ms for the convolutions and
+1.2 ms for the mixins, of 13.3 ms. The arithmetic is about 0.2 ms of that and the memory traffic about 1 ms, so the
+kernel is limited by something else (load instructions, latency).
+
+- **Two input channels per thread (`0b5aa9b`, reverted in `08f59a9`, restored in `94ed0d6`).** One packed load of x
+  serves a pair of channels: 7 loads for 48 multiply-adds instead of 24. It was reverted after real runs at batch 64
+  went to NaN and multi-step gradients drifted, which I blamed on the kernel (a bisect pointed at it). **That was
+  wrong:** the cause was the 4 GiB buffer limit below (batch 64 of 48000 samples overflowed the activation buffer;
+  the garbage past 4 GiB changes with the memory layout and timing, which made the bisect land on whatever commit
+  moved things). With the buffer limit handled the kernel passes everything: `step_seq_test` against the CPU engine
+  at B = 16/32/64, T = 6000/44100/48000, fp32 and half; `repeat_test` returns the identical gradient on every call;
+  a real JCM900 run (batch 64, 48000 samples, 3 epochs x 10 steps) gives the CPU trainer's losses on Vulkan fp32 and
+  fp16. Four input channels per thread was slower.
 - **Matrix instructions (`VK_KHR_cooperative_matrix`), not kept.** A fp16-only kernel on 16 x 16 x 16 tiles (two
   samples of 8 channels per row; the diagonal blocks of `D^T X` are the gradient) passed the parity tests and gave
   the same weight-gradient time as the register kernel (3.0 against 3.15 ms serialised) and the same step time
@@ -523,8 +702,7 @@ per step I read from a real run. `bd0f079` makes the program exit with the sizes
 step split into sub-batches that keeps the loss's whole-batch terms (it divides by the batch size and uses the
 batch's mean target energy), which is not done.
 
-What is left: batch 64 (above); the cause of the pair-kernel bug (the same idea would be worth 20% at width 8 fp16);
-fusing the skip sums (0.6 ms); `conv_film_fwd` and `mixin_film_bwd` (2.2 and 2.0 ms).
+What is left: fusing the skip sums (0.6 ms); `conv_film_fwd` and `mixin_film_bwd` (2.2 and 2.0 ms).
 
 ### Phase 4: integration
 
