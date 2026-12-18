@@ -387,6 +387,16 @@ the critical path (it was 14% of their step on the GPU).
 - Not done: the CPU loss between the passes (about 2 ms at C = 8, 6 ms for 4,6,8) still leaves the GPU idle;
   fp16 activations would halve the remaining traffic but change the numerics.
 
+#### Round 7 (2026-12-18): small transfers
+
+- `ctl_scatter.comp` moves every example's per-layer FiLM gains and biases from the upload buffer into the arena in
+  one dispatch (it replaces 2 x 23 small copies per example, 736 per step at B = 16): transfers 1.3 -> 0.8 ms of GPU
+  time; step medians C = 4 13.4 -> 12.7 ms, C = 8 26.0 -> 25.6, widths 4,6,8 57.6 -> 56.4.
+- Workgroup size of the layer convolutions (32, 64, 128, 256): all within 0.5 ms of each other; kept 64.
+- What is left at C = 8 (GPU time per step, T = 50446): conv_film_fwd 4.6 ms, weight-gradient partials 6.1,
+  mixin + FiLM backward 3.9, conv_bwd_dx 2.0, skip sums 1.5, transfers 0.8. The remaining step time beyond the GPU
+  is the CPU loss between the passes (about 2 ms at C = 8).
+
 ### Phase 4: integration
 
 `pnam-train --device vulkan`, with the same checkpoint and export format, and a clean
