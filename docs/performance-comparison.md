@@ -20,10 +20,11 @@ is the 1x reference.**
 | PyTorch, MPS (torch 2.12) | Mac Studio, M5 Ultra | 6.6 | 2.0x |
 | C++ CPU trainer | MacBook Air, M5 (10 cores) | 8.7 | 1.5x |
 | PyTorch, MPS (torch 2.12) | MacBook Air, M5 | 40.6 | 0.32x |
-| C++ CPU trainer, PyTorch | Mac mini, M4 Pro | not measured | see below |
+| C++ CPU trainer | Mac mini, M4 Pro (12 cores) | 4.6 | 2.8x |
+| PyTorch, MPS (torch 2.12) | Mac mini, M4 Pro | 16.9 | 0.77x |
 
 Per-step times printed by the C++ trainer in the same runs: ThinkCentre 1.19 s, blackbox CPU 0.33 s,
-blackbox Vulkan fp32 0.072 s and fp16 0.052 s, Mac Studio 0.093 s, MacBook Air 0.38-0.41 s.
+blackbox Vulkan fp32 0.072 s and fp16 0.052 s, Mac Studio 0.093 s, Mac mini 0.20-0.21 s, MacBook Air 0.38-0.41 s.
 
 Engine step only (forward, loss and backward; no data preparation, optimizer or validation), same widths,
 batch 32 and 48000 samples, from `gpu/engine_bench.cpp` on blackbox: CPU 370 ms, Vulkan fp32 82.6 ms,
@@ -40,6 +41,7 @@ Vulkan fp16 59.6 ms.
   seconds, so the 1-2 s/epoch figures carry about 10-20% rounding error.
 - **The MacBook Air was in use** (Xcode and an app build running, load average 5) while it was measured, so its
   figures are pessimistic. The other machines were idle.
+- **The Mac mini** was reached as user `chewie`, was idle (load 1.6), and ran the C++ trainer binary in `~/work/pnam-mini/bin` and PyTorch from `parametric-nam` at `30ad58e`.
 - **Different code versions.** Linux machines: C++ trainer at `d5c3399` (the Vulkan alignment fix), PyTorch
   trainer `parametric-nam` at `30ad58e`. The Macs: C++ trainer `33044d3` (Air) and `1948787` (Studio), PyTorch
   trainer `6931b20` (Air) and `871fdd2` (Studio). The Macs' builds predate the Vulkan work and the recent CPU
@@ -55,7 +57,7 @@ Vulkan fp16 59.6 ms.
 
 From `scaling-training.md`, measured with PyTorch on MPS, widths 5,9, batch 38 (not comparable with the
 table above): M4 Pro mini 1.326 s/step, M5 MacBook Air 2.390 s/step, M3 Max MacBook Pro 0.905 s/step. The
-Mac mini M4 Pro was not reachable for this comparison (SSH key refused), so it has no row above.
+Mac mini rows above were measured later on the same configuration.
 
 ## Machines
 
@@ -65,6 +67,7 @@ Mac mini M4 Pro was not reachable for this comparison (SSH key refused), so it h
 | ThinkCentre M920q | i5-8400, 6c/6t, 22 GB | none | |
 | Mac Studio | M5 Ultra, 30 cores | integrated | |
 | MacBook Air | M5, 10 cores | integrated | |
+| Mac mini | M4 Pro, 12 cores, 24 GB | integrated | login `chewie` |
 
 ## Reproducing
 
