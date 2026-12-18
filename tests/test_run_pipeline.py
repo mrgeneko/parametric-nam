@@ -641,3 +641,58 @@ def test_explicit_torch_is_not_refused_by_the_cpu_check(tmp_path):
                       "--stages", "release")
     assert "cannot do this run" not in r.stderr
     assert r.returncode == 0
+
+# --------------------------------------------------------------------------- per-tier clipping default
+
+@pytest.mark.parametrize("explicit,widths,expected", [
+    (None, "4,8", True),      # multi-tier: on by default
+    (None, "3,5,8", True),
+    (None, None, False),      # one tier (the trainer's default width): joint and per-tier are the same
+    (None, "8", False),
+    (False, "4,8", False),    # explicit opt-out wins
+    (True, "8", True),        # explicit opt-in wins
+])
+def test_per_tier_clip_defaults_on_for_multi_tier(explicit, widths, expected):
+    args = _base_args(per_tier_clip=explicit, widths=widths)
+    assert rp.per_tier_clip_on(args) is expected
+    cmd = rp.build_train_cmd(args, Path("/tmp/ds"), epochs=100, steps_per_epoch_arg=1)
+    assert ("--per-tier-clip" in cmd) is expected
+
+
+def test_per_tier_clip_parser_has_an_explicit_off():
+    ap = rp.build_parser()
+    assert ap.parse_args([]).per_tier_clip is None
+    assert ap.parse_args(["--per-tier-clip"]).per_tier_clip is True
+    assert ap.parse_args(["--no-per-tier-clip"]).per_tier_clip is False
+
+
+# --------------------------------------------------------------------------- runaway scan commands
+
+def _scan_args(**overrides):
+    a = dict(nam_output=Path("/tmp/m.param.nam"), film_reference=Path("/tmp/ref.wav"), config=None)
+    a.update(overrides)
+    return SimpleNamespace(**a)
+
+
+def test_runaway_scans_at_training_peak_and_with_headroom(tmp_path):
+    (tmp_path / "config.json").write_text(json.dumps({"input": {"peak": 0.8}}), encoding="utf-8")
+    scans = rp.build_runaway_scan_cmds(_scan_args(config=Path("/tmp/c.toml")), tmp_path)
+    assert len(scans) == 2
+    (_, first), (_, second) = scans
+    for cmd in (first, second):
+        assert cmd[cmd.index("--input-level") + 1] == "0.8"
+        assert cmd[cmd.index("--config") + 1] == "/tmp/c.toml"
+        assert cmd[cmd.index("--nam") + 1] == "/tmp/m.param.nam"
+    assert "--headroom" not in first
+    assert float(second[second.index("--headroom") + 1]) == rp.RUNAWAY_HEADROOM
+    assert 1.0 < rp.RUNAWAY_HEADROOM < 3.0   # above ~3x a correct non-saturating model trips flag-abs
+
+
+@pytest.mark.parametrize("content", [None, "{}", '{"input": {}}', '{"input": {"peak": 0}}', "not json"])
+def test_runaway_scan_without_a_training_peak_is_one_scan_at_the_detected_level(tmp_path, content):
+    if content is not None:
+        (tmp_path / "config.json").write_text(content, encoding="utf-8")
+    scans = rp.build_runaway_scan_cmds(_scan_args(), tmp_path)
+    assert len(scans) == 1
+    cmd = scans[0][1]
+    assert "--input-level" not in cmd and "--headroom" not in cmd and "--config" not in cmd

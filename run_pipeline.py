@@ -616,7 +616,8 @@ def reproduce_command(args, repeats=None, have_config=False):
     if args.input:         c.append(f'    --input "{portable(args.input)}" \\')
     if args.widths:        c.append(f'    --widths {args.widths} \\')
     if not args.mmap:      c.append('    --no-mmap \\')
-    if getattr(args, "per_tier_clip", False): c.append('    --per-tier-clip \\')
+    if per_tier_clip_on(args):    c.append('    --per-tier-clip \\')
+    elif multi_tier(args):        c.append('    --no-per-tier-clip \\')  # an explicit opt-out
     if getattr(args, "no_miopen", False): c.append('    --no-miopen \\')
     epochs_part = f'--epochs {args.epochs}'
     if args.epochs == 0:
@@ -933,6 +934,59 @@ def _apply_display_metadata(args, fh):
             f"{summary['ordered']} display-order entries, in {summary['lists']} parameter list(s)", fh)
 
 
+# Second runaway scan: the reference scaled to this multiple of the training peak. Runaway depends on
+# input level as well as knob corner: a model that stayed bounded at its training peak blew up at
+# 1.4x and 2x (docs/known-issues.md, 2026-11 update). Kept well under ~3x, above which a correct model
+# of a device that does not saturate trips the scan's absolute flag by construction (see
+# scan_film_runaway.py --headroom).
+RUNAWAY_HEADROOM = 1.5
+
+
+def training_input_peak(dataset_dir):
+    """The peak input level (volts) the model was trained at: `input.peak` of the dataset's
+    config.json, the same value release bundles carry as dataset_config.json. None if unknown."""
+    try:
+        cfg = json.loads((Path(dataset_dir) / "config.json").read_text())
+        peak = float((cfg.get("input") or {}).get("peak") or 0)
+    except (OSError, ValueError, TypeError, AttributeError, json.JSONDecodeError):
+        return None
+    return peak if peak > 0 else None
+
+
+def build_runaway_scan_cmds(args, dataset_dir):
+    """The post-training FiLM-runaway scans as [(description, command)].
+
+    With the training peak known (training_input_peak), two scans, both pinned to that level with
+    --input-level: one at the training peak and one at RUNAWAY_HEADROOM times it. Without it, one
+    scan at whatever level scan_film_runaway.py detects itself (a bundle's dataset_config.json, or
+    the .nam's metadata, which it reports as an assumption)."""
+    base = [PYTHON, str(HERE / "scan_film_runaway.py"),
+            "--nam", str(args.nam_output), "--reference", str(args.film_reference)]
+    if args.config:
+        base += ["--config", str(args.config)]
+    peak = training_input_peak(dataset_dir) if dataset_dir else None
+    if peak is None:
+        return [("at the level the scanner detects (training peak unknown: no input.peak in "
+                 f"{Path(dataset_dir) / 'config.json' if dataset_dir else 'the dataset config'})", base)]
+    base += ["--input-level", repr(peak)]
+    return [(f"at the training peak ({peak:g} V)", base),
+            (f"at {RUNAWAY_HEADROOM:g}x the training peak ({peak * RUNAWAY_HEADROOM:g} V)",
+             base + ["--headroom", repr(RUNAWAY_HEADROOM)])]
+
+
+def multi_tier(args):
+    """True when --widths names more than one tier (a slimmable container)."""
+    widths = getattr(args, "widths", None)
+    return bool(widths) and len([w for w in str(widths).split(",") if w.strip()]) > 1
+
+
+def per_tier_clip_on(args):
+    """Whether the trainer gets --per-tier-clip: the explicit setting (command line or config) if
+    there is one, otherwise on for a multi-tier run. See --per-tier-clip's help for why."""
+    explicit = getattr(args, "per_tier_clip", None)
+    return bool(explicit) if explicit is not None else multi_tier(args)
+
+
 def build_train_cmd(args, dataset_dir, epochs, steps_per_epoch_arg):
     """The training invocation: param_train.py, or pnam-train (--trainer cpu), which takes the same option names;
     main() has already refused the options it lacks. Pulled out of main() so the
@@ -990,7 +1044,7 @@ def build_train_cmd(args, dataset_dir, epochs, steps_per_epoch_arg):
     train_cmd += ["--amp", args.amp]
     if args.init_from:           train_cmd += ["--init-from", args.init_from]
     if args.knob_boost:          train_cmd += ["--knob-boost", args.knob_boost]
-    if args.per_tier_clip:       train_cmd.append("--per-tier-clip")
+    if per_tier_clip_on(args):   train_cmd.append("--per-tier-clip")
     if getattr(args, "no_miopen", False): train_cmd.append("--no-miopen")
     if args.clip_norm != 1.0:    train_cmd += ["--clip-norm", args.clip_norm]
     if args.spectral_norm:       train_cmd.append("--spectral-norm")
@@ -1232,11 +1286,15 @@ def build_parser():
     g.add_argument("--no-miopen",      action="store_true",
                    help="ROCm only: train without MIOpen convolutions (see param_train.py --help). "
                         "Forwarded to param_train.py.")
-    g.add_argument("--per-tier-clip",  action="store_true",
+    g.add_argument("--per-tier-clip",  action=argparse.BooleanOptionalAction, default=None,
                    help="Slimmable only: clip_grad_norm_ each tier's own parameters "
-                        "separately instead of one joint call over every tier combined "
-                        "(default off, matches NAM's own PackedLightningModule -- see "
-                        "param_train.py --help). Forwarded to param_train.py.")
+                        "separately instead of one joint call over every tier combined. "
+                        "Default: on when --widths names more than one tier, off for one tier "
+                        "(where the two are the same). Joint clipping lets one tier's gradient "
+                        "norm set the others' step size: it froze a full tier for the rest of a "
+                        "run and was part of a narrower tier's runaway (docs/known-issues.md). "
+                        "--no-per-tier-clip restores the joint clip of NAM's own "
+                        "PackedLightningModule. Forwarded to the trainer.")
     g.add_argument("--init-from",      type=Path,  default=None,
                    help="Weights-only warm start from a previous run's best.pt (fresh "
                         "optimizer/schedule/bests). Forwarded to param_train.py.")
@@ -1742,20 +1800,19 @@ def main():
                 section("Post-training — FiLM Runaway Scan", fh)
                 log("Scanning the exported model for the FiLM/LeakyReLU runaway instability "
                     "against the reference clip. Pass --skip-film-runaway-check to skip.", fh)
-                cmd = [PYTHON, str(HERE / "scan_film_runaway.py"),
-                       "--nam", str(args.nam_output), "--reference", str(args.film_reference)]
-                if args.config:
-                    cmd += ["--config", str(args.config)]
-                rc, _ = stream_lines(cmd, fh)
-                if rc not in (0, 1):   # 1 = flagged windows: reported, does not block
-                    log(f"ERROR: FiLM-runaway scan itself failed (exit {rc}) — "
-                        f"aborting pipeline.", fh)
-                    sys.exit(rc)
-                elif rc == 1:
-                    log("FiLM-runaway scan: FLAGGED windows found (see above) — continuing, this "
-                        "does not block the pipeline, but check before shipping this model.", fh)
-                else:
-                    log("FiLM-runaway scan: clean.", fh)
+                for what, cmd in build_runaway_scan_cmds(args, dataset_dir):
+                    log(f"Runaway scan {what}:", fh)
+                    rc, _ = stream_lines(cmd, fh)
+                    if rc not in (0, 1):   # 1 = flagged windows: reported, does not block
+                        log(f"ERROR: FiLM-runaway scan itself failed (exit {rc}) — "
+                            f"aborting pipeline.", fh)
+                        sys.exit(rc)
+                    elif rc == 1:
+                        log(f"FiLM-runaway scan {what}: FLAGGED windows found (see above) — "
+                            "continuing, this does not block the pipeline, but check before "
+                            "shipping this model.", fh)
+                    else:
+                        log(f"FiLM-runaway scan {what}: clean.", fh)
 
         # ------------------------------------------------------------------
         # Release folder (durable copy of models + provenance)
