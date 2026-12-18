@@ -12,7 +12,7 @@ is the 1x reference.**
 |---|---|---:|---:|
 | PyTorch, ROCm 10.2 (torch 2.15), fp16 | blackbox, RX 9070 XT | 13.0 | **1.0x** |
 | PyTorch, ROCm 7.2 (torch 2.12), fp16 | blackbox, RX 9070 XT | 152.6 | 0.085x |
-| C++ CPU trainer | ThinkCentre M920q, i5-8400 (6c/6t) | 25.8 | 0.50x |
+| C++ CPU trainer | ThinkCentre M920q, Core i5-8400 (6c/6t) | 25.8 | 0.50x |
 | C++ CPU trainer | blackbox, Ryzen 5 9600X (6c/12t) | 7.6 | 1.7x |
 | **C++ trainer, Vulkan fp32** | blackbox, RX 9070 XT | 1.8 | 7.2x |
 | **C++ trainer, Vulkan `--gpu-precision fp16`** | blackbox, RX 9070 XT | 1.3 | 10x |
@@ -61,13 +61,15 @@ Mac mini rows above were measured later on the same configuration.
 
 ## Machines
 
-| Name | CPU | GPU | Notes |
-|---|---|---|---|
-| blackbox | Ryzen 5 9600X, 6c/12t | RX 9070 XT, 16 GB | RADV for Vulkan; PyTorch in `~/work/torch-rocm10/venv` (ROCm 10.2.0 wheels, `torch[device-gfx1201]`), linked as `~/work/parametric-nam/.venv`; the previous ROCm 7.2 environment is kept as `.venv-rocm7.2` |
-| ThinkCentre M920q | i5-8400, 6c/6t, 22 GB | none | |
-| Mac Studio | M5 Ultra, 30 cores | integrated | |
-| MacBook Air | M5, 10 cores | integrated | |
-| Mac mini | M4 Pro, 12 cores, 24 GB | integrated | login `chewie` |
+| Name | CPU | Cores / threads | Max clock | L3 / RAM | GPU | Notes |
+|---|---|---|---|---|---|---|
+| blackbox | AMD Ryzen 5 9600X (Zen 5) | 6 / 12 | 5.49 GHz | 32 MB / 30 GB | Radeon RX 9070 XT, 16 GB | RADV for Vulkan; PyTorch in `~/work/torch-rocm10/venv` (ROCm 10.2.0 wheels, `torch[device-gfx1201]`), linked as `~/work/parametric-nam/.venv`; the previous ROCm 7.2 environment is kept as `.venv-rocm7.2` |
+| ThinkCentre M920q | Intel Core i5-8400 (Coffee Lake) | 6 / 6 | 4.0 GHz | 9 MB / 22 GB | none | |
+| Mac Studio (Mac17,15) | Apple M5 Ultra | 30: 10 Super + 20 Performance | | 96 GB (unified) | integrated | |
+| MacBook Air (Mac17,3) | Apple M5 | 10: 4 Super + 6 Efficiency | | 24 GB (unified) | integrated | in use during the run |
+| Mac mini (Mac16,11) | Apple M4 Pro | 12: 8 Performance + 4 Efficiency | | 24 GB (unified) | integrated | login `chewie` |
+
+The C++ trainer used all hardware threads on each machine (`--threads` default; the ThinkCentre run passed 6).
 
 ## Reproducing
 
