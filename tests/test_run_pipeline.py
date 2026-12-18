@@ -9,6 +9,7 @@ the command/decision construction directly.
 See run_pipeline.py.
 """
 import io
+import sys
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -72,6 +73,7 @@ def _base_args(**overrides):
     defaults = dict(
         nam_output=Path("/tmp/out.param.nam"), checkpoint_dir=Path("/tmp/ckpt"),
         restart_period=2000, restart_mult=2, restart_decay=0.97, restart_max_period=None,
+        lr_gamma=0.993,
         stale_cycles=None, stale_epochs=None, batch_size=32, lr=1e-3,
         crop_len=48000, mrstft_weight=0.5, val_split=0.1, val_passes=1, device="cpu",
         seed=0, widths=None, mmap=True, resume=None, amp="fp16", init_from=None,
@@ -641,6 +643,44 @@ def test_explicit_torch_is_not_refused_by_the_cpu_check(tmp_path):
                       "--stages", "release")
     assert "cannot do this run" not in r.stderr
     assert r.returncode == 0
+
+
+# ---- phase 1: the cpu trainer has one schedule, exponential decay (no restart cycles) ----
+
+def test_cpu_train_cmd_uses_lr_gamma_and_no_restart_flags():
+    cmd = [str(x) for x in rp.build_train_cmd(
+        _base_args(trainer="cpu", pnam_train_bin="/x/pnam-train", epochs=350), Path("/tmp/ds"), epochs=350, steps_per_epoch_arg=361)]
+    assert cmd[cmd.index("--lr-gamma") + 1] == "0.993"
+    for flag in ("--restart-period", "--restart-mult", "--restart-decay"):
+        assert flag not in cmd, flag
+
+
+def test_torch_train_cmd_keeps_its_restart_flags():
+    cmd = [str(x) for x in rp.build_train_cmd(
+        _base_args(trainer="torch"), Path("/tmp/ds"), epochs=350, steps_per_epoch_arg=361)]
+    assert "--restart-period" in cmd and "--lr-gamma" not in cmd
+
+
+def _run_main(monkeypatch, argv):
+    monkeypatch.setattr(sys, "argv", ["run_pipeline.py", *argv])
+    with pytest.raises(SystemExit) as e:
+        rp.main()
+    return e.value.code
+
+
+def test_cpu_refuses_open_ended_epochs(monkeypatch):
+    assert _run_main(monkeypatch, ["--trainer", "cpu", "--epochs", "0"]) == 2
+
+
+def test_cpu_refuses_restart_flag_on_the_command_line(monkeypatch):
+    assert _run_main(monkeypatch, ["--trainer", "cpu", "--restart-period", "350"]) == 2
+
+
+def test_cpu_refuses_restart_keys_in_a_config(monkeypatch, tmp_path):
+    cfg = tmp_path / "c.toml"
+    cfg.write_text('schx = "x.schx"\ninput = "x.wav"\nrestart-period = 350\n', encoding="utf-8")
+    assert _run_main(monkeypatch, ["--trainer", "cpu", "--config", str(cfg)]) == 2
+
 
 # --------------------------------------------------------------------------- per-tier clipping default
 

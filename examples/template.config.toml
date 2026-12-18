@@ -41,10 +41,10 @@ capture-order = 3
                      # omitting this line does the same thing. Add a middle tier (e.g.
                      # [4, 5, 8]) only if you actually need a w5 intermediate.
 
-epochs     = 0       # open-ended: trains with SGDR warm restarts until you `touch
-                      # <ckpt>/STOP`, exporting the best model continuously. Use this
-                      # first run to find the training budget, then set epochs to that
-                      # schedule's real length for the production run.
+epochs     = 350     # fixed length. The cpu trainer decays the learning rate exponentially
+                      # per epoch (lr-gamma, default 0.993), so the run's length is a real
+                      # choice: set it to the budget you want. Open-ended runs (epochs = 0)
+                      # need the restart schedule and are not available on the cpu trainer.
 batch-size = 64
 lr         = 3e-4
 crop-len   = 48000    # must EXCEED the receptive field (6332 samples / 132 ms @ 48 kHz
@@ -58,10 +58,9 @@ crop-len   = 48000    # must EXCEED the receptive field (6332 samples / 132 ms @
 # 1200 epochs, 30 minutes, self-stopped on a false plateau, best ESR never below 0.5,
 # 2026-08-30).
 #
-# What you set instead is steps-per-epoch. With SGDR that IS the length of a restart cycle
-# (steps/cycle = this x --restart-period), and holding it constant is what keeps cycles
-# comparable across grids of wildly different sizes -- regridding a device used to silently
-# change how long it trained. param_train.py derives repeats from it, and is the only place
+# What you set instead is steps-per-epoch. It fixes how many gradient steps one epoch takes,
+# and holding it constant keeps runs comparable across grids of wildly different sizes --
+# regridding a device used to silently change how long it trained. param_train.py derives repeats from it, and is the only place
 # that does, because it alone knows both the combination count and the val-split floor.
 steps-per-epoch = 50
 

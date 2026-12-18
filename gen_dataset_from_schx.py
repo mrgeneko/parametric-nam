@@ -3601,7 +3601,10 @@ def main():
     # ------------------------------------------------------------------
     # --backend acm runs the same gate, with the onsets measured by the same acm_run-compatible renderer as the dataset
     # (check_coverage_acm), on a few corners at a time.
-    if not args.skip_transient_check and args.backend in ("livespice", "acm") and not args.random:
+    # A --shard worker is one chunk of a run that was already gated once, before dispatch (gate_config.py's
+    # sidecar check). Re-running a ~40-minute corner sweep per chunk would repeat that cost for every chunk
+    # (64 here), so the gate runs only on an unsharded run.
+    if not args.skip_transient_check and args.backend in ("livespice", "acm") and not args.shard:
         from check_transient_coverage import (check_coverage, check_coverage_acm, _transient_peak_from_recipe,
                                               interior_sample_budget as _interior_budget)
         transient_peak = args.transient_peak
@@ -3619,6 +3622,17 @@ def main():
                   f"explicitly (the value used for build_excitation.py's --sweep-peak), or "
                   f"--skip-transient-check to proceed unchecked.", file=sys.stderr)
             sys.exit(1)
+        # The corner box the gate checks. A grid run's box is its --range values. A random run
+        # samples inside --bounds, so its box is the bounds themselves (default 0,1 per knob, as
+        # random_combinations uses): the gate's corners are then the extremes its samples can reach.
+        # Without this, a random run with no --range would check the default 0.1-0.7 box instead.
+        if args.random:
+            gate_values = {}
+            for k in knobs:
+                lo, hi = bounds.get(k, (0.0, 1.0))
+                gate_values[k] = [lo, (lo + hi) / 2.0, hi]
+        else:
+            gate_values = values_per_knob
         fixed_kv = {}
         for kv in filter(None, (s.strip() for s in (args.fixed_params or "").split(","))):
             k, v = kv.split("="); fixed_kv[k.strip()] = float(v)
@@ -3637,7 +3651,7 @@ def main():
         # the raw node is not the onset of the signal that actually becomes the target.
         _gate = check_coverage_acm if args.backend == "acm" else check_coverage
         _gate_extra = dict(corner_workers=4, steps=dict(ACM_STEPS), speaker=args.speaker) if args.backend == "acm" else {}
-        result = _gate(schx, values_per_knob, fixed_kv,
+        result = _gate(schx, gate_values, fixed_kv,
                        args.oversample, transient_peak, margin=args.transient_margin,
                        sample_grid=sample_grid, capture=_capture_cfg(args),
                        min_start_v=args.min_start_v, start_v=args.sweep_start_v, **_gate_extra)

@@ -993,16 +993,21 @@ def build_train_cmd(args, dataset_dir, epochs, steps_per_epoch_arg):
     flag-forwarding logic (easy to silently break when adding a new pipeline flag -- see the
     --amp comment below for a real incident) is directly testable without running an actual
     dataset-gen + train pipeline."""
-    head = [args.pnam_train_bin] if getattr(args, "trainer", "cpu") == "cpu" else [PYTHON, TRAIN]
+    cpu = getattr(args, "trainer", "cpu") == "cpu"
+    head = [args.pnam_train_bin] if cpu else [PYTHON, TRAIN]
+    # The cpu trainer has one schedule: exponential decay per epoch (no cycles, no restarts). The
+    # torch trainer still uses cosine-with-restarts until its own phase lands.
+    schedule = (["--lr-gamma", args.lr_gamma] if cpu else
+                ["--restart-period", args.restart_period,
+                 "--restart-mult", args.restart_mult,
+                 "--restart-decay", args.restart_decay])
     train_cmd = [
         *head,
         "--dataset",         dataset_dir,
         "--output",          args.nam_output,
         "--checkpoint-dir",  args.checkpoint_dir,
         "--epochs",          epochs,    # derived from target-steps unless explicit
-        "--restart-period",  args.restart_period,
-        "--restart-mult",    args.restart_mult,
-        "--restart-decay",   args.restart_decay,
+        *schedule,
         "--batch-size",      args.batch_size,
         "--lr",              args.lr,
         "--crop-len",        args.crop_len,
@@ -1022,7 +1027,7 @@ def build_train_cmd(args, dataset_dir, epochs, steps_per_epoch_arg):
     # Only when explicitly passed -- omitting it lets param_train.py apply its own default
     # cap and its own auto-disable rule, which is the single source of truth. `0` is a
     # meaningful explicit value (opt out), so test against None, not truthiness.
-    if getattr(args, "restart_max_period", None) is not None:
+    if not cpu and getattr(args, "restart_max_period", None) is not None:
         train_cmd += ["--restart-max-period", args.restart_max_period]
     # Same pass-through rule, and for a sharper reason: param_train.py chooses BETWEEN these
     # two rules based on whether the cap is active, so forwarding either unconditionally
@@ -1210,7 +1215,12 @@ def build_parser():
     g.add_argument("--epochs",         type=int,   default=100,
                    help="Training epochs, or 0 = open-ended (run until touch <ckpt>/STOP)")
     g.add_argument("--restart-period", type=int,   default=50,
-                   help="Open-ended SGDR restart period in epochs")
+                   help="Open-ended SGDR restart period in epochs (--trainer torch only; the cpu "
+                        "trainer uses --lr-gamma)")
+    g.add_argument("--lr-gamma", type=float, default=0.993,
+                   help="cpu trainer: exponential learning-rate decay per epoch (lr *= gamma). "
+                        "Default 0.993 = upstream NAM's lr_decay 0.007. Replaces the cosine-with-"
+                        "restarts schedule for --trainer cpu.")
     g.add_argument("--batch-size",     type=int,   default=16)
     g.add_argument("--lr",             type=float, default=3e-4)
     g.add_argument("--crop-len",       type=int,   default=44100)
@@ -1341,6 +1351,22 @@ def main():
         sys.exit("--lora-rank is disabled: LoRA has not paid off on shipped ESR (see the "
                  "README's 'LoRA-style knob conditioning' status note). Prefer widening a "
                  "tier. Set PARAMETRIC_NAM_ALLOW_LORA=1 to override for an ablation.")
+
+    if getattr(args, "trainer", "cpu") == "cpu":
+        # The cpu trainer has no restart cycles. Open-ended runs (--epochs 0) exist only to drive
+        # the SGDR schedule, and the restart-only settings would be silently ignored, so refuse them.
+        if args.epochs == 0:
+            ap.error("--epochs 0 (open-ended) needs the restart schedule, which the cpu trainer no "
+                     "longer has. Give a fixed --epochs, or use --trainer torch.")
+        restart_keys = {"restart_period", "restart_mult", "restart_decay", "restart_max_period"}
+        cli_restart = {k for k in restart_keys
+                       if any(a == "--" + k.replace("_", "-") or a.startswith("--" + k.replace("_", "-") + "=")
+                              for a in sys.argv[1:])}
+        config_restart = restart_keys & set(getattr(ap, "_config_keys", set()))
+        if cli_restart or config_restart:
+            names = sorted(cli_restart | config_restart)
+            ap.error(f"{', '.join(n.replace('_', '-') for n in names)}: the cpu trainer uses exponential "
+                     f"decay (--lr-gamma, default 0.993). Remove these settings, or use --trainer torch.")
 
     # --stages picks the stages to run. The pipeline below reads its skip flags, derived here.
     stages = {x.strip() for x in args.stages.split(",") if x.strip()}

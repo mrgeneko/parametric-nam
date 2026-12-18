@@ -42,7 +42,7 @@ CONFIG_KEYS = frozenset({
     "gang", "acm_run", "capture_order", "capture_hp_hz", "no_capture_chain",
     # the dataset and the training recipe
     "widths", "cond_hidden", "steps_per_epoch", "epochs", "batch_size", "crop_len", "lr", "seed",
-    "restart_period", "target_steps", "spectral_norm", "per_tier_clip", "mmap", "no_miopen",
+    "restart_period", "lr_gamma", "target_steps", "spectral_norm", "per_tier_clip", "mmap", "no_miopen",
     "init_from", "resume", "timeout_mult",
     # the gate and the checks
     "skip_gate_check", "require_gate",
