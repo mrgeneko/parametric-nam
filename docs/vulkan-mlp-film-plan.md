@@ -513,9 +513,21 @@ for 24 multiply-adds.
   second with the multiply-adds of the first): no change (20.6 / 44.0 ms against 20.3 / 43.9 ms in fp32). Chunk
   sizes of 256 and 512 samples are slower than 1024; 2048 is the same as 1024.
 
-What is left: matrix instructions for the weight gradient (a 16 x 16 tile holds two samples' 8 channels per row, so
-half of the product is useful; fp16 only, with this kernel as the fallback), fusing the skip sums (0.6 ms),
-`conv_film_fwd` (2.4 ms) and `mixin_film_bwd` (2.1 ms) are the largest of the rest.
+- Matrix instructions for the weight gradient (tried after this round, not kept). A fp16-only kernel on
+  `VK_KHR_cooperative_matrix` (16 x 16 x 16, half in, float accumulate): the activations are read as matrices of 16
+  columns (two samples of 8 channels per row), `D^T X` per tap goes through one `coopMatMulAdd`, the two diagonal
+  blocks of the result are the weight gradient; the partial last tile goes through shared memory. It gave the same
+  weight-gradient time as the register kernel (3.0 against 3.15 ms serialised) and the same step time, run for run,
+  against the register kernel and against the committed tree (width 8 fp16: 14.4-14.9 ms in each; widths 4,6,8:
+  26-27 ms), at chunk sizes 256 to 2048. The kernel is not limited by the arithmetic: it reads about 22 MB per layer
+  in 130 us (170 GB/s on a card with about 640 GB/s), so it is a matter of latency and parallelism, not of the
+  multiply-adds. Dropped, with the device feature plumbing it needed.
+- GPU timing on this machine drifts by up to 3 ms (width 8 fp16: 10.5 to 14.9 ms for the same binary in different
+  hours; fp32 does not). Compare variants only run for run, interleaved, as the last measurements do.
+
+What is left: fusing the skip sums (0.6 ms); `conv_film_fwd` (2.4 ms) and `mixin_film_bwd` (2.1 ms) are the largest
+of the rest, and what limits the weight gradient (latency and parallelism, at about a quarter of the memory
+bandwidth) is the question to answer before more work on it.
 
 ### Phase 4: integration
 
