@@ -28,6 +28,9 @@ is the 1x reference.**
 | PyTorch, MPS (torch 2.12) | MacBook Air, M5 | 40.6 | 0.32x |
 | C++ CPU trainer | Mac mini, M4 Pro (12 cores) | 4.6 | 2.8x |
 | PyTorch, MPS (torch 2.12) | Mac mini, M4 Pro | 16.9 | 0.77x |
+| C++ CPU trainer | OptiPlex 7010, Core i5-12400 (6c/12t) | 12.4 | 1.05x |
+| **C++ trainer, Vulkan fp32** | OptiPlex 7010, RX 6400 (4 GB) | 6.3 (batch 16 x 40 steps) | 2.1x |
+| **C++ trainer, Vulkan `--gpu-precision fp16`** | OptiPlex 7010, RX 6400 (4 GB) | 4.7 (batch 16 x 40 steps) | 2.8x |
 
 Per-step times printed by the C++ trainer in the same runs: ThinkCentre 1.19 s, blackbox CPU 0.33 s,
 blackbox Vulkan fp32 0.048 s and fp16 0.033 s, Mac Studio 0.093 s, MacBook Pro 0.19-0.20 s, Mac mini 0.20-0.21 s, MacBook Air 0.38-0.41 s.
@@ -81,6 +84,14 @@ From `scaling-training.md`, measured with PyTorch on MPS, widths 5,9, batch 38 (
 table above): M4 Pro mini 1.326 s/step, M5 MacBook Air 2.390 s/step, M3 Max MacBook Pro 0.905 s/step. The
 Mac mini rows above were measured later on the same configuration.
 
+- **The OptiPlex 7010 rows (2026-12-19)** used a C++ trainer built from `05ac6d0` with `PNAM_NATIVE=OFF` (AVX2 and
+  FMA only; the box has no Vulkan headers, so it was built on blackbox, and a `-march=native` build from there
+  crashes with an illegal instruction on this CPU). The RX 6400 has 4 GB, and the table's batch of 32 at 48000
+  samples needs 3811 MiB of the 3631 MiB free ("Vulkan: not enough device memory"), so the two GPU rows use
+  batch 16 with 40 steps per epoch, which is the same 640 samples per epoch. The CPU row uses batch 32 x 20 like
+  the rest of the table. The machine was idle, and the runs were three epochs each, so the first epoch includes
+  building the pipelines. RADV, Mesa from Ubuntu 26.04.
+
 ## Machines
 
 | Name | CPU | Cores / threads | Max clock | L3 / RAM | GPU | Notes |
@@ -91,6 +102,7 @@ Mac mini rows above were measured later on the same configuration.
 | MacBook Air (Mac17,3) | Apple M5 | 10: 4 Super + 6 Efficiency | | 24 GB (unified) | integrated | in use during the run |
 | MacBook Pro (Mac15,10) | Apple M3 Max | 14: 10 Performance + 4 Efficiency | | 36 GB (unified) | integrated | just rebooted, indexing in the background |
 | Mac mini (Mac16,11) | Apple M4 Pro | 12: 8 Performance + 4 Efficiency | | 24 GB (unified) | integrated | login `chewie` |
+| OptiPlex 7010 | Intel Core i5-12400 (Alder Lake) | 6 / 12 | | | 14 GB | Radeon RX 6400 (Navi 24), 4 GB | RADV; also runs other jobs |
 
 The C++ trainer used all hardware threads on each machine (`--threads` default; the ThinkCentre run passed 6).
 
