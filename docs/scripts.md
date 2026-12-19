@@ -315,6 +315,18 @@ covers it.
   not a substitute for `--sample-grid` — a hotter excitation drives every already-covered corner
   further into saturation, so do not inflate it past what the non-monotonicity demands.
 
+- `--input-ceiling-v V` caps the excitation at the highest input a player can deliver (a hot pickup
+  peaks around 1–2 V). Sizing follows the *highest* corner onset, so one corner that clips only at
+  a very hot input (an amp's lowest-Volume corner: 6–10 V) otherwise sets the chirps for every
+  corner and drives the high-gain ones hundreds of times past their own onset. With a ceiling the
+  chirps and the sweep peak are scaled down together, in proportion, so the chirps end at `V`; corners
+  whose onset is above it stay below saturation, as they do in use. The ceiling and the scale are
+  recorded in the recipe's `sizing` block, and `check_transient_coverage.py` reads it from there.
+  Measured on the Fender Twin Reverb (Normal channel): onsets from 0.053 V to 9.68 V, so the
+  default sizing would be 19.4 V chirps; a 4 V ceiling gives chirps to 4 V and a 2.6 V sweep peak.
+  The ceiling is a judgment, not a measurement: it trades coverage of corners that never saturate
+  in use for not over-driving the ones that do.
+
 Then invokes `build_excitation.py` with the derived levels. Refuses to build if any corner's
 onset can't be determined, rather than silently building against a partial result (same
 "refuse to guess" convention as `preflight.py`/`check_transient_coverage.py`).
@@ -464,6 +476,11 @@ For every corner (same set `prepare_excitation.py` uses above) **and the same `-
 interior points**, finds that corner's own saturation onset (`find_saturation_point.py`) and
 compares it against the excitation's transient peak. Exit status is nonzero if any corner fails,
 so a generation script can gate on it.
+
+`--input-ceiling-v V` (default: the value in the excitation's recipe, backend `acm` only): a corner
+whose onset is above the ceiling passes when the excitation's transient peak reaches the ceiling
+itself, instead of having to reach that corner's own onset. Corners with an onset at or below the
+ceiling are checked as before.
 
 The interior budget defaults to the one `scaffold_config.py` hands `prepare_excitation.py`, from
 a single shared definition, so **the gate is never weaker than the sizing that produced the

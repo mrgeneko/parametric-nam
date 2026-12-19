@@ -851,6 +851,16 @@ def build_parser():
                           "the onset, not just at it, matching this repo's own precedent, e.g. "
                           "the non-midpoint-default pedal's excitation peak sized with headroom past where Gain's own "
                           "effect saturates)")
+    ap.add_argument("--input-ceiling-v", type=float, default=None, metavar="V",
+                     help="the highest input peak the excitation should reach (volts). Sizing normally follows the "
+                          "HIGHEST corner onset, so one corner that needs a very hot input (an amp's lowest-Volume corner "
+                          "can clip only at 6-10 V) sets the chirps for every corner, driving the high-gain corners "
+                          "hundreds of times past their own onset. With a ceiling the chirps and the sweep peak are scaled "
+                          "down together (keeping --margin and --sweep-peak-frac in proportion) so the chirps top out at "
+                          "the ceiling; corners whose onset is above it simply stay below saturation, as they do in use. "
+                          "Recorded in the recipe, and read by check_transient_coverage.py, which then does not require "
+                          "those corners to be reached. Pick it from the loudest signal a player can realistically "
+                          "deliver (a hot pickup peaks around 1-2 V). Default: none (size from the worst onset)")
     ap.add_argument("--chirp-level-fracs", default="0.25,0.5,0.75,1.0",
                      help="comma list of fractions of the margined max, passed as --chirp-levels")
     ap.add_argument("--sweep-peak-frac", type=float, default=1.3,
@@ -960,9 +970,22 @@ def main():
     print(f"worst-case onset: {worst:.4f} V (across {len(rows)} corners)")
 
     chirp_max = worst * args.margin
+    ceiling_scale = 1.0
+    if args.input_ceiling_v is not None:
+        if args.input_ceiling_v <= 0:
+            raise SystemExit("--input-ceiling-v must be positive")
+        ceiling_scale = min(1.0, args.input_ceiling_v / chirp_max)
+        if ceiling_scale < 1.0:
+            n_above = sum(1 for r in rows if r.get("onset_v") is not None and r["onset_v"] > args.input_ceiling_v)
+            print(f"input ceiling {args.input_ceiling_v:g} V: the sizing from the worst onset ({chirp_max:.4g} V chirps) is scaled "
+                  f"by {ceiling_scale:.4g}; {n_above} of {len(rows)} corner(s) have an onset above the ceiling and will stay "
+                  f"below saturation")
+        else:
+            print(f"input ceiling {args.input_ceiling_v:g} V is above the derived chirp peak ({chirp_max:.4g} V): no change")
+    chirp_max *= ceiling_scale
     fracs = [float(f) for f in args.chirp_level_fracs.split(",") if f.strip()]
     chirp_levels = [round(chirp_max * f, 4) for f in fracs]
-    sweep_peak = round(worst * args.sweep_peak_frac, 4)
+    sweep_peak = round(worst * args.sweep_peak_frac * ceiling_scale, 4)
     # NOTE the default frac is 1.02, not 1.0 -- see --sweep-peak-frac's help for why sizing
     # EXACTLY at the measured worst is too tight to survive a re-measurement.
     print(f"derived: chirp_levels={chirp_levels}  sweep_peak={sweep_peak}  "
@@ -1029,6 +1052,8 @@ def main():
                                if args.max_corners is not None else "full binary hypercube"),
                 "sweep_peak_frac": args.sweep_peak_frac,
                 "chirp_margin": args.margin,
+                "input_ceiling_v": args.input_ceiling_v,
+                "ceiling_scale": round(ceiling_scale, 6),
                 "peak_max_v": args.peak_max_v,
                 "onsets_v": {r["corner"]: (None if r["onset_v"] is None else round(float(r["onset_v"]), 4))
                              for r in rows},

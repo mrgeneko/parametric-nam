@@ -270,6 +270,16 @@ def resolve_sample_grid(requested, knob_ranges):
     return interior_sample_budget(n)
 
 
+def _ceiling_from_recipe(input_wav: Path) -> "float | None":
+    """The input ceiling prepare_excitation.py sized the excitation to (--input-ceiling-v), or None."""
+    recipe_path = input_wav.with_suffix(".recipe.json")
+    try:
+        v = json.loads(recipe_path.read_text()).get("sizing", {}).get("input_ceiling_v")
+        return None if v is None else float(v)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
 def _transient_peak_from_recipe(input_wav: Path) -> "float | None":
     recipe_path = input_wav.with_suffix(".recipe.json")
     if not recipe_path.exists():
@@ -326,7 +336,7 @@ def _check_corners(backend, identity: bytes, cache_extra: str, knob_ranges: dict
                     capture: dict = None, workers: int = 8,
                     min_start_v: float = 1e-9, start_v: float = 0.005,
                     corner_workers: int = 1, shard: str = None, emit_onsets: str = None,
-                    backend_name: str = "livespice") -> "dict | None":
+                    backend_name: str = "livespice", input_ceiling_v: "float | None" = None) -> "dict | None":
     """Backend-agnostic core: every corner's own saturation onset (find_saturation_point.py)
     vs. the excitation's transient peak. Shared by check_coverage() (.schx/LiveSPICE) and
     check_coverage_ngspice_deck() (a hand-written ngspice deck with no .schx at all) -- the
@@ -417,8 +427,15 @@ def _check_corners(backend, identity: bytes, cache_extra: str, knob_ranges: dict
                 status = "SKIP (renders OK, but sweep range never bracketed the onset)"
             ok = None
         else:
-            ok = transient_peak >= onset * margin
-            status = "OK" if ok else "FAIL -- transient never reaches saturation here"
+            if input_ceiling_v is not None and onset > input_ceiling_v:
+                # this corner only saturates above the highest input the excitation is meant to deliver: it is covered
+                # when the excitation reaches the ceiling itself
+                ok = transient_peak >= input_ceiling_v
+                status = (f"OK (onset above the {input_ceiling_v:g} V input ceiling; stays below saturation in use)" if ok
+                          else f"FAIL -- transient peak {transient_peak:.3f} V is below the {input_ceiling_v:g} V ceiling")
+            else:
+                ok = transient_peak >= onset * margin
+                status = "OK" if ok else "FAIL -- transient never reaches saturation here"
         if not quiet:
             onset_str = "NONE" if onset is None else f"{onset:.3f} V"
             print(f"  {clabel:16} onset={onset_str:>10}  {status}")
@@ -523,7 +540,7 @@ def check_coverage_acm(schx: str, knob_ranges: dict, fixed: dict, oversample: in
                       sample_grid: int = 0, capture: dict = None, workers: int = 8,
                       min_start_v: float = 1e-9, start_v: float = 0.005,
                       corner_workers: int = 1, shard: str = None, emit_onsets: str = None,
-                      steps: dict = None, speaker: str = None) -> "dict | None":
+                      steps: dict = None, speaker: str = None, input_ceiling_v: "float | None" = None) -> "dict | None":
     """[--backend acm] The same check as check_coverage(), with the onsets measured by the acm_run-compatible
     renderer (the .acmod beside the .schx) instead of livespice-cli: the saturation onset is then the one
     of the solver the dataset is rendered with, and the probes cost a fraction of livespice's."""
@@ -539,7 +556,7 @@ def check_coverage_acm(schx: str, knob_ranges: dict, fixed: dict, oversample: in
                            no_cache=no_cache, quiet=quiet, full_hypercube=full_hypercube,
                            max_corners=max_corners, sample_grid=sample_grid, workers=workers,
                            corner_workers=corner_workers, shard=shard, emit_onsets=emit_onsets,
-                           backend_name="acm")
+                           backend_name="acm", input_ceiling_v=input_ceiling_v)
 
 
 def check_coverage_ngspice(schx: str, knob_ranges: dict, fixed: dict, oversample: int,
@@ -662,6 +679,10 @@ def main():
     ap.add_argument("--margin", type=float, default=1.0,
                     help="require transient-peak >= onset * margin (default 1.0 = must just "
                          "reach onset; >1.0 demands headroom past it)")
+    ap.add_argument("--input-ceiling-v", type=float, default=None, metavar="V",
+                    help="the highest input peak the excitation is meant to deliver (default: the value prepare_excitation.py "
+                         "recorded in the recipe, else none). A corner whose onset is above it passes when the excitation "
+                         "reaches the ceiling, instead of being required to reach its own onset. backend acm only")
     ap.add_argument("--oversample", type=int, default=None, help="default: config's own")
     ap.add_argument("--iterations", type=int, default=256)
     ap.add_argument("--peak-max-v", type=float, default=40.0)
@@ -791,6 +812,9 @@ def main():
     transient_peak = args.transient_peak
     if transient_peak is None:
         transient_peak = _transient_peak_from_recipe(input_wav)
+    ceiling = args.input_ceiling_v if args.input_ceiling_v is not None else _ceiling_from_recipe(input_wav)
+    if ceiling is not None and backend_name != "acm":
+        ap.error("--input-ceiling-v (or a ceiling in the excitation's recipe) is supported for backend acm only")
     if transient_peak is None:
         ap.error(f"--transient-peak not given and no {input_wav.with_suffix('.recipe.json').name} "
                  f"sidecar found -- refusing to guess it from the raw audio. Pass it explicitly "
@@ -865,7 +889,8 @@ def main():
                                    sample_grid=resolve_sample_grid(args.sample_grid, knob_ranges),
                                    capture=_capture, workers=args.workers,
                                    corner_workers=args.corner_workers,
-                                   shard=args.shard, emit_onsets=args.emit_onsets)
+                                   shard=args.shard, emit_onsets=args.emit_onsets,
+                                   input_ceiling_v=ceiling)
         schx_or_module = schx
     elif backend_name == "ngspice":
         # Previously fell into the `else` branch below, which hardcodes LiveSpiceBackend --

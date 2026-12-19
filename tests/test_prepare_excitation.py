@@ -134,6 +134,29 @@ class TestMainSweepPeakVsCheckTransientCoverage:
         cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=5.0)
         assert self._sweep_peak_from_cmd(cmd) >= 5.0
 
+    def _chirps_from_cmd(self, cmd):
+        return [float(v) for v in cmd[cmd.index("--chirp-levels") + 1].split(",")]
+
+    def test_input_ceiling_scales_chirps_and_sweep_peak_together(self, tmp_path, monkeypatch):
+        # worst onset 9.678 V, margin 2.0, sweep frac 1.3: chirps top out at 19.356 V, sweep peak 12.581 V.
+        # A 4 V ceiling scales both by 4 / 19.356, so the chirps end at 4 V and the sweep keeps its proportion.
+        cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=9.678,
+                                             extra_argv=["--input-ceiling-v", "4"])
+        assert max(self._chirps_from_cmd(cmd)) == pytest.approx(4.0, abs=1e-3)
+        assert self._sweep_peak_from_cmd(cmd) == pytest.approx(2.6, abs=1e-2)
+
+    def test_input_ceiling_above_the_derived_peak_changes_nothing(self, tmp_path, monkeypatch):
+        base = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0)
+        capped = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0,
+                                                extra_argv=["--input-ceiling-v", "50"])
+        assert self._chirps_from_cmd(capped) == self._chirps_from_cmd(base)
+        assert self._sweep_peak_from_cmd(capped) == self._sweep_peak_from_cmd(base)
+
+    def test_input_ceiling_must_be_positive(self, tmp_path, monkeypatch):
+        with pytest.raises(SystemExit):
+            self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0,
+                                           extra_argv=["--input-ceiling-v", "0"])
+
     def test_sweep_peak_scales_with_the_explicit_frac(self, tmp_path, monkeypatch):
         cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=5.0,
                                              extra_argv=["--sweep-peak-frac", "2.0"])

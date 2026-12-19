@@ -668,3 +668,40 @@ class TestWorkersIsPlumbedThrough:
                          knob_ranges={"G": [0.0, 1.0]}, fixed={}, transient_peak=1.0,
                          label="t", quiet=True, workers=3)
         assert seen["workers"] == 3, "workers never reached the renderer"
+
+
+class TestInputCeiling:
+    """--input-ceiling-v: a corner whose onset is above the ceiling is covered once the excitation reaches the ceiling."""
+
+    def _run(self, monkeypatch, tmp_path, onset, transient_peak, ceiling):
+        import check_transient_coverage as c
+        monkeypatch.setattr(c, "find_saturation_point",
+                            lambda backend, params, tmp, **kw: {"onset_99pct_input_v": onset, "ceiling_rms": 1.0,
+                                                                "ceiling_at_input_v": 1.0, "curve": []})
+        monkeypatch.setattr(c, "cache_findpeak", lambda *a, **k: False)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        return c._check_corners(backend=object(), identity=b"x", cache_extra="e",
+                                knob_ranges={"G": [0.0, 1.0]}, fixed={}, transient_peak=transient_peak,
+                                label="t", quiet=True, input_ceiling_v=ceiling)
+
+    def test_onset_above_the_ceiling_passes_when_the_peak_reaches_the_ceiling(self, monkeypatch, tmp_path):
+        assert self._run(monkeypatch, tmp_path, onset=9.7, transient_peak=4.0, ceiling=4.0)["ok"]
+
+    def test_without_a_ceiling_the_same_corner_fails(self, monkeypatch, tmp_path):
+        assert not self._run(monkeypatch, tmp_path, onset=9.7, transient_peak=4.0, ceiling=None)["ok"]
+
+    def test_peak_below_the_ceiling_still_fails(self, monkeypatch, tmp_path):
+        assert not self._run(monkeypatch, tmp_path, onset=9.7, transient_peak=3.0, ceiling=4.0)["ok"]
+
+    def test_onset_below_the_ceiling_is_checked_as_before(self, monkeypatch, tmp_path):
+        assert not self._run(monkeypatch, tmp_path, onset=3.5, transient_peak=3.0, ceiling=4.0)["ok"]
+        assert self._run(monkeypatch, tmp_path, onset=2.0, transient_peak=3.0, ceiling=4.0)["ok"]
+
+    def test_ceiling_is_read_from_the_recipe(self, tmp_path):
+        import check_transient_coverage as c
+        wav = tmp_path / "e.wav"
+        (tmp_path / "e.recipe.json").write_text('{"sizing": {"input_ceiling_v": 4.0}}')
+        assert c._ceiling_from_recipe(wav) == 4.0
+        (tmp_path / "e.recipe.json").write_text('{"sizing": {}}')
+        assert c._ceiling_from_recipe(wav) is None
+        assert c._ceiling_from_recipe(tmp_path / "missing.wav") is None
