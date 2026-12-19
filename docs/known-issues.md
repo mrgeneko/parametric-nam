@@ -342,9 +342,12 @@ combination only 2.3x below the median, ESR 0.022).
 
 The lower bound stays at 0.1 for Master, Volume and Gain, as in earlier training runs. What follows from the quiet
 corners is a metric issue, not a bound issue: a near-silent target should not read as a failure (floor the ESR
-denominator as the training loss does with `--esr-floor`, or use a trimmed mean in the guard). In the probe below,
-the worst validation crop of combination 0 (all 0.1) has a target peak of 0.001 and ESR 131–244, with the model's
-own peak at 0.018.
+denominator as the training loss does with `--esr-floor`, or use a trimmed mean in the guard). The validation metric already does the floor: a crop's
+ESR is taken over the larger of its own target energy and 5% (`--esr-floor`) of the batch's mean target energy
+(`Engine::evaluate`), so a quiet crop does not count against the guard. The "ESR 131–244" first reported for
+combination 0 in the probe came from the diagnostic scoring crops one at a time, which bypasses that floor; the
+diagnostic now applies it (`607f55e`). The per-combination check at the end of a run does not floor, which is why
+combination 0 reads 65.5 there.
 
 ### Excitation-file independence
 
@@ -404,14 +407,37 @@ but a peak of 1.4 to 6.1 against a target peak of about 0.75, at the same point 
 the crop). The epoch-150 weights explode there. So the runaway has two triggers: the hottest chirps, and an
 ordinary hard transient. Combination 0 (all 0.1) is the quiet-corner effect above, a metric artefact.
 
+### Three-way probe comparison (all from the epoch-605 weights, 150 epochs, same seed and data)
+
+| Probe | Mining | LR cut on rollback | Rollbacks | Skipped updates | Best val ESR | Median per-combo ESR | Combinations above 1 | Worst |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| epoch-605 original | no | x0.5 | 5 | n/a | 0.0681 | 0.0371 | 412 | 3.3e9 |
+| 1 | no | x0.5 | 3 | 46 | 0.0704 | 0.0244 | 7 | 7.5e6 |
+| 2 | 25% of crops from the worst 5% of windows, rescored every 5 epochs on 16 combinations | none | 3 | 28 | 0.0715 | 0.0243 | 5 | 8.5e8 |
+| 3 | no | none | 5 (budget used up) | 53 | 0.0704 | 0.0242 | 10 | 1.1e7 |
+
+- The step guard, stress-gated best selection and snapshot screening are common to all three, and they move the
+  per-combination result from 412 combinations above ESR 1 to 5–10. Neither the learning-rate cut nor mining changes
+  that outcome beyond what one run each can show (the differences between probes are within run-to-run variation).
+- Probe 3 failed at epoch 62 with the identical validation ESR (2.987) as probe 1, then used all five rollbacks by
+  epoch 108: removing the cut did not help. Probe 2 got past epoch 62 but rolled back at epochs 58, 93 and 100.
+- In all three the sweep-region validation ESR ramps and blows up 50–100 epochs after the warm start, whatever the
+  rate and the crop sampling. Whether a fresh run from the first epoch behaves the same, or the epoch-605 weights
+  (already on the cliff) are the problem, is not known.
+- Mining first scored silent windows as the hardest (a one-window batch has no energy floor); `76f1932` floors the
+  score against the mean energy of all windows. After the fix the worst windows are in the chirp region (about
+  192–211 s). The 38.5 s transient was not in the top four; the rest of the worst 19 were not examined.
+- Input-only scores (energy, first-difference energy, peak, slew, crest, kurtosis) rank the windows that fail
+  validation 65th–110th of 864, outside the top 5%, so a fixed rule does not find them.
+
 ### Not settled, next
 
-1. Sample training crops toward loud, bright transients (random crops land on a given 1 s section about 0.5% of
-   the time; the stress windows pick the loudest input by energy and so need not pick this section).
-2. Make the guard robust to one crop: a trimmed mean, or a floored ESR denominator, so a near-silent target cannot
-   count towards a rollback.
-3. Check the 7 combinations still above ESR 1 in the probe model for the same transient.
-4. Mark V: the 1.5x scan result, and a render of the flagged corners through the circuit.
-5. Whether the hot chirps should be capped at a multiple of each corner's onset in the excitation recipe
+1. Why validation ramps up 50–100 epochs after any warm start from the epoch-605 weights: a fresh run, a weight-norm
+   trace per epoch, and the Adam update (clipping bounds the gradient, not the update) are the candidates.
+2. The 7 (probe 1), 5 (probe 2) and 10 (probe 3) combinations still above ESR 1: not examined for the 38.5 s transient.
+3. Mark V: the 1.5x scan result, and a render of the flagged corners through the circuit.
+4. Whether the hot chirps should be capped at a multiple of each corner's onset in the excitation recipe
    (re-render, another ~39 GB dataset).
-6. The full-grid Dumble 7.5 V scan on the ThinkCentre (still running when this was written).
+5. The full-grid Dumble 7.5 V scan on the ThinkCentre (still running when this was written).
+6. Rollback policy: `--rollback-lr-scale 1.0` (no cut) did no better than 0.5 here, so the cut is not what matters;
+   a rollback budget that is spent in 50 epochs says the guard is treating a symptom.
