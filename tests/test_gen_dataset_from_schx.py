@@ -861,6 +861,14 @@ def test_transient_gate_interior_budget_does_not_depend_on_the_grid_values():
     assert "_interior_budget(len(knobs))" in src
 
 
+def test_transient_gate_passes_the_recipe_ceiling_for_acm():
+    """The gate must read the excitation's input ceiling from its recipe: without it a corner whose onset is above the
+    ceiling (a low-Volume corner that clips only at 6-10 V) fails a gate the excitation was deliberately sized around."""
+    from pathlib import Path
+    src = Path(__file__).parent.parent.joinpath("gen_dataset_from_schx.py").read_text()
+    assert '_gate_extra["input_ceiling_v"] = _ceiling_from_recipe(in_wav)' in src
+
+
 def _npy_files(d, n, size):
     d.mkdir(parents=True, exist_ok=True)
     out = []

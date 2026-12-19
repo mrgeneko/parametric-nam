@@ -3606,7 +3606,7 @@ def main():
     # (64 here), so the gate runs only on an unsharded run.
     if not args.skip_transient_check and args.backend in ("livespice", "acm") and not args.shard:
         from check_transient_coverage import (check_coverage, check_coverage_acm, _transient_peak_from_recipe,
-                                              interior_sample_budget as _interior_budget)
+                                              _ceiling_from_recipe, interior_sample_budget as _interior_budget)
         transient_peak = args.transient_peak
         if transient_peak is None:
             transient_peak = _transient_peak_from_recipe(in_wav)
@@ -3651,6 +3651,10 @@ def main():
         # the raw node is not the onset of the signal that actually becomes the target.
         _gate = check_coverage_acm if args.backend == "acm" else check_coverage
         _gate_extra = dict(corner_workers=4, steps=dict(ACM_STEPS), speaker=args.speaker) if args.backend == "acm" else {}
+        # the input ceiling prepare_excitation.py sized the excitation to (its recipe records it): corners that only
+        # saturate above it are covered once the excitation reaches it. acm only, like the gate itself
+        if args.backend == "acm":
+            _gate_extra["input_ceiling_v"] = _ceiling_from_recipe(in_wav)
         result = _gate(schx, gate_values, fixed_kv,
                        args.oversample, transient_peak, margin=args.transient_margin,
                        sample_grid=sample_grid, capture=_capture_cfg(args),
