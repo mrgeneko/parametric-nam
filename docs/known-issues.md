@@ -430,6 +430,24 @@ ordinary hard transient. Combination 0 (all 0.1) is the quiet-corner effect abov
 - Input-only scores (energy, first-difference energy, peak, slew, crest, kurtosis) rank the windows that fail
   validation 65th–110th of 864, outside the top 5%, so a fixed rule does not find them.
 
+### Probe 6: learned failing crops (2026-12-19, blackbox, warm start from epoch 605, `--learn-failures 32`, no lr cut)
+
+- The 32 pinned (combo, start) crops detected the failures (5 rollbacks in 9 epochs, epochs 62-70) but the rollback budget
+  (5) was spent by about epoch 100. From epoch 102 the log reads "diverged but no rollback is left" while stress ESR swung
+  between 0.56 and 162 until about epoch 129. Training then settled: validation 0.0322, best 0.0320, stress 0.055.
+- The exported model is each tier's best-validation-epoch weights (`trainer.cpp`, "the final model"), not the last epoch.
+  Per-combination check on it (1000 combinations):
+
+  | probe | median ESR | combinations > 1 | > 10 | worst |
+  |---|---|---|---|---|
+  | 3 | 0.0242 | 10 | 9 | 1.05e7 |
+  | 4 | 0.0242 | 10 | 9 | 1.05e7 |
+  | 6 | 0.0251 | 12 | 9 | 5.4e7 |
+
+- So learned crops did not fix the bad combinations: the best-validation checkpoint still has 9 combinations above ESR 10.
+  Validation (and best-epoch selection) never sees them, which is why a model with validation ESR 0.032 can ship them.
+  This is the argument for a final per-combination gate on the checkpoint chosen for export (plan item 2.11).
+
 ### Not settled, next
 
 1. Why validation ramps up 50–100 epochs after any warm start from the epoch-605 weights: a fresh run, a weight-norm

@@ -9,7 +9,7 @@ Background: [known-issues.md](known-issues.md), section "validation is blind to 
 
 | # | Item | Status | Notes |
 |---|---|---|---|
-| 1.1 | Read probe 6 (warm start from epoch 605, `--learn-failures 32`, no lr cut) | running | At epoch 104/150 validation ESR 0.0346 (best so far in any probe) after all 5 rollbacks were spent by epoch 70. Final per-combination check decides it. Compare with probes 3/4: median 0.0242, 10 combinations above ESR 1. |
+| 1.1 | Read probe 6 (warm start from epoch 605, `--learn-failures 32`, no lr cut) | done 2026-12-19 | Validation 0.0322 (best 0.0320), but the exported best-epoch model still has 12 combinations above ESR 1 (9 above 10); 5/5 rollbacks used by about epoch 100; per-combination table in known-issues.md. |
 | 1.2 | Rerun probe 6 with the event logging (`*_events.csv`, `*_learned.csv`) | open | Probe 6 started before the logs existed. Needed so the result can be verified from its own logs. |
 | 1.3 | Decide the rollback policy (see 2.1) and rerun with it | open | The five rollbacks in nine epochs (62-70) restored the same epoch-38 weights three times. |
 | 1.4 | Examine the remaining bad combinations of the best probe | open | 5-10 combinations above ESR 1; not checked against the 38.5 s transient or the 13.5-14 s second region. |
@@ -40,6 +40,7 @@ restored); stress windows stay at 0.048 through the failure, so the stress set i
 | 2.7 | Test: Dumble replay from the epoch-51 state to the epoch-62 failure; 30-second score check of the saved weight pair (0.078 and 2.987) | open | Blackbox only (needs the dataset). Keep the weight files (`blackbox:~/work/tmp/dumble124/probe5/ws/weights/epoch_51.bin`, `epoch_62.bin`). |
 | 2.8 | Hard-example mining (`--hard-crop-*`): keep or remove | decided: keep, default off | Did not clearly help in probe 2; learned crops replaced it for this problem. |
 | 2.9 | Document the new options (README / usage): stress windows, step guard, snapshots, learned crops, trace and probe tools | open | |
+| 2.11 | Per-combination gate on the checkpoint chosen for export: score all combinations (or a stratified sample) when a new best is saved, and refuse a best that has combinations far above the median | open | Probes 3, 4 and 6 all export a best-validation checkpoint with 9 combinations above ESR 10. Validation cannot see them. |
 | 2.10 | Push the trainer commits | open | `origin/profile-phase1..HEAD`: 427bd63, 4d7be3e, d8199af, 72396bf, 03c90fc (the mining commits 607f55e and 76f1932 are already pushed). Ask before pushing. |
 
 ## 3. Does it replicate? (platform matrix)
@@ -84,6 +85,8 @@ the two weight files. Build the bundle first; otherwise only blackbox and the Th
 | 5.5 | acm-only transition: after ACM is public, make it the default backend and possibly the only one, then deprecate the rest of the livespice support | open (sequenced after the ACM release) | Done so far: `stability_sweep.py` removed (`d2aeba9`). Still to do when the time comes: inventory the livespice-only tools and flags (`grid_adequacy.py`, `measure_ngspice_timestep.py`, `--backend` default, livespice branches in the pipeline and docs), decide what each becomes, and update the historical docs only with a marker, not a rewrite. |
 
 ## Log
+
+- 2026-12-19: probe 6 finished: learned crops detected the failures but did not remove them (12 combinations above 1 in the exported model; probes 3/4: 10). Added 2.11. Twin Reverb run started on the Studio (gen_dataset_from_schx fixes for --random and the transient gate ceiling; second blind audit of the Twin circuit found no errors).
 
 - 2026-12-19: added 1.10 and 1.11 (excitation sizing experiment, holdout covering the chirps); evidence: Dumble failures at 38.5 s are ordinary transients as well as chirp tails, so capping chirps alone will not fix this model.
 - 2026-12-19: plan created. Probes 1-5 recorded in known-issues.md; probe 6 running.
