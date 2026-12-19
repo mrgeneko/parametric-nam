@@ -31,7 +31,7 @@ restored); stress windows stay at 0.048 through the failure, so the stress set i
 
 | # | Item | Status | Notes |
 |---|---|---|---|
-| 2.1 | Rollback policy: count consecutive rollbacks (within N epochs) instead of the total; make a retry differ (data order or a small lr cut for that retry only); on exhaustion either stop with the best weights or say loudly it continues unguarded | open | Probe 3 and probe 6 both spent the budget in under 50 epochs. |
+| 2.1 | Rollback policy: count consecutive rollbacks (within N epochs) instead of the total; make a retry differ (data order or a small lr cut for that retry only); on exhaustion either stop with the best weights or say loudly it continues unguarded | partly done 2026-12-19 | Probe 3 and probe 6 both spent the budget in under 50 epochs. Done in trainer 6a550ec: `--rollback-reset-epochs N` (budget = rollbacks since the last N healthy epochs; 0 = old total). Not done: a retry that differs from the last, and the stop-or-say-loudly choice on exhaustion; no run has used it yet. |
 | 2.2 | Pinned-crop baseline: re-baselining when crops are added can set it to a bad value | open | Re-evaluate the baseline on the restored snapshot rather than at the next epoch. |
 | 2.3 | Persist the pinned crops in checkpoints so `--resume` keeps them | open | Currently lost on resume. |
 | 2.4 | Multi-tier columns in the events file (only the first tier is logged) | open | |
@@ -40,7 +40,7 @@ restored); stress windows stay at 0.048 through the failure, so the stress set i
 | 2.7 | Test: Dumble replay from the epoch-51 state to the epoch-62 failure; 30-second score check of the saved weight pair (0.078 and 2.987) | open | Blackbox only (needs the dataset). Keep the weight files (`blackbox:~/work/tmp/dumble124/probe5/ws/weights/epoch_51.bin`, `epoch_62.bin`). |
 | 2.8 | Hard-example mining (`--hard-crop-*`): keep or remove | decided: keep, default off | Did not clearly help in probe 2; learned crops replaced it for this problem. |
 | 2.9 | Document the new options (README / usage): stress windows, step guard, snapshots, learned crops, trace and probe tools | open | |
-| 2.11 | Per-combination gate on the checkpoint chosen for export: score all combinations (or a stratified sample) when a new best is saved, and refuse a best that has combinations far above the median | open | Probes 3, 4 and 6 all export a best-validation checkpoint with 9 combinations above ESR 10. Validation cannot see them. |
+| 2.11 | Per-combination gate on the checkpoint chosen for export: score all combinations (or a stratified sample) when a new best is saved, and refuse a best that has combinations far above the median | done 2026-12-19, untested on Dumble | Probes 3, 4 and 6 all export a best-validation checkpoint with 9 combinations above ESR 10. Validation cannot see them. Done in trainer 6a550ec as `--export-gate-factor F --export-gate-keep K`: at the end the last K bests are scored per combination and the newest with none above F x the median is exported (else the fewest, with a warning); toy-dataset pass and fail paths checked. Needs a Dumble replay to see whether an earlier best passes (it keeps only recent bests, so a failure that began before them is not fixed). |
 | 2.10 | Push the trainer commits | open | `origin/profile-phase1..HEAD`: 427bd63, 4d7be3e, d8199af, 72396bf, 03c90fc (the mining commits 607f55e and 76f1932 are already pushed). Ask before pushing. |
 
 ## 3. Does it replicate? (platform matrix)
