@@ -299,31 +299,119 @@ Training crops use everything outside the holdout blocks, so training does see t
 **Mechanism (likely, not proven).** This is the FiLM/LeakyReLU runaway (see above) with a hard threshold: below
 some drive level the model tracks the target to 1–3%, above it positive feedback makes the output explode. A
 spike produces one gradient-clipped step, and the other ~300 steps of the epoch pull toward the bulk of the
-data, so the weights can stay near the cliff. `scan_film_runaway.py` on the
-epoch-605 model, reduced corner set (19 corners: all-min, all-max, each knob solo-extreme, centre), the
-repository's `film_runaway_reference.wav` pinned to the training peak (`--input-level 7.5156`):
-**329 windows flagged** (peak above 8× the model's own median and above 3 V), worst peak 762,081 V at
-`Treble=0 Middle=0 Bass=1 Volume=0 Master=1 ODTrim=1 Level=1 FETTrim=0`, 30–35 s. The next nine are 7,900–71,000 V,
-nearly all with Master, ODTrim and Level at their maximum, so the high-gain corners are the runaway-prone ones
-on ordinary program material as well as on the excitation's own chirps. The scans at 3.76, 2, 1 and 0.5 V,
-which show where the onset level lies, were still running when this was written and are not recorded here.
+data, so the weights can stay near the cliff. The investigation since then shows it is not limited to the hot
+chirps (see "Later findings" below).
 
-**Excitation-file independence.** Different users use different excitation files, so the fix must not hard-code
-time ranges. The plan is to choose stress windows from the data: rank `crop_len` windows of the input by RMS
-(or peak), keep the top few non-overlapping ones, and validate on them as a separate `val_esr_stress` column.
+### Runaway scans (`scan_film_runaway.py`, reduced corner set, `film_runaway_reference.wav`)
 
-**Planned trainer changes** (all off by default, so existing runs reproduce):
+Flagged = a window whose peak is above 8x the model's own median and above 3 V. Dumble epoch-605 model, 19 corners
+(all-min, all-max, each knob solo-extreme, centre), input level pinned with `--input-level`:
 
-1. A stress validation set drawn from the loudest input windows, reported separately. It gates new best
-   checkpoints and snapshots, and counts as divergence for rollbacks. Stress windows stay in training: they are
-   a stability monitor, not a held-out generalization test.
-2. A step guard that skips an update when the step loss is above k× the running median (the existing
-   `--skip-nonfinite-grad` only catches non-finite gradients).
-3. Snapshots taken only when validation, stress validation and recent step losses are all calm, with a few kept
-   so a repeat divergence steps back to an older one instead of reusing the same snapshot.
-4. Rollback on persistent spikes, not on every single spike.
+| Input level | Flagged windows | Worst peak |
+|---|---:|---:|
+| 7.5 V (training peak) | 329 | 762,081 V |
+| 3.76 V | 183 | 3,609 V |
+| 2 V | 107 | 1,469 V |
+| 1 V | 54 | 1,299 V |
+| 0.5 V | 19 | 1,141 V |
 
-**What this does not settle.** Whether the hot chirps should be capped at a multiple of the onset in the
-excitation recipe (re-render, another ~39 GB dataset) is a separate decision. Whether the epoch-605 model is
-already usable for normal playing levels depends on a per-combination ESR over 0–210 s only, which has not been
-run yet.
+The count falls with the level but never reaches zero, so the model runs away at moderate levels as well as on the
+hot chirps. The worst corners at 7.5 V (762,081 V, then 7,900–71,000 V) nearly all have Master, ODTrim and Level at
+their maximum. A full-grid scan at 7.5 V was still running on the ThinkCentre when this was written (it takes
+over an hour there; the same kind of scan took 44 s on blackbox for Mark V's 486 corners).
+
+**Mark V is not clean either (correction).** An earlier version of this note, and a message to the user, called the
+Mark V model clean because its per-combination ESR over all 900 combinations is 0.006–0.032. The scan disagrees:
+at the training peak (0.5349 V) over the 486 grid corners of its `config.toml` it flags **101 windows**, worst peak
+**12,357,233 V** (Gain 1, Master 1, the other four knobs 0.1, at 30–35 s), then 863,725 V and 517,099 V (Gain 0.1,
+Mid 1, the rest low, at 35–40 s). The ESR check scores the training excitation; the scan drives the model with a
+different, harder clip and visits the corners and edges of the grid, which 900 uniform random points in six
+dimensions rarely sample. The 1.5x-peak scan was still running. Not yet checked: whether the flagged corners are
+real behaviour of the circuit (render them through the circuit and compare), and whether adding them to the
+training data removes the flags.
+
+### Quiet corners (signal level near zero)
+
+Near-zero knob settings make the target very quiet, and ratio metrics (ESR, the guard's batch mean) then blow up.
+Dumble: target RMS over the first 60 s ranges from 5.1e-4 to 0.285 (median 0.179). The all-0.1 combination is
+352x below the median and has ESR 65.5 in the per-combination check. Master below 0.2 gives a median RMS of 0.032
+against 0.206 for the rest (Volume and Level less so; Treble, Middle, Bass and FETTrim not at all). This is real but
+a small effect on the whole: the quietest 10% of targets have a median ESR of 0.034 against 0.038 for the rest, and
+log(RMS) against log(ESR) correlates at 0.14. Mark V has no such collapse (target RMS 0.124–0.313, the all-0.1
+combination only 2.3x below the median, ESR 0.022).
+
+The lower bound stays at 0.1 for Master, Volume and Gain, as in earlier training runs. What follows from the quiet
+corners is a metric issue, not a bound issue: a near-silent target should not read as a failure (floor the ESR
+denominator as the training loss does with `--esr-floor`, or use a trimmed mean in the guard). In the probe below,
+the worst validation crop of combination 0 (all 0.1) has a target peak of 0.001 and ESR 131–244, with the model's
+own peak at 0.018.
+
+### Excitation-file independence
+
+Different users use different excitation files, so no fix may hard-code time ranges. The stress windows are chosen
+from the data: rank `crop_len` windows of the input by energy, keep the top few non-overlapping ones.
+
+### Trainer changes (all off by default, so existing runs reproduce)
+
+- `05ac6d0` stress validation (`--stress-val-windows N --stress-val-combos M --stress-factor F`): the N loudest
+  windows on a seeded sample of M combinations, reported separately (`<log-csv stem>_stress.csv`). A non-finite or
+  above-F-times-best stress ESR blocks a new best and a snapshot and counts as divergence for the guard. Stress
+  windows stay in training: they are a stability monitor, not a held-out test. Step guard (`--step-skip-factor K`):
+  skip an update whose loss is above K x the running median of the last 200 accepted steps. `--rollback-spike-steps N`:
+  an epoch with N spiked steps counts as diverged. `--snapshot-calm-epochs N` and `--snapshot-keep K`: snapshot only
+  after N spike-free epochs, keep K, and a repeat divergence steps back to the next older one.
+- `64e2bb7` build: native SIMD defaults to off for static or cross builds, and `pnam-train` and `pnam-render` stop
+  at start-up with a clear message if the CPU lacks what the build used (a `-march=native` binary built on a Zen 5
+  crashed with an illegal instruction on the AVX2-only OptiPlex CPUs).
+- `aefd20c` on a validation divergence, score every validation crop alone and log the eight worst (combination, knob
+  values, start sample), instead of only the batch mean. Fixed validation windows only; RNG streams restored.
+
+### Probe run (Dumble, 2026-12-19, blackbox RX 9070 XT, fp32)
+
+Warm start from the epoch-605 checkpoint, 150 epochs, lr 2e-4 decaying by 0.98477 per epoch, batch 64, 297 steps,
+`--rollback-factor 5 --rollback-patience 2 --rollback-every 5 --stress-val-windows 8 --stress-val-combos 32
+--step-skip-factor 20 --rollback-spike-steps 3 --snapshot-calm-epochs 2 --snapshot-keep 3`. 21.1 s/epoch, 53 min.
+
+- **Per-combination ESR over all 1000 combinations, final model:** median 0.0244, 7 above 1 (worst 7.5e6). The
+  epoch-605 model had median 0.0371 and 412 above 1 (worst 3.3e9). Best validation ESR 0.0704.
+- **The step guard fired 46 times.** Raw step losses of 8.8e4, 4.0e3, 3.3e4 and up to 2.5e6 against a normal 0.11:
+  the training windows regularly hit huge-loss events, and without the guard each would have taken a gradient step.
+- **Three rollbacks** (epoch 62 restoring 51, epoch 105 restoring 79, epoch 130 restoring 112), each at lr x0.5.
+  The sweep-region validation ESR ramped from 0.10 at epoch 57 to 0.69 and 2.99 at epochs 61–62, with the stress ESR
+  steady at 0.048 and the training step losses at 0.13. After the first rollback validation ESR recovered to
+  0.07–0.09 for about 25 epochs and then climbed again (0.176 at epoch 90, 0.312 at epoch 100) with the learning
+  rate down to 2.6e-5. **The rate is not the cause:** the instability returned at a rate 3x lower than where it
+  first appeared, the step guard already removes the single-step spikes, and each cut leaves the rest of the run at
+  a rate nobody chose (`--rollback-lr-recover` defaults to 0, so a cut is permanent). Softer settings worth trying:
+  `--rollback-lr-scale 0.7 --rollback-lr-recover 10`, or no cut.
+
+### Where the validation divergence is (resumed from the final checkpoint with the diagnostic)
+
+| ESR | Combination | Start sample (about s at 48 kHz) |
+|---:|---|---:|
+| 2,491 | 334 (Treble .48 Middle .57 Bass .98 Volume .74 Master .74 ODTrim .69 Level .99 FETTrim .93) | 1,846,165 (38.5) |
+| 208 | 203 (Master .94 Bass .78 FETTrim .89) | 1,846,751 (38.5) |
+| 131 | 0 (all 0.1) | 5,225,557 (108.9) |
+| 27 | 166 | 1,855,568 (38.7) |
+| 22 and 21 | 731 | 1,863,881 and 1,848,343 (38.8, 38.5) |
+
+Four different high-gain combinations fail on nearly the same stretch of the input, about 38.5–39.5 s. The input
+there is a bright, loud transient section of the source sweep: peak 3.0–3.6 V and a spectral centroid of 3–4 kHz
+(typical sections 0.5–2 kHz), and it is not the hot chirp (the chirps start after 193 s). The scans of both Dumble
+and Mark V also flag windows at 35–40 s of the reference clip (whether that clip shares the source material has not
+been checked). Rendering the three crops through the best-epoch model (`dumble_probe.param.nam`): ESR 0.11–0.15,
+but a peak of 1.4 to 6.1 against a target peak of about 0.75, at the same point of the transient (about 0.88 s into
+the crop). The epoch-150 weights explode there. So the runaway has two triggers: the hottest chirps, and an
+ordinary hard transient. Combination 0 (all 0.1) is the quiet-corner effect above, a metric artefact.
+
+### Not settled, next
+
+1. Sample training crops toward loud, bright transients (random crops land on a given 1 s section about 0.5% of
+   the time; the stress windows pick the loudest input by energy and so need not pick this section).
+2. Make the guard robust to one crop: a trimmed mean, or a floored ESR denominator, so a near-silent target cannot
+   count towards a rollback.
+3. Check the 7 combinations still above ESR 1 in the probe model for the same transient.
+4. Mark V: the 1.5x scan result, and a render of the flagged corners through the circuit.
+5. Whether the hot chirps should be capped at a multiple of each corner's onset in the excitation recipe
+   (re-render, another ~39 GB dataset).
+6. The full-grid Dumble 7.5 V scan on the ThinkCentre (still running when this was written).
