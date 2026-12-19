@@ -121,7 +121,8 @@ The wheels carry their own ROCm libraries, so no system ROCm change is needed.
 The Vulkan trainer runs on macOS through either MoltenVK (Vulkan on Metal, Apache-2.0) or KosmicKrisp (Mesa's
 conformant Vulkan 1.4 driver on Metal 4, in the LunarG Vulkan SDK; macOS 26 and Apple silicon needed). Neither ships
 with the trainer: the user installs the Vulkan loader plus one driver (`brew install molten-vk vulkan-loader`, or the
-LunarG SDK). With both installed the trainer picks KosmicKrisp. Both pass the full GPU test set (CPU engine
+LunarG SDK). With both installed the trainer picks MoltenVK; to use KosmicKrisp, point the loader at it with
+`VK_ICD_FILENAMES=$HOME/VulkanSDK/macOS/share/vulkan/icd.d/libkosmickrisp_icd.json`. Both pass the full GPU test set (CPU engine
 comparison, fp16, batch, multi-step), checked 2026-12-18 on a clean checkout of commit `79e64eb`.
 
 **Which driver at widths 3 to 8?** Neither wins everywhere, and the gap is small. Engine step, B=32 x 48000, best of
@@ -138,7 +139,9 @@ Bold marks a difference of more than 2%. KosmicKrisp is 5 to 13% faster in fp16 
 in fp32 at width 3; MoltenVK is 8% faster in fp32 at width 8; the other four cells are within 2%. At width 3 fp16 gives
 no gain over fp32. In the klon runs above (widths 4,8; epochs 2 and 3, which leave out the start-up cost) the
 steady state is 2.85 s/epoch on MoltenVK against 2.95 on KosmicKrisp in fp32, and 2.50 against 2.40 in fp16; the table
-reports epoch 1. Keeping KosmicKrisp as the default costs at most 8% (fp32, width 8), so it was not changed.
+reports epoch 1. MoltenVK is the default because the speeds are within a few percent and it runs on more Macs and macOS
+versions (KosmicKrisp needs macOS 26 and Apple silicon) and needed no compiler workaround; the cost is at most 13%,
+in fp16 at width 4.
 
 Findings: `conv_film_fwd` used to take 1.7x as long on MoltenVK (step 159 ms at width 8, in both precisions). The FiLM
 epilogue is `precise`, and `precise` propagates backwards through everything that feeds it, so the whole convolution
