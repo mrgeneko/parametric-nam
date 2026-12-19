@@ -16,7 +16,9 @@ Background: [known-issues.md](known-issues.md), section "validation is blind to 
 | 1.5 | Fresh run from epoch 1 with guard, stress windows, learned crops and `--trace-weights` | open | Tells whether the epoch-605 weights (already past the cliff) are the problem or any run drifts there. About 24 h on the RX 9070 XT; first run a few hundred epochs and look at the ramp. |
 | 1.6 | Second failing region at about 13.5-14 s (start samples 649,784-672,000, FETTrim 0.14-0.36) | open | ESR 3.6-3.8; separate from the 38.5 s transient. |
 | 1.7 | Full-grid 7.5 V runaway scan on the ThinkCentre | running | `~/work/tmp/dumble_scan/scan_full_7.5156.log`. |
-| 1.8 | Excitation recipe: cap the hot chirps at a multiple of each corner's onset | open | Needs a re-render (another ~39 GB dataset). Decide after 1.1-1.5. |
+| 1.8 | Excitation recipe: size the hot chirps per corner (a multiple of each corner's own onset) instead of one global scale from the lowest-gain corner | open | Dumble: worst-case onset 3.76 V gives a 7.5 V chirp, about 1,500x past the knee (0.005 V) of the highest-gain corners; that data produced the largest training-loss spikes (43,439 at epoch 605). See `onset-table-proposal.md`; re-read it against these findings first. Needs a re-render (another ~39 GB dataset). |
+| 1.10 | Controlled excitation experiment: same amp, current chirps vs chirps capped per corner (for example 2-4x each corner's onset); compare training-loss spikes, rollbacks, per-combination ESR and the runaway scan | open | The only way to settle whether the hot chirps are needed or harmful; nothing in the findings so far is a with/without comparison. Keep the normal-level bright transients in both. |
+| 1.11 | Validation holdout should include the chirp region (`Dataset::buildHoldout` covers only the source sweep) | open | Independent of 1.8/1.10: the guard and best-checkpoint selection never saw the chirps. Check what the change does to existing runs' comparability. |
 | 1.9 | Decide whether to retrain Dumble, and from what | open | Depends on 1.1, 1.4, 1.5. |
 
 Findings so far (details in known-issues.md): the runs are deterministic on blackbox (probes 3 and 4 identical;
@@ -82,4 +84,5 @@ the two weight files. Build the bundle first; otherwise only blackbox and the Th
 
 ## Log
 
+- 2026-12-19: added 1.10 and 1.11 (excitation sizing experiment, holdout covering the chirps); evidence: Dumble failures at 38.5 s are ordinary transients as well as chirp tails, so capping chirps alone will not fix this model.
 - 2026-12-19: plan created. Probes 1-5 recorded in known-issues.md; probe 6 running.
