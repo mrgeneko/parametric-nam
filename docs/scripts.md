@@ -168,39 +168,24 @@ re-run measured 0.0475 (1.4×) — a 14× error, indistinguishable from a real r
 is a timeout rather than true non-convergence, raise `--ltspice-timeout` (new) or lower
 `--workers`; the same plumbing gap existed in `preflight.py`, now `--render-timeout` there.
 
-## `stability_sweep.py` — which knob combinations does the SOLVER fail on?
+## `acm_stability.py` — which knob corners does the SOLVER fail on?
 
 ```bash
-./stability_sweep.py --config device.toml --probe-s 3 --oversample 8,16,32
-./stability_sweep.py --config device.toml --shard 0-11/48      # one worker's slice
+ACM_RUN=/path/to/acm_run ./acm_stability.py --config device.toml --oversample 4 --workers 20 -o report.json
 ```
 
-Four tools already gate a dataset and none checks solver stability across the grid:
-`preflight.py` (knob dead/reversed/level), `check_transient_coverage.py` (does the excitation
-reach saturation), [`grid_adequacy.py`](#grid_adequacypy--measure-whether-a-knob-grid-is-dense-enough)
-(per-cell interpolation error), `measure_truncation.py` (BDF2 truncation vs oversample). Newton
-stability was only ever discovered DURING a render, hours in, by the solver-spike detector.
+Renders the grid's corners (every swept knob at its own min or max, the solo-knob corners, all-min, all-max, the centre
+and some interior points) on the excitation the dataset will render, with the settings `AcmBackend` uses, and reports per
+corner the solver's own counters: unconverged Newton solves, severe solves, divergences, the output peak and the
+real-time factor. A corner FAILs on any divergence, a non-finite output, or no audio; the exit status is 1 on any FAIL, so a
+generation script can gate on it.
 
-Always uses `--no-retry`: the question is whether the CONFIGURED oversample is stable, not
-whether the ladder can rescue it — a rescued render still cost you the failed attempt. Reports
-the unstable COMBINATIONS, not just a count, so a region is visible; exit status is nonzero when
-nothing is stable.
+Run it before the expensive render, and again after the excitation is sized: the sized excitation is hotter than a
+placeholder sweep, and the high-Volume and high-gain corners are the ones that change. It covers the corners, not the
+whole grid, so interior points that fail between two passing corners are not seen; sample those separately.
 
-**A short probe is enough, which is what makes it affordable.** On the Mesa Dual Rectifier the
-observed spikes clustered at 0.93–1.05 s against a 120.5 s clip — the first transient after the
-excitation's 1 s lead silence, where the solver settles to quiescence and is then hit with
-signal. A 3 s probe provokes the same failure at 1/40th the cost:
-
-| | 448 combinations |
-|---|---|
-| 3 s probe, 4 machines | ~0.2 h |
-| 8 s probe, 4 machines | ~0.4 h |
-| the real render, 120.5 s | ~7 h |
-
-Worked result — 36 of 448 combinations tripped the retry ladder mid-render, 12 all the way to
-oversample 64. Every one had the same signature: `RD Gain <= 0.25` with `Red Master = 1.0`. The
-device's own note said "converges at --oversample 8", true of the 4 corners it had tested. See
-[`docs/backend-comparison-mesa.md`](backend-comparison-mesa.md) for what that turned into.
+`stability_sweep.py` (the livespice solver-spike probe) was removed with the livespice stability tooling; the acm
+renderer has no spike detector or retry ladder, so its own counters are the check.
 
 ## `holdout_esr.py` — did the model LEARN the knob space, or memorise it?
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Solver stability of a acm device across its knob grid, on the excitation the dataset will render.
 
-acm has no spike detector or retry ladder (stability_sweep.py is livespice-only). Its solver
+acm has no spike detector or retry ladder. Its solver
 reports divergences and unconverged Newton solves through acm_run --metrics. The dataset
 generator and AcmBackend both gate on them; this gives the full per-corner picture up front.
 It renders the same corners prepare_excitation.py sizes against, with AcmBackend's settings

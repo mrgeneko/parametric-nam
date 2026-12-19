@@ -136,7 +136,6 @@ denominator across tools:
 |---|---|---|
 | `gen_dataset` | large `.npy` by global index, one `params.csv` | **no** -- exclusive lock, shared csv |
 | `grid_adequacy` | one `--shard-out` JSON per shard | yes, already separate |
-| `stability_sweep` | per-job measurements | yes |
 | corner probing | one content-keyed cache JSON per corner | yes, naturally |
 
 Only `gen_dataset` needs the change; `grid_adequacy` already works this way.
