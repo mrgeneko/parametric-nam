@@ -771,6 +771,19 @@ def test_build_train_cmd_cpu_guard_extras_forwarded_only_when_set():
     assert "--trace-weights" in cmd
 
 
+def test_build_train_cmd_forwards_budget_reset_and_export_gate():
+    cmd = rp.build_train_cmd(_base_args(), Path("/tmp/ds"), epochs=1, steps_per_epoch_arg=1)
+    for flag in ("--rollback-reset-epochs", "--export-gate-factor", "--export-gate-keep"):
+        assert flag not in cmd
+    cmd = rp.build_train_cmd(_base_args(rollback_reset_epochs=10, export_gate_factor=20.0, export_gate_keep=8),
+                             Path("/tmp/ds"), epochs=1, steps_per_epoch_arg=1)
+    assert cmd[cmd.index("--rollback-reset-epochs") + 1] == "10"
+    assert cmd[cmd.index("--export-gate-factor") + 1] == "20.0"
+    assert cmd[cmd.index("--export-gate-keep") + 1] == "8"
+    cmd = rp.build_train_cmd(_base_args(export_gate_keep=8), Path("/tmp/ds"), epochs=1, steps_per_epoch_arg=1)
+    assert "--export-gate-keep" not in cmd   # the keep count means nothing without the gate
+
+
 def test_build_train_cmd_companion_values_need_their_option():
     cmd = rp.build_train_cmd(_base_args(stress_val_combos=32, stress_factor=5.0, learn_fraction=0.1),
                              Path("/tmp/ds"), epochs=1, steps_per_epoch_arg=1)

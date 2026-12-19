@@ -82,6 +82,9 @@ steps-per-epoch = 50
 # snapshot-calm-epochs = 2    # only snapshot after N epochs without a skipped step; snapshot-keep = 3 keeps three
 # learn-failures       = 32   # keep the validation crops that fail as pinned crops (learn-fraction = 0.1 of the training crops)
 # trace-weights        = true # per-epoch weight norms to metrics_weights.csv; the guard also writes metrics_events.csv
+# rollback-reset-epochs = 10   # the rollback budget (max-rollbacks) counts rollbacks since the last 10 healthy epochs, not the run total
+# export-gate-factor = 20      # at the end, score the last export-gate-keep bests per combination; export the newest with none above 20x the median ESR
+# export-gate-keep   = 8
 
 # MEASURED, not tuned by ear -- see grid_adequacy.py --suggest (README: Scripts).
 [knobs]

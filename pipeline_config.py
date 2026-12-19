@@ -71,6 +71,7 @@ CONFIG_ONLY = frozenset({
     # divergence-guard extras that only the cpu trainer (pnam-train) has
     "stress_val_windows", "stress_val_combos", "stress_factor", "step_skip_factor", "rollback_spike_steps",
     "snapshot_calm_epochs", "snapshot_keep", "learn_failures", "learn_fraction", "trace_weights",
+    "rollback_reset_epochs", "export_gate_factor", "export_gate_keep",
 })
 
 # Command-line options that are settable only from the command line (not from a config).
