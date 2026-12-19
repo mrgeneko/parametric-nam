@@ -1,0 +1,85 @@
+# Remaining work: training stability, Dumble 124, Mark V, fleet
+
+Status as of 2026-12-19. Each item has an owner-neutral status (`open`, `running`, `done`, `decided`) and the evidence it
+rests on. Update the status column in place; add a dated line under "Log" when something changes.
+
+Background: [known-issues.md](known-issues.md), section "validation is blind to the hot-chirp tail (Dumble 124)".
+
+## 1. Dumble 124: stop the instability
+
+| # | Item | Status | Notes |
+|---|---|---|---|
+| 1.1 | Read probe 6 (warm start from epoch 605, `--learn-failures 32`, no lr cut) | running | At epoch 104/150 validation ESR 0.0346 (best so far in any probe) after all 5 rollbacks were spent by epoch 70. Final per-combination check decides it. Compare with probes 3/4: median 0.0242, 10 combinations above ESR 1. |
+| 1.2 | Rerun probe 6 with the event logging (`*_events.csv`, `*_learned.csv`) | open | Probe 6 started before the logs existed. Needed so the result can be verified from its own logs. |
+| 1.3 | Decide the rollback policy (see 2.1) and rerun with it | open | The five rollbacks in nine epochs (62-70) restored the same epoch-38 weights three times. |
+| 1.4 | Examine the remaining bad combinations of the best probe | open | 5-10 combinations above ESR 1; not checked against the 38.5 s transient or the 13.5-14 s second region. |
+| 1.5 | Fresh run from epoch 1 with guard, stress windows, learned crops and `--trace-weights` | open | Tells whether the epoch-605 weights (already past the cliff) are the problem or any run drifts there. About 24 h on the RX 9070 XT; first run a few hundred epochs and look at the ramp. |
+| 1.6 | Second failing region at about 13.5-14 s (start samples 649,784-672,000, FETTrim 0.14-0.36) | open | ESR 3.6-3.8; separate from the 38.5 s transient. |
+| 1.7 | Full-grid 7.5 V runaway scan on the ThinkCentre | running | `~/work/tmp/dumble_scan/scan_full_7.5156.log`. |
+| 1.8 | Excitation recipe: cap the hot chirps at a multiple of each corner's onset | open | Needs a re-render (another ~39 GB dataset). Decide after 1.1-1.5. |
+| 1.9 | Decide whether to retrain Dumble, and from what | open | Depends on 1.1, 1.4, 1.5. |
+
+Findings so far (details in known-issues.md): the runs are deterministic on blackbox (probes 3 and 4 identical;
+replay reproduces epoch-62 validation ESR 2.9866); the failure is a cliff in weight space between epoch-51 and
+epoch-62 weights (line scoring: ESR 0.09 at t=0.6, 0.63 at t=0.8, 2.99 at t=1.0), not one weight or one layer: layers 1, 4
+and 18 together account for most of it (layer 1 FiLM, layer 4 conv, layer 18 conv are each sufficient to undo it when
+restored); stress windows stay at 0.048 through the failure, so the stress set is blind to it.
+
+## 2. Trainer
+
+| # | Item | Status | Notes |
+|---|---|---|---|
+| 2.1 | Rollback policy: count consecutive rollbacks (within N epochs) instead of the total; make a retry differ (data order or a small lr cut for that retry only); on exhaustion either stop with the best weights or say loudly it continues unguarded | open | Probe 3 and probe 6 both spent the budget in under 50 epochs. |
+| 2.2 | Pinned-crop baseline: re-baselining when crops are added can set it to a bad value | open | Re-evaluate the baseline on the restored snapshot rather than at the next epoch. |
+| 2.3 | Persist the pinned crops in checkpoints so `--resume` keeps them | open | Currently lost on resume. |
+| 2.4 | Multi-tier columns in the events file (only the first tier is logged) | open | |
+| 2.5 | Tests: guard logic with scripted ESR sequences (ctest) | open | Fast, no model. |
+| 2.6 | Tests: fault injection on the toy dataset (`--inject-fault`) with an expected event log | open | Seconds, runs anywhere. |
+| 2.7 | Test: Dumble replay from the epoch-51 state to the epoch-62 failure; 30-second score check of the saved weight pair (0.078 and 2.987) | open | Blackbox only (needs the dataset). Keep the weight files (`blackbox:~/work/tmp/dumble124/probe5/ws/weights/epoch_51.bin`, `epoch_62.bin`). |
+| 2.8 | Hard-example mining (`--hard-crop-*`): keep or remove | decided: keep, default off | Did not clearly help in probe 2; learned crops replaced it for this problem. |
+| 2.9 | Document the new options (README / usage): stress windows, step guard, snapshots, learned crops, trace and probe tools | open | |
+| 2.10 | Push the trainer commits | open | `origin/profile-phase1..HEAD`: 427bd63, 4d7be3e, d8199af, 72396bf, 03c90fc (the mining commits 607f55e and 76f1932 are already pushed). Ask before pushing. |
+
+## 3. Does it replicate? (platform matrix)
+
+Purpose: if the cliff reproduces across stacks it belongs to the model and data; if it only shows on one, it is numerics
+and the fix and the tests differ. Determinism has only been seen on one machine, GPU, driver and build.
+
+Procedure per platform: (a) score the saved pair with `--probe-weights epoch_51.bin,epoch_62.bin`; expect 0.078 and 2.987.
+(b) replay from the epoch-51 state and note whether and when the divergence occurs.
+
+| # | Platform | Status | Notes |
+|---|---|---|---|
+| 3.1 | blackbox, RX 9070 XT, Vulkan fp32, RADV | done | Reference: 0.0781 / 2.9866. |
+| 3.2 | blackbox, Vulkan fp16 mode | open | |
+| 3.3 | CPU trainer, same weights (ThinkCentre or blackbox) | open | Slow (full validation is thousands of windows) but decisive: CPU vs GPU. |
+| 3.4 | OptiPlex 7010, RX 6400, Vulkan (Intel i5-12400 host) | open | Different GPU and driver generation. |
+| 3.5 | Mac, MoltenVK (Studio, MacBook Pro, Air, mini) | open | Different Vulkan implementation. |
+| 3.6 | PyTorch reference trainer from the same weights | open | Is the cliff a property of the architecture and data? |
+| 3.7 | Another Vulkan driver (AMDVLK or a different Mesa version) | open | |
+
+Practical constraint: scoring needs the Dumble dataset (~39 GB) or a reduced bundle containing the validation windows and
+the two weight files. Build the bundle first; otherwise only blackbox and the ThinkCentre can run this.
+
+## 4. Mark V
+
+| # | Item | Status | Notes |
+|---|---|---|---|
+| 4.1 | 1.5x scan result | open | `blackbox:~/work/tmp/markv_scan/scan_1.5x.log`. |
+| 4.2 | Append the runaway-scan result to `TRAINING_RECORD.md` | open | 101 flagged windows, worst 12.4 M V at 0.5349 V; per-combination ESR clean. |
+| 4.3 | Render the flagged corners through the circuit | open | Is the real amp also extreme there, or is it the model? |
+| 4.4 | Coverage hypothesis: flagged corners are outside what training covered | open | Untested. |
+| 4.5 | Decide: ship as is, retrain, or restrict the knob range | open | |
+
+## 5. Fleet and other work
+
+| # | Item | Status | Notes |
+|---|---|---|---|
+| 5.1 | OS-2 training on the OptiPlex 7000 (was epoch ~919/1000) | open | Check the final ESR; run the FiLM runaway scan on the result. |
+| 5.2 | Knob lower bound 0.1 for master, volume and gain | decided | In use; Mark V checked. |
+| 5.3 | Clean up worktree `~/work/pnam-mac-shaders` and Air leftovers | open | |
+| 5.4 | Clean up blackbox scratch (`cc_build*`, `rx6400_build`, `dumble124/probe*`, weight dumps) once results are recorded | open | Keep the epoch-51/62 weights and `init_best605.ckpt`. |
+
+## Log
+
+- 2026-12-19: plan created. Probes 1-5 recorded in known-issues.md; probe 6 running.
