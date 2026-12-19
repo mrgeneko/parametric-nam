@@ -65,6 +65,9 @@ CONFIG_ONLY = frozenset({
     "input_upsample", "accept_changed_settings", "amp", "circuit", "transient_margin",
     "transient_peak", "skip_transient_check", "skip_film_runaway_check", "film_reference",
     "allow_missing_combos",
+    # divergence guard (param_train.py and pnam-train take the same names as flags)
+    "rollback_factor", "rollback_lr_scale", "rollback_every", "rollback_patience", "rollback_lr_recover",
+    "max_rollbacks",
 })
 
 # Command-line options that are settable only from the command line (not from a config).

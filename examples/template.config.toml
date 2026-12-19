@@ -64,6 +64,17 @@ crop-len   = 48000    # must EXCEED the receptive field (6332 samples / 132 ms @
 # that does, because it alone knows both the combination count and the val-split floor.
 steps-per-epoch = 50
 
+# Divergence guard, off by default. When a tier's validation ESR is non-finite, or stays above rollback-factor x its own best for
+# rollback-patience epochs, restore the last healthy snapshot (taken every rollback-every epochs, only while healthy) and multiply
+# the learning rate by rollback-lr-scale. At most max-rollbacks times; rollback-lr-recover = N undoes one cut after N clean epochs.
+# Both trainers take these. Try rollback-factor = 5 with rollback-patience = 2 on a long run.
+# rollback-factor      = 0      # 0 = off
+# rollback-patience    = 1
+# rollback-lr-scale    = 0.5
+# rollback-every       = 25
+# rollback-lr-recover  = 0
+# max-rollbacks        = 5
+
 # MEASURED, not tuned by ear -- see grid_adequacy.py --suggest (README: Scripts).
 [knobs]
 Knob1 = [0.0, 0.5, 1.0]

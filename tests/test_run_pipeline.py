@@ -134,6 +134,21 @@ def test_build_train_cmd_uses_the_passed_epochs_and_steps_not_args_own():
     assert "--repeats" not in cmd, "repeats must be DERIVED by param_train, not passed"
 
 
+def test_build_train_cmd_rollback_forwarded_only_when_factor_set():
+    cmd = rp.build_train_cmd(_base_args(), Path("/tmp/ds"), epochs=1, steps_per_epoch_arg=1)
+    assert "--rollback-factor" not in cmd
+    cmd = rp.build_train_cmd(_base_args(rollback_factor=0.0, rollback_patience=2), Path("/tmp/ds"), epochs=1, steps_per_epoch_arg=1)
+    assert "--rollback-factor" not in cmd and "--rollback-patience" not in cmd
+    cmd = rp.build_train_cmd(_base_args(rollback_factor=5.0, rollback_patience=2, rollback_every=10),
+                             Path("/tmp/ds"), epochs=1, steps_per_epoch_arg=1)
+    assert cmd[cmd.index("--rollback-factor") + 1] == "5.0"
+    assert cmd[cmd.index("--rollback-patience") + 1] == "2"
+    assert cmd[cmd.index("--rollback-every") + 1] == "10"
+    assert cmd[cmd.index("--rollback-lr-scale") + 1] == "0.5"
+    assert cmd[cmd.index("--max-rollbacks") + 1] == "5"
+    assert "--rollback-lr-recover" not in cmd
+
+
 def test_build_train_cmd_clip_norm_only_forwarded_when_non_default():
     cmd = rp.build_train_cmd(_base_args(clip_norm=1.0), Path("/tmp/ds"), epochs=1, steps_per_epoch_arg=1)
     assert "--clip-norm" not in cmd

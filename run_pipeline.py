@@ -1052,6 +1052,17 @@ def build_train_cmd(args, dataset_dir, epochs, steps_per_epoch_arg):
     if per_tier_clip_on(args):   train_cmd.append("--per-tier-clip")
     if getattr(args, "no_miopen", False): train_cmd.append("--no-miopen")
     if args.clip_norm != 1.0:    train_cmd += ["--clip-norm", args.clip_norm]
+    # Divergence guard: off unless rollback_factor > 0 (a config key). Forwarded whole, so a config that sets a
+    # sub-option (rollback_patience, ...) without the factor is not silently half-applied: they only matter with it.
+    # getattr: tests build args as a bare namespace; absent means off.
+    if (getattr(args, "rollback_factor", 0.0) or 0.0) > 0:
+        train_cmd += ["--rollback-factor", str(args.rollback_factor),
+                      "--rollback-lr-scale", str(getattr(args, "rollback_lr_scale", 0.5)),
+                      "--rollback-every", str(getattr(args, "rollback_every", 25)),
+                      "--rollback-patience", str(getattr(args, "rollback_patience", 1)),
+                      "--max-rollbacks", str(getattr(args, "max_rollbacks", 5))]
+        if getattr(args, "rollback_lr_recover", 0):
+            train_cmd += ["--rollback-lr-recover", str(args.rollback_lr_recover)]
     if args.spectral_norm:       train_cmd.append("--spectral-norm")
     if args.lora_rank:           train_cmd += ["--lora-rank", str(args.lora_rank)]
     # getattr: tests build args as a bare namespace; absent means off, same as 0.
@@ -1069,6 +1080,8 @@ def build_train_cmd(args, dataset_dir, epochs, steps_per_epoch_arg):
 # behaves exactly as it did. A config value overrides these.
 CONFIG_ONLY_DEFAULTS = {
     "val_split": 0.05, "val_passes": 4, "clip_norm": 1.0, "lora_rank": 0, "mrstft_weight": 0.1,
+    "rollback_factor": 0.0, "rollback_lr_scale": 0.5, "rollback_every": 25, "rollback_patience": 1,
+    "rollback_lr_recover": 0, "max_rollbacks": 5,
     "repeats": 1, "restart_decay": 0.97, "restart_max_period": None, "restart_mult": 2,
     "stale_cycles": None, "stale_epochs": None, "speaker": None, "defaults": None, "knob_boost": None,
     "nfb_comp": None, "ot_damp": "47k", "ot_snub": "10n", "koren": False, "newton_check": "fail",
