@@ -851,6 +851,16 @@ def test_transient_gate_forwards_sweep_start_v_and_min_start_v():
         "check_coverage() call must forward args.sweep_start_v"
 
 
+def test_transient_gate_interior_budget_does_not_depend_on_the_grid_values():
+    """Regression: a --random run has no values_per_knob (it is only bound for a grid run), and the gate's interior
+    budget read len(values_per_knob), so every random run died with UnboundLocalError before rendering anything.
+    The budget depends on the knob count only."""
+    from pathlib import Path
+    src = Path(__file__).parent.parent.joinpath("gen_dataset_from_schx.py").read_text()
+    assert "_interior_budget(len(values_per_knob))" not in src
+    assert "_interior_budget(len(knobs))" in src
+
+
 def _npy_files(d, n, size):
     d.mkdir(parents=True, exist_ok=True)
     out = []

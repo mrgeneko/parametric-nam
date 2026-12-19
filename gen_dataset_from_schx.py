@@ -3645,7 +3645,7 @@ def main():
         # 40, so the gate could pass something the sizing step would have caught. A gate weaker
         # than its own input is worse than no gate, because it reads as confirmation.
         sample_grid = (args.transient_sample_grid if args.transient_sample_grid is not None
-                       else _interior_budget(len(values_per_knob)))
+                       else _interior_budget(len(knobs)))
         # SAME capture chain the render below will use: this gate compares each corner's
         # saturation onset against the excitation's transient peak, and an onset measured on
         # the raw node is not the onset of the signal that actually becomes the target.
