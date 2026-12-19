@@ -22,7 +22,8 @@ is the 1x reference.**
 | PyTorch, MPS (torch 2.12) | MacBook Pro, M3 Max | 11.7 | 1.1x |
 | **C++ trainer, Vulkan fp32, KosmicKrisp** | MacBook Pro, M3 Max | 3.3 | 3.9x |
 | **C++ trainer, Vulkan `--gpu-precision fp16`, KosmicKrisp** | MacBook Pro, M3 Max | 2.8 | 4.6x |
-| C++ trainer, Vulkan (either precision), MoltenVK | MacBook Pro, M3 Max | 5.0 | 2.6x |
+| **C++ trainer, Vulkan fp32, MoltenVK** | MacBook Pro, M3 Max | 3.0 | 4.3x |
+| **C++ trainer, Vulkan `--gpu-precision fp16`, MoltenVK** | MacBook Pro, M3 Max | 2.7 | 4.8x |
 | C++ CPU trainer | MacBook Air, M5 (10 cores) | 8.7 | 1.5x |
 | PyTorch, MPS (torch 2.12) | MacBook Air, M5 | 40.6 | 0.32x |
 | C++ CPU trainer | Mac mini, M4 Pro (12 cores) | 4.6 | 2.8x |
@@ -121,21 +122,32 @@ The Vulkan trainer runs on macOS through either MoltenVK (Vulkan on Metal, Apach
 conformant Vulkan 1.4 driver on Metal 4, in the LunarG Vulkan SDK; macOS 26 and Apple silicon needed). Neither ships
 with the trainer: the user installs the Vulkan loader plus one driver (`brew install molten-vk vulkan-loader`, or the
 LunarG SDK). With both installed the trainer picks KosmicKrisp. Both pass the full GPU test set (CPU engine
-comparison, fp16, batch, multi-step) after one KosmicKrisp compiler bug was worked around in `conv_film_fwd`.
+comparison, fp16, batch, multi-step), checked 2026-12-18 on a clean checkout of commit `79e64eb`.
 
-Engine step, width 8, B=32 x 48000 (the CPU engine takes 278 ms; the RX 9070 XT 43 ms fp32):
+**Which driver at widths 3 to 8?** Neither wins everywhere, and the gap is small. Engine step, B=32 x 48000, best of
+three interleaved runs (the CPU engine takes 278 ms at width 8; the RX 9070 XT 43 ms fp32 at width 8):
 
-| Driver | fp32 | fp16 |
-|---|---:|---:|
-| MoltenVK | 159 ms | 160 ms |
-| KosmicKrisp | 104 ms | 83 ms |
+| Width | MoltenVK fp32 | KosmicKrisp fp32 | MoltenVK fp16 | KosmicKrisp fp16 |
+|---:|---:|---:|---:|---:|
+| 3 | 34.3 ms | **32.9 ms** | 34.5 ms | **32.8 ms** |
+| 4 | 42.5 ms | 42.1 ms | 33.6 ms | **29.3 ms** |
+| 6 | 63.0 ms | 63.9 ms | 52.3 ms | **48.5 ms** |
+| 8 | **92.5 ms** | 100.3 ms | 79.3 ms | 79.9 ms |
 
-The klon rows above use `--steps-per-epoch 20`, widths 4,8, batch 32 x 48000; the CPU trainer took 5.4 s/epoch in that
-same run (4.7 in the table). Findings: MoltenVK gains nothing from fp16; KosmicKrisp does. KosmicKrisp does not unroll
-loops over specialization constants, so `conv_film_fwd` ships a copy per width (20% faster there; no effect on
-MoltenVK). `conv_film_fwd` is about half the step on MoltenVK (68 of ~139 ms by timestamps) and runs at roughly 10% of
-the GPU's arithmetic peak even with every load removed; the cause is not found. Tried without effect: weights in
-workgroup memory (slower), vector loads of the activations and weights, `[[unroll]]`.
+Bold marks a difference of more than 2%. KosmicKrisp is 5 to 13% faster in fp16 at widths 3, 4 and 6, and 4% faster
+in fp32 at width 3; MoltenVK is 8% faster in fp32 at width 8; the other four cells are within 2%. At width 3 fp16 gives
+no gain over fp32. In the klon runs above (widths 4,8; epochs 2 and 3, which leave out the start-up cost) the
+steady state is 2.85 s/epoch on MoltenVK against 2.95 on KosmicKrisp in fp32, and 2.50 against 2.40 in fp16; the table
+reports epoch 1. Keeping KosmicKrisp as the default costs at most 8% (fp32, width 8), so it was not changed.
+
+Findings: `conv_film_fwd` used to take 1.7x as long on MoltenVK (step 159 ms at width 8, in both precisions). The FiLM
+epilogue is `precise`, and `precise` propagates backwards through everything that feeds it, so the whole convolution
+lost fused multiply-adds. Passing the accumulator through an out parameter stops the propagation (commit `79e64eb`),
+which brought MoltenVK to 92.5 ms and let it gain from fp16 as KosmicKrisp does. KosmicKrisp does not unroll loops over
+specialization constants, so `conv_film_fwd` ships a copy per width (20% faster there; no effect on MoltenVK). A
+prefetch in the weight-gradient kernel gave about 2.5% on MoltenVK fp32 but made the RX 9070 XT 2 to 4.5% slower, so
+it was left out. Tried without effect: weights in workgroup memory (slower), vector loads of the activations and
+weights, `[[unroll]]`.
 
 
 ## fp16 versus fp32 training quality (blackbox, RX 9070 XT, 2026-12-18)
