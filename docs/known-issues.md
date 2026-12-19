@@ -253,3 +253,71 @@ continuous-drag noise remains audible. See internal engineering notes
 hypotheses and the measurements behind each.
 
 ---
+
+---
+
+## Known issue: validation is blind to the hot-chirp tail (Dumble 124, 2026-12)
+
+**Symptom.** The Dumble Overdrive Special 124 run (8 knobs, 1000-combo grid, width 8, GPU fp32,
+`--rollback-factor 5 --rollback-patience 2`) reported a best validation ESR of 0.068 (epoch 605), but the
+per-combination check on the exported model showed **412 of 1000 combinations with ESR above 1** (386 above 10,
+worst 3×10^9). The median was 0.037; the other 588 combinations had median 0.024 and a worst of 0.49.
+The mean (7.5×10^6) was dominated by a few combinations.
+
+**Where it breaks.** Always in the last second of the two hottest excitation chirps (the 5.6 V and 7.5 V
+chirps; the file has four, at 1.9, 3.8, 5.6 and 7.5 V). Rendering the worst combination (row 565: Treble 0.99,
+Middle 0.91, Bass 0.90, Volume 0.96, Master 0.64, ODTrim 0.85, Level 0.27, FETTrim 0.51):
+
+| span | model RMS vs target RMS | block ESR |
+|---|---|---|
+| 0–210 s | within 3–4% of the target | 0.007–0.10 |
+| 210–211 s (5.6 V chirp tail) | 31.7 vs 0.22 | 2×10^4 |
+| 216–217 s (7.5 V chirp tail) | 2×10^5 vs 0.22 | 8×10^11 |
+
+Rendering only a short crop that ends in the tail explodes the same way, so it is not a warm-up artifact.
+Bad combinations are spread evenly through the grid (38–45 per block of 100) and depend on the knobs: with
+Treble ≥ 0.5, 66% are bad against 9% below 0.5; ODTrim ≥ 0.5 gives 52% against 26%, Level 51% against 28%.
+The excitation sized its hottest chirp from the lowest-gain corner (worst-case onset 3.76 V, hot chirp 2× that),
+but the highest-gain corners saturate at 0.005 V, so they are driven far past their knee.
+
+**Why nothing caught it.** The holdout blocks are placed inside the source-sweep region only
+(`Dataset::buildHoldout`: the span from `lead_silence_s` for the source's length, here 3–193 s). The chirps lie
+after it, so validation crops (`FixedWindows::start` draws from the holdout blocks) never include them.
+Training crops use everything outside the holdout blocks, so training does see the chirps.
+
+- Validation ESR, best-checkpoint selection, the divergence guard and its snapshots all read the sweep-only ESR,
+  so a model that explodes in the chirp tails still looks healthy to all of them.
+- The training loss does register it: 59 of 1137 epochs had a training loss above 10× the median (0.12), and 38
+  of 32,973 logged steps were above 1000. The saved "best" epoch 605 had a training loss of 43,439 (step 290
+  logged 1762) while its validation ESR improved from 0.0771 to 0.0681.
+- 31 epochs had a training-loss spike with validation ESR still below 0.2, and many spikes recovered on their own
+  (epochs 81, 99, 194, 204, 252, 319), so rolling back on every spike would waste the rollback budget.
+- The five guard rollbacks (restored epochs 552, 652, 710, 710, 710) were driven by sweep-region instability.
+  Restoring epoch 710 three times in a row, each time followed by a new divergence, suggests that snapshot sat
+  on the cliff; this was not verified against the loss around 710.
+
+**Mechanism (likely, not proven).** This is the FiLM/LeakyReLU runaway (see above) with a hard threshold: below
+some drive level the model tracks the target to 1–3%, above it positive feedback makes the output explode. A
+spike produces one gradient-clipped step, and the other ~300 steps of the epoch pull toward the bulk of the
+data, so the weights can stay near the cliff. The `scan_film_runaway.py` run at 7.5, 3.76, 2, 1 and 0.5 V on the
+epoch-605 model was started to find the onset level; its result is not recorded here yet.
+
+**Excitation-file independence.** Different users use different excitation files, so the fix must not hard-code
+time ranges. The plan is to choose stress windows from the data: rank `crop_len` windows of the input by RMS
+(or peak), keep the top few non-overlapping ones, and validate on them as a separate `val_esr_stress` column.
+
+**Planned trainer changes** (all off by default, so existing runs reproduce):
+
+1. A stress validation set drawn from the loudest input windows, reported separately. It gates new best
+   checkpoints and snapshots, and counts as divergence for rollbacks. Stress windows stay in training: they are
+   a stability monitor, not a held-out generalization test.
+2. A step guard that skips an update when the step loss is above k× the running median (the existing
+   `--skip-nonfinite-grad` only catches non-finite gradients).
+3. Snapshots taken only when validation, stress validation and recent step losses are all calm, with a few kept
+   so a repeat divergence steps back to an older one instead of reusing the same snapshot.
+4. Rollback on persistent spikes, not on every single spike.
+
+**What this does not settle.** Whether the hot chirps should be capped at a multiple of the onset in the
+excitation recipe (re-render, another ~39 GB dataset) is a separate decision. Whether the epoch-605 model is
+already usable for normal playing levels depends on a per-combination ESR over 0–210 s only, which has not been
+run yet.
