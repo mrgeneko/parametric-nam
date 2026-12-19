@@ -81,6 +81,7 @@ the two weight files. Build the bundle first; otherwise only blackbox and the Th
 | 5.2 | Knob lower bound 0.1 for master, volume and gain | decided | In use; Mark V checked. |
 | 5.3 | Clean up worktree `~/work/pnam-mac-shaders` and Air leftovers | open | |
 | 5.4 | Clean up blackbox scratch (`cc_build*`, `rx6400_build`, `dumble124/probe*`, weight dumps) once results are recorded | open | Keep the epoch-51/62 weights and `init_best605.ckpt`. |
+| 5.5 | acm-only transition: after ACM is public, make it the default backend and possibly the only one, then deprecate the rest of the livespice support | open (sequenced after the ACM release) | Done so far: `stability_sweep.py` removed (`d2aeba9`). Still to do when the time comes: inventory the livespice-only tools and flags (`grid_adequacy.py`, `measure_ngspice_timestep.py`, `--backend` default, livespice branches in the pipeline and docs), decide what each becomes, and update the historical docs only with a marker, not a rewrite. |
 
 ## Log
 
