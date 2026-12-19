@@ -113,7 +113,8 @@ Mac mini rows above were measured later on the same configuration.
 | MacBook Air (Mac17,3) | Apple M5 | 10: 4 Super + 6 Efficiency | | 24 GB (unified) | integrated | in use during the run |
 | MacBook Pro (Mac15,10) | Apple M3 Max | 14: 10 Performance + 4 Efficiency | | 36 GB (unified) | integrated | just rebooted, indexing in the background |
 | Mac mini (Mac16,11) | Apple M4 Pro | 12: 8 Performance + 4 Efficiency | | 24 GB (unified) | integrated | login `chewie` |
-| OptiPlex 7010 | Intel Core i5-12400 (Alder Lake) | 6 / 12 | | | 14 GB | Radeon RX 6400 (Navi 24), 4 GB | RADV; also runs other jobs |
+| OptiPlex 7000 | Intel Core i5-12500 (Alder Lake) | 6 / 12 | 4.6 GHz | 18 MB / 14 GB | Intel UHD 770 (integrated only) | no AVX-512; CPU profile in "where a step goes" |
+| OptiPlex SFF Plus 7010 | Intel Core i5-12400 (Alder Lake) | 6 / 12 | 4.4 GHz | 18 MB / 14 GB | Radeon RX 6400 (Navi 24), 4 GB; Intel UHD 730 integrated | RADV; no AVX-512; also runs other jobs |
 
 The C++ trainer used all hardware threads on each machine (`--threads` default; the ThinkCentre run passed 6).
 
