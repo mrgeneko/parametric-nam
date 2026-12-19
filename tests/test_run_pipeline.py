@@ -751,3 +751,28 @@ def test_runaway_scan_without_a_training_peak_is_one_scan_at_the_detected_level(
     assert len(scans) == 1
     cmd = scans[0][1]
     assert "--input-level" not in cmd and "--headroom" not in cmd and "--config" not in cmd
+
+
+def test_build_train_cmd_cpu_guard_extras_forwarded_only_when_set():
+    cmd = rp.build_train_cmd(_base_args(), Path("/tmp/ds"), epochs=1, steps_per_epoch_arg=1)
+    for flag in ("--stress-val-windows", "--step-skip-factor", "--rollback-spike-steps", "--snapshot-calm-epochs",
+                 "--snapshot-keep", "--learn-failures", "--learn-fraction", "--trace-weights"):
+        assert flag not in cmd
+    cmd = rp.build_train_cmd(_base_args(stress_val_windows=8, stress_val_combos=32, stress_factor=5.0, step_skip_factor=20.0,
+                                         rollback_spike_steps=3, snapshot_calm_epochs=2, snapshot_keep=3,
+                                         learn_failures=32, learn_fraction=0.1, trace_weights=True),
+                             Path("/tmp/ds"), epochs=1, steps_per_epoch_arg=1)
+    assert cmd[cmd.index("--stress-val-windows") + 1] == "8"
+    assert cmd[cmd.index("--stress-val-combos") + 1] == "32"
+    assert cmd[cmd.index("--step-skip-factor") + 1] == "20.0"
+    assert cmd[cmd.index("--rollback-spike-steps") + 1] == "3"
+    assert cmd[cmd.index("--snapshot-keep") + 1] == "3"
+    assert cmd[cmd.index("--learn-failures") + 1] == "32"
+    assert "--trace-weights" in cmd
+
+
+def test_build_train_cmd_companion_values_need_their_option():
+    cmd = rp.build_train_cmd(_base_args(stress_val_combos=32, stress_factor=5.0, learn_fraction=0.1),
+                             Path("/tmp/ds"), epochs=1, steps_per_epoch_arg=1)
+    for flag in ("--stress-val-combos", "--stress-factor", "--learn-fraction"):
+        assert flag not in cmd

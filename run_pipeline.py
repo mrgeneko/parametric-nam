@@ -1063,6 +1063,13 @@ def build_train_cmd(args, dataset_dir, epochs, steps_per_epoch_arg):
                       "--max-rollbacks", str(getattr(args, "max_rollbacks", 5))]
         if getattr(args, "rollback_lr_recover", 0):
             train_cmd += ["--rollback-lr-recover", str(args.rollback_lr_recover)]
+    # Guard extras that only pnam-train has (main() refuses them for --trainer torch); each is forwarded only when set.
+    _owner = {"stress_val_combos": "stress_val_windows", "stress_factor": "stress_val_windows",
+              "learn_fraction": "learn_failures"}
+    for key, flag in CPU_GUARD_EXTRAS:
+        v = getattr(args, key, None)
+        if v and (key not in _owner or getattr(args, _owner[key], None)):
+            train_cmd += [flag] if v is True else [flag, str(v)]
     if args.spectral_norm:       train_cmd.append("--spectral-norm")
     if args.lora_rank:           train_cmd += ["--lora-rank", str(args.lora_rank)]
     # getattr: tests build args as a bare namespace; absent means off, same as 0.
@@ -1075,6 +1082,17 @@ def build_train_cmd(args, dataset_dir, epochs, steps_per_epoch_arg):
 # main
 # ---------------------------------------------------------------------------
 
+# Divergence-guard options of the cpu trainer with no param_train.py counterpart: (config key, pnam-train flag). A
+# companion value (the stress combination count, the factor, the learned-crop share, the snapshot count) is forwarded
+# only with the option it belongs to, so a stray value is not silently half-applied.
+CPU_GUARD_EXTRAS = (
+    ("stress_val_windows", "--stress-val-windows"), ("stress_val_combos", "--stress-val-combos"),
+    ("stress_factor", "--stress-factor"), ("step_skip_factor", "--step-skip-factor"),
+    ("rollback_spike_steps", "--rollback-spike-steps"), ("snapshot_calm_epochs", "--snapshot-calm-epochs"),
+    ("snapshot_keep", "--snapshot-keep"), ("learn_failures", "--learn-failures"),
+    ("learn_fraction", "--learn-fraction"), ("trace_weights", "--trace-weights"),
+)
+
 # Defaults for the settings that are config-only (their command-line flags were removed; see
 # docs/pipeline-flags-review.md). Each equals the default the flag had, so a run that sets nothing
 # behaves exactly as it did. A config value overrides these.
@@ -1082,6 +1100,9 @@ CONFIG_ONLY_DEFAULTS = {
     "val_split": 0.05, "val_passes": 4, "clip_norm": 1.0, "lora_rank": 0, "mrstft_weight": 0.1,
     "rollback_factor": 0.0, "rollback_lr_scale": 0.5, "rollback_every": 25, "rollback_patience": 1,
     "rollback_lr_recover": 0, "max_rollbacks": 5,
+    "stress_val_windows": 0, "stress_val_combos": 0, "stress_factor": 0, "step_skip_factor": 0,
+    "rollback_spike_steps": 0, "snapshot_calm_epochs": 0, "snapshot_keep": 0, "learn_failures": 0,
+    "learn_fraction": 0, "trace_weights": False,
     "repeats": 1, "restart_decay": 0.97, "restart_max_period": None, "restart_mult": 2,
     "stale_cycles": None, "stale_epochs": None, "speaker": None, "defaults": None, "knob_boost": None,
     "nfb_comp": None, "ot_damp": "47k", "ot_snub": "10n", "koren": False, "newton_check": "fail",
@@ -1402,6 +1423,11 @@ def main():
     # Everything the CPU trainer cannot do is refused here, before any dataset work.
     if args.trainer not in ("torch", "cpu"):   # argparse does not check a value that came from the config
         ap.error(f"trainer must be torch or cpu, not {args.trainer!r}")
+    if args.trainer == "torch":
+        _cpu_only = [k for k, _f in CPU_GUARD_EXTRAS if getattr(args, k, None)]
+        if _cpu_only:
+            ap.error("these config keys exist only for the cpu trainer (pnam-train), and param_train.py (--trainer torch) "
+                     "does not have them: " + ", ".join(_cpu_only))
     if args.trainer == "cpu" and not args.skip_train:
         refused = cpu_trainer.unsupported_options(args)
         if refused:

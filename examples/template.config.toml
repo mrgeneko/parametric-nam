@@ -74,6 +74,14 @@ steps-per-epoch = 50
 # rollback-every       = 25
 # rollback-lr-recover  = 0
 # max-rollbacks        = 5
+# More guard checks, cpu trainer (pnam-train) only; all off at 0. They need rollback-factor > 0 to act.
+# stress-val-windows   = 8    # also score the N loudest input windows (blind spots of the validation crops) each epoch
+# stress-val-combos    = 32   # combinations scored on them; stress-factor = 5 (a stress ESR above 5x its best is unhealthy)
+# step-skip-factor     = 20   # skip an update whose loss is above 20x the running median
+# rollback-spike-steps = 3    # roll back after this many skipped steps in one epoch
+# snapshot-calm-epochs = 2    # only snapshot after N epochs without a skipped step; snapshot-keep = 3 keeps three
+# learn-failures       = 32   # keep the validation crops that fail as pinned crops (learn-fraction = 0.1 of the training crops)
+# trace-weights        = true # per-epoch weight norms to metrics_weights.csv; the guard also writes metrics_events.csv
 
 # MEASURED, not tuned by ear -- see grid_adequacy.py --suggest (README: Scripts).
 [knobs]

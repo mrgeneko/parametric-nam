@@ -68,6 +68,9 @@ CONFIG_ONLY = frozenset({
     # divergence guard (param_train.py and pnam-train take the same names as flags)
     "rollback_factor", "rollback_lr_scale", "rollback_every", "rollback_patience", "rollback_lr_recover",
     "max_rollbacks",
+    # divergence-guard extras that only the cpu trainer (pnam-train) has
+    "stress_val_windows", "stress_val_combos", "stress_factor", "step_skip_factor", "rollback_spike_steps",
+    "snapshot_calm_epochs", "snapshot_keep", "learn_failures", "learn_fraction", "trace_weights",
 })
 
 # Command-line options that are settable only from the command line (not from a config).
