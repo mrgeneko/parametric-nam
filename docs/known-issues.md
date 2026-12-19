@@ -299,8 +299,14 @@ Training crops use everything outside the holdout blocks, so training does see t
 **Mechanism (likely, not proven).** This is the FiLM/LeakyReLU runaway (see above) with a hard threshold: below
 some drive level the model tracks the target to 1–3%, above it positive feedback makes the output explode. A
 spike produces one gradient-clipped step, and the other ~300 steps of the epoch pull toward the bulk of the
-data, so the weights can stay near the cliff. The `scan_film_runaway.py` run at 7.5, 3.76, 2, 1 and 0.5 V on the
-epoch-605 model was started to find the onset level; its result is not recorded here yet.
+data, so the weights can stay near the cliff. `scan_film_runaway.py` on the
+epoch-605 model, reduced corner set (19 corners: all-min, all-max, each knob solo-extreme, centre), the
+repository's `film_runaway_reference.wav` pinned to the training peak (`--input-level 7.5156`):
+**329 windows flagged** (peak above 8× the model's own median and above 3 V), worst peak 762,081 V at
+`Treble=0 Middle=0 Bass=1 Volume=0 Master=1 ODTrim=1 Level=1 FETTrim=0`, 30–35 s. The next nine are 7,900–71,000 V,
+nearly all with Master, ODTrim and Level at their maximum, so the high-gain corners are the runaway-prone ones
+on ordinary program material as well as on the excitation's own chirps. The scans at 3.76, 2, 1 and 0.5 V,
+which show where the onset level lies, were still running when this was written and are not recorded here.
 
 **Excitation-file independence.** Different users use different excitation files, so the fix must not hard-code
 time ranges. The plan is to choose stress windows from the data: rank `crop_len` windows of the input by RMS
