@@ -181,11 +181,72 @@ Findings:
 - **Not built:** a mid-run precision switch. It would need the engine to be rebuilt at the switch, and the extra
   complexity is not wanted. The `--resume` path does carry the epoch and learning-rate schedule across a precision change,
   which is how these runs were done.
-- **Caveat: 80 epochs is probably undertrained** for this recipe, and the gap may shrink or grow with a longer schedule. A
-  300-epoch comparison (fp32 and fp16, seeds 1-3, learning rate decayed over the whole run) was started on 2026-12-18;
-  its results are not in this document yet.
-- **If a gap remains at 300 epochs,** the options are fp32 for everything (about 1.6x slower), or a gentler early
-  learning-rate schedule inside pure fp16. Neither is tested.
+- **Caveat: 80 epochs is undertrained** for this recipe, so a 300-epoch comparison followed (below).
+
+### 300 epochs (blackbox, RX 9070 XT, 2026-12-18)
+
+Same data and settings, 300 epochs, 100 steps per epoch, exponential decay 1e-3 to 1e-5 over the whole run, seeds 1-3,
+`--val-passes 2`. Best validation ESR per run:
+
+| Seed | fp32 | fp16 |
+|---:|---:|---:|
+| 1 | 0.03005 | 0.03143 |
+| 2 | 0.02812 | 0.02246 |
+| 3 | 0.02397 | 0.02560 |
+| **Mean** | **0.0274** | **0.0265** |
+
+Time per run: fp32 about 0.57 h, fp16 about 0.35 h (1.6x faster).
+
+- **No systematic gap at 300 epochs.** fp16 is worse on seed 1 (by 5%) and better on seeds 2 and 3, and the spread between
+  seeds (0.0240-0.0300 in fp32) is as large as the difference between the precisions. The 8% fp16 penalty seen at 80
+  epochs did not show up here, so it came from the short schedule, or from the extra weight the early epochs carry in it.
+  Three seeds cannot rule out a gap of a few percent.
+- Seed 3's fp32 run was lost once at epoch 135 when the GPU dropped off the PCIe bus (kernel `device lost from bus`, 20:28);
+  it was run again after a reboot with the same binary and shaders.
+- **Choice for a long final run:** the Dumble 124 run (2500 epochs) uses fp32, for caution: it costs about 1.6x the time
+  and the 300-epoch data does not show fp16 to be worse, but it does not show it to be equal either.
+
+## Static A2 models: `pnam-train --static` against `nam-cpu-trainer` (ThinkCentre M920q, i5-8400, 2026-12-19)
+
+Question: for a static (one setting) NAM A2 model, lite (3 channels) plus full (8 channels), is it worth using Mike
+Oliphant's [nam-cpu-trainer](https://github.com/mikeoliphant/nam-cpu-trainer) 0.2.0 (GPL-3.0; static A2 only, on `cpugrad`,
+MIT) instead of our own `--static` mode? Capture: one OS-2 setting (Drive, Color, Tone and Level at 0.5), 217 s, 48 kHz mono.
+Both ran on 6 threads, widths 3 and 8 packed in one file, one pass over the audio per epoch.
+
+Speed, seconds per epoch in steady state (15 epochs; an epoch of ours covers about 11% more audio):
+
+| | `pnam-train --static` | `nam-cpu-trainer` |
+|---|---:|---:|
+| width 3 alone | 4.45 | 5.1 |
+| width 8 alone | 11.65 | 16.2 |
+| lite + full packed | **13.7** (both widths in one pass) | 21.3 (one size after the other) |
+| 15 epochs, packed, wall time | 207 s | 326 s |
+
+Quality: the two report validation ESR on different audio (ours on eight pieces spread over the recording, theirs on the last
+9 s) and with different learning-rate schedules, so those figures cannot be compared. Instead both were trained for 60
+epochs on the first 190 s only (theirs with `--lr-decay 0.926`, so that its rate also ends near zero in 60 epochs), and
+all four models were played back through the same renderer (`pnam-render`) over the whole capture. ESR, lower is better:
+
+| Region | Width | `pnam-train --static` | `nam-cpu-trainer` |
+|---|---:|---:|---:|
+| trained on (60-190 s) | 3 | **0.0060** | 0.0129 |
+| trained on (60-190 s) | 8 | **0.0025** | 0.0042 |
+| held out, normal level (190-198 s) | 3 | **0.0153** | 0.0330 |
+| held out, normal level (190-198 s) | 8 | **0.0067** | 0.0092 |
+| held out, hot (198-217 s) | 3 | **0.0810** | 0.1202 |
+| held out, hot (198-217 s) | 8 | 0.0471 | **0.0390** |
+
+Wall time for the 60 epochs on 190 s: 715 s against 989 s.
+
+- **Ours is faster and fits at least as well**, except at width 8 on the hot section. That section is the end of the sized
+  excitation: the input has an RMS of 0.59 and peaks of 1.13, a level the first 190 s hardly reach, so it measures how a
+  model extrapolates beyond the level range it was trained on.
+- **Caveats:** one capture, one seed per trainer, one budget (60 epochs), and the scorer is our own renderer (the two
+  models' own reports are in `q_ours.log` and `q_theirs.log` in the run directory). Their default settings are tuned for
+  1000 epochs, so a longer run is where they would be at their best, and it was not tried. The GPU paths were not compared.
+- **Conclusion:** no reason to adopt it for speed or quality. It is GPL-3.0 where this project is MIT, so it could be used
+  as a separate program but not linked in. What it has that ours does not: `--init` from an existing model for static runs,
+  a trailing impulse response, a `fasttanh` activation and a zippering test (`nam-eval`).
 
 ## CPU trainer: where a step goes (OptiPlex 7000, i5-12500, 2026-12-18)
 
