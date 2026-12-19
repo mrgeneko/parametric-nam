@@ -3,12 +3,12 @@
 Measured 2026-12-18. One configuration on every machine, so the numbers can be set side by side:
 the real klon dataset (`klon_ds`, 36 combinations), `--widths 4,8`, `--batch-size 32`, `--crop-len 48000`,
 `--epochs 3 --steps-per-epoch 20 --seed 1` (60 steps, three validation passes). Each trainer prints its own
-time per epoch (20 steps plus the validation pass); that is the figure compared here. **PyTorch on ROCm 10
-is the 1x reference.**
+time per epoch (20 steps plus the validation pass); that is the figure compared here. **PyTorch on ROCm 10 on blackbox's RX 9070 XT
+(13.0 s/epoch) is the 1x reference.**
 
 ## Results (time per epoch, 20 steps + validation)
 
-| Trainer | Machine | s/epoch | Speed vs PyTorch ROCm 10 |
+| Trainer | Machine | s/epoch | Speed vs PyTorch ROCm 10 on the RX 9070 XT |
 |---|---|---:|---:|
 | PyTorch, ROCm 10.2 (torch 2.15), fp16 | blackbox, RX 9070 XT | 13.0 | **1.0x** |
 | PyTorch, ROCm 7.2 (torch 2.12), fp16 | blackbox, RX 9070 XT | 152.6 | 0.085x |
