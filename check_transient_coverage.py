@@ -328,6 +328,20 @@ def acm_onset_cache_parts(schx, oversample, iterations, peak_max_v, min_start_v,
     return identity, cache_extra
 
 
+def coverage_verdict(onset, transient_peak, margin, input_ceiling_v=None):
+    """(ok, status) for one corner whose saturation onset is known. A corner whose onset is above the excitation's input
+    ceiling is covered when the excitation reaches the ceiling itself (it only saturates above the highest input meant
+    to be delivered); otherwise the transient peak must reach the onset times the margin."""
+    if input_ceiling_v is not None and onset > input_ceiling_v:
+        ok = transient_peak >= input_ceiling_v
+        status = (f"OK (onset above the {input_ceiling_v:g} V input ceiling; stays below saturation in use)" if ok
+                  else f"FAIL -- transient peak {transient_peak:.3f} V is below the {input_ceiling_v:g} V ceiling")
+    else:
+        ok = transient_peak >= onset * margin
+        status = "OK" if ok else "FAIL -- transient never reaches saturation here"
+    return ok, status
+
+
 def _check_corners(backend, identity: bytes, cache_extra: str, knob_ranges: dict, fixed: dict,
                     transient_peak: float, label: str, margin: float = 1.0,
                     peak_max_v: float = 40.0, no_cache: bool = False, quiet: bool = False,
@@ -427,15 +441,7 @@ def _check_corners(backend, identity: bytes, cache_extra: str, knob_ranges: dict
                 status = "SKIP (renders OK, but sweep range never bracketed the onset)"
             ok = None
         else:
-            if input_ceiling_v is not None and onset > input_ceiling_v:
-                # this corner only saturates above the highest input the excitation is meant to deliver: it is covered
-                # when the excitation reaches the ceiling itself
-                ok = transient_peak >= input_ceiling_v
-                status = (f"OK (onset above the {input_ceiling_v:g} V input ceiling; stays below saturation in use)" if ok
-                          else f"FAIL -- transient peak {transient_peak:.3f} V is below the {input_ceiling_v:g} V ceiling")
-            else:
-                ok = transient_peak >= onset * margin
-                status = "OK" if ok else "FAIL -- transient never reaches saturation here"
+            ok, status = coverage_verdict(onset, transient_peak, margin, input_ceiling_v)
         if not quiet:
             onset_str = "NONE" if onset is None else f"{onset:.3f} V"
             print(f"  {clabel:16} onset={onset_str:>10}  {status}")
@@ -784,6 +790,25 @@ def main():
     if args.merge_onsets:
         from prepare_excitation import merge_onset_shards
         rows = merge_onset_shards(args.merge_onsets)
+        if any("ok" not in r for r in rows):
+            # prepare_excitation.py's --emit-onsets rows carry the measured onset but no verdict: judge them here against
+            # the excitation's recorded transient peak (and input ceiling), the same rule the gate applies to its own rows
+            cfg_m = load_config(Path(args.config))
+            in_wav = Path(cfg_m["input"]).expanduser()
+            tp = args.transient_peak if args.transient_peak is not None else _transient_peak_from_recipe(in_wav)
+            ceil = args.input_ceiling_v if args.input_ceiling_v is not None else _ceiling_from_recipe(in_wav)
+            if tp is None:
+                ap.error("the merged onset rows have no verdicts and neither --transient-peak nor the excitation's "
+                         "recipe gives the transient peak to judge them against")
+            for r in rows:
+                if "ok" in r:
+                    continue
+                if r.get("onset_v") is None:
+                    r["ok"] = None
+                else:
+                    r["ok"] = coverage_verdict(r["onset_v"], tp, args.margin, ceil)[0]
+            print(f"(verdicts computed from the rows' onsets: transient peak {tp:g} V, margin {args.margin:g}x"
+                  + (f", input ceiling {ceil:g} V" if ceil is not None else "") + ")")
         failed = [r for r in rows if r["ok"] is False]
         skipped = [r for r in rows if r["ok"] is None]
         for r in rows:

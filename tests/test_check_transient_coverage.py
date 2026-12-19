@@ -21,6 +21,7 @@ from check_transient_coverage import (
     check_coverage_ngspice,
     check_coverage_ngspice_deck,
     check_coverage_ltspice_deck,
+    coverage_verdict,
     main,
 )
 
@@ -705,3 +706,43 @@ class TestInputCeiling:
         (tmp_path / "e.recipe.json").write_text('{"sizing": {}}')
         assert c._ceiling_from_recipe(wav) is None
         assert c._ceiling_from_recipe(tmp_path / "missing.wav") is None
+
+
+def test_coverage_verdict_margin_and_ceiling():
+    assert coverage_verdict(0.2, 0.44, 2.0)[0] is True          # 0.44 >= 0.2 * 2
+    assert coverage_verdict(0.3, 0.44, 2.0)[0] is False         # 0.44 < 0.6
+    assert coverage_verdict(9.0, 4.0, 1.0, input_ceiling_v=4.0)[0] is True    # above the ceiling, excitation reaches it
+    assert coverage_verdict(9.0, 3.0, 1.0, input_ceiling_v=4.0)[0] is False   # ... and it does not
+
+
+def _merge_setup(tmp_path, onsets, peak, ceiling=None):
+    wav = tmp_path / "ex.wav"
+    wav.write_bytes(b"x")
+    recipe = {"args": {"sweep_peak": peak}, "sizing": {"worst_onset_v": max(onsets)}}
+    if ceiling is not None:
+        recipe["sizing"]["input_ceiling_v"] = ceiling
+    wav.with_suffix(".recipe.json").write_text(json.dumps(recipe))
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(f'input = "{wav}"\nbackend = "acm"\nschx = "x.acmod"\n[knobs]\nA = [0, 1]\n')
+    shard = tmp_path / "onsets.json"
+    shard.write_text(json.dumps({"corner_total": len(onsets), "solver": "acm:test", "shard": None,
+                                 "rows": [{"corner": f"c{i}", "params": {}, "onset_v": o, "index": i}
+                                          for i, o in enumerate(onsets)]}))
+    return cfg, shard
+
+
+def test_merge_onsets_accepts_rows_without_verdicts(tmp_path, capsys, monkeypatch):
+    """prepare_excitation.py's --emit-onsets rows carry the onset and no verdict; the gate's merge used to die with
+    KeyError: 'ok' on them. It now judges them against the recipe's transient peak."""
+    cfg, shard = _merge_setup(tmp_path, [0.1, 0.2], peak=0.44)
+    with pytest.raises(SystemExit) as e:
+        monkeypatch.setattr("sys.argv", ["x", "--config", str(cfg), "--merge-onsets", str(shard), "--margin", "1.0"])
+        main()
+    assert e.value.code == 0
+    assert "PASSED" in capsys.readouterr().out
+    cfg, shard = _merge_setup(tmp_path, [0.1, 0.9], peak=0.44)
+    with pytest.raises(SystemExit) as e:
+        monkeypatch.setattr("sys.argv", ["x", "--config", str(cfg), "--merge-onsets", str(shard), "--margin", "1.0"])
+        main()
+    assert e.value.code == 1
+    assert "FAILED: 1/2" in capsys.readouterr().out
