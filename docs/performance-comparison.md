@@ -17,17 +17,21 @@ time per epoch (20 steps plus the validation pass); that is the figure compared 
 | **C++ trainer, Vulkan fp32** | blackbox, RX 9070 XT | 1.2 | 11x |
 | **C++ trainer, Vulkan `--gpu-precision fp16`** | blackbox, RX 9070 XT | 0.9 | 14x |
 | C++ CPU trainer | Mac Studio, M5 Ultra (30 cores) | 2.2 | 5.9x |
-| PyTorch, MPS (torch 2.12) | Mac Studio, M5 Ultra | 6.6 | 2.0x |
+| PyTorch, MPS (torch 2.12) | Mac Studio, M5 Ultra | 5.2 | 2.5x |
+| PyTorch, CPU (torch 2.12) | Mac Studio, M5 Ultra | 558.7 | 0.023x |
 | C++ CPU trainer | MacBook Pro, M3 Max (14 cores) | 4.7 | 2.8x |
-| PyTorch, MPS (torch 2.12) | MacBook Pro, M3 Max | 11.7 | 1.1x |
+| PyTorch, MPS (torch 2.12) | MacBook Pro, M3 Max | 13.1 | 0.99x |
+| PyTorch, CPU (torch 2.12) | MacBook Pro, M3 Max | 695.2 | 0.019x |
 | **C++ trainer, Vulkan fp32, KosmicKrisp** | MacBook Pro, M3 Max | 3.3 | 3.9x |
 | **C++ trainer, Vulkan `--gpu-precision fp16`, KosmicKrisp** | MacBook Pro, M3 Max | 2.8 | 4.6x |
 | **C++ trainer, Vulkan fp32, MoltenVK** | MacBook Pro, M3 Max | 3.0 | 4.3x |
 | **C++ trainer, Vulkan `--gpu-precision fp16`, MoltenVK** | MacBook Pro, M3 Max | 2.7 | 4.8x |
 | C++ CPU trainer | MacBook Air, M5 (10 cores) | 8.7 | 1.5x |
-| PyTorch, MPS (torch 2.12) | MacBook Air, M5 | 40.6 | 0.32x |
+| PyTorch, MPS (torch 2.12) | MacBook Air, M5 | 33.3 | 0.39x |
+| PyTorch, CPU (torch 2.12) | MacBook Air, M5 | 473.5 | 0.027x |
 | C++ CPU trainer | Mac mini, M4 Pro (12 cores) | 4.6 | 2.8x |
-| PyTorch, MPS (torch 2.12) | Mac mini, M4 Pro | 16.9 | 0.77x |
+| PyTorch, MPS (torch 2.12) | Mac mini, M4 Pro | 15.4 | 0.84x |
+| PyTorch, CPU (torch 2.12) | Mac mini, M4 Pro | 540.0 | 0.024x |
 | C++ CPU trainer | OptiPlex 7010, Core i5-12400 (6c/12t) | 12.4 | 1.05x |
 | **C++ trainer, Vulkan fp32** | OptiPlex 7010, RX 6400 (4 GB) | 6.3 (batch 16 x 40 steps) | 2.1x |
 | **C++ trainer, Vulkan `--gpu-precision fp16`** | OptiPlex 7010, RX 6400 (4 GB) | 4.7 (batch 16 x 40 steps) | 2.8x |
@@ -91,6 +95,13 @@ Mac mini rows above were measured later on the same configuration.
   batch 16 with 40 steps per epoch, which is the same 640 samples per epoch. The CPU row uses batch 32 x 20 like
   the rest of the table. The machine was idle, and the runs were three epochs each, so the first epoch includes
   building the pipelines. RADV, Mesa from Ubuntu 26.04.
+
+- **The PyTorch rows on the Macs were re-measured on 2026-12-19**, all four at the same commit (`30ad58e`, a clean
+  copy in `~/work/pt-bench`) and the same torch (2.12.1), MPS first and then CPU, `--amp off`, one machine at a time
+  idle (load 1 to 3; the MacBook Pro had been up for 20 minutes). They replace the 2026-12-18 MPS figures (6.6, 11.7,
+  40.6 and 16.9 s/epoch), which came from different commits, a loaded Air and a freshly rebooted Pro. The first epoch
+  includes MPS kernel compilation. **PyTorch on the CPU is 40 to 100 times slower than the C++ CPU trainer on the same
+  machine** (for example 558.7 against 2.2 s/epoch on the Studio); it is listed for completeness.
 
 ## Machines
 
