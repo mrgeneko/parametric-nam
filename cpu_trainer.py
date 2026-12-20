@@ -51,8 +51,9 @@ def unsupported_options(args) -> "list[str]":
             out.append(f"{name} is not implemented")
     if args.amp != "off":
         out.append(f"--amp {args.amp}: only off")
-    if args.device not in ("auto", "cpu"):
-        out.append(f"--device {args.device}: it runs on the CPU only")
+    # vulkan: pnam-train's GPU tier (a binary built with -DPNAM_GPU=ON; one built without it refuses the flag itself)
+    if args.device not in ("auto", "cpu", "vulkan"):
+        out.append(f"--device {args.device}: use auto, cpu or vulkan")
     if args.widths:
         widths = [w.strip() for w in str(args.widths).split(",") if w.strip()]
         if not all(w.isdigit() and 1 <= int(w) <= MAX_WIDTH for w in widths):

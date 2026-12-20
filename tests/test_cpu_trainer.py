@@ -48,6 +48,7 @@ def train_args(**kw):
 def test_supported_run_has_no_complaints():
     assert cpu_trainer.unsupported_options(train_args()) == []
     assert cpu_trainer.unsupported_options(train_args(widths="8, 4", device="cpu", resume="ck/latest.ckpt")) == []
+    assert cpu_trainer.unsupported_options(train_args(device="vulkan")) == []
     # options pnam-train implements; --param-sensitivity is its default behaviour
     assert cpu_trainer.unsupported_options(train_args(
         knob_boost="Drive=2", per_tier_clip=True, spectral_norm=True, cond_hidden=16, init_from="ck/best.ckpt",
