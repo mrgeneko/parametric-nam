@@ -793,6 +793,11 @@ def test_build_train_cmd_forwards_best_gate():
     assert cmd[cmd.index("--best-gate-factor") + 1] == "20.0"
     assert cmd[cmd.index("--best-gate-scan-every") + 1] == "25"
     assert cmd[cmd.index("--watch-combos") + 1] == "0,1"
+    cmd = rp.build_train_cmd(_base_args(best_gate_factor=20.0, best_gate_warmup=100, best_gate_give_up=50, best_gate_lr_relax=4.0),
+                             Path("/tmp/ds"), epochs=1, steps_per_epoch_arg=1)
+    assert cmd[cmd.index("--best-gate-warmup") + 1] == "100"
+    assert cmd[cmd.index("--best-gate-give-up") + 1] == "50"
+    assert cmd[cmd.index("--best-gate-lr-relax") + 1] == "4.0"
 
 
 def test_build_train_cmd_companion_values_need_their_option():

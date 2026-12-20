@@ -73,6 +73,7 @@ CONFIG_ONLY = frozenset({
     "snapshot_calm_epochs", "snapshot_keep", "learn_failures", "learn_fraction", "trace_weights",
     "rollback_reset_epochs", "export_gate_factor", "export_gate_keep",
     "best_gate_factor", "best_gate_scan_every", "best_gate_max_watch", "watch_combos",
+    "best_gate_warmup", "best_gate_give_up", "best_gate_lr_relax",
 })
 
 # Command-line options that are settable only from the command line (not from a config).
