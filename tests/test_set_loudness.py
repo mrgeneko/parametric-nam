@@ -31,3 +31,12 @@ def test_dry_run_leaves_file(tmp_path, monkeypatch):
     monkeypatch.setattr(sl, "measure", lambda p, r=None: -9.0)
     assert sl.patch(nam, dry_run=True) == (-18.0, -9.0)
     assert nam.read_text() == before
+
+
+def test_supports_option_reads_help(tmp_path):
+    import cpu_trainer
+    exe = tmp_path / "fake-train"
+    exe.write_text("#!/bin/sh\necho 'usage: --loudness-ref WAV --epochs N'\n")
+    exe.chmod(0o755)
+    assert cpu_trainer.supports_option(str(exe), "--loudness-ref")
+    assert not cpu_trainer.supports_option(str(exe), "--no-such-flag")

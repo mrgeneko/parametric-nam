@@ -1048,6 +1048,11 @@ def build_train_cmd(args, dataset_dir, epochs, steps_per_epoch_arg):
     # TypeError that --amp off was specifically meant to avoid.
     train_cmd += ["--amp", args.amp]
     if args.init_from:           train_cmd += ["--init-from", args.init_from]
+    # cpu trainer only: write a measured `loudness` (output RMS at all knobs 0.5 on the reference clip) instead of the -18.0 placeholder.
+    # Forwarded only to builds that have the option; an older binary keeps the placeholder (set_loudness.py patches those afterwards).
+    _lref = HERE / "reference" / "loudness_reference.wav"
+    if cpu and _lref.exists() and cpu_trainer.supports_option(args.pnam_train_bin, "--loudness-ref"):
+        train_cmd += ["--loudness-ref", str(_lref)]
     if args.knob_boost:          train_cmd += ["--knob-boost", args.knob_boost]
     if per_tier_clip_on(args):   train_cmd.append("--per-tier-clip")
     if getattr(args, "no_miopen", False): train_cmd.append("--no-miopen")

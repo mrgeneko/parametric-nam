@@ -42,6 +42,21 @@ def find_binary(explicit=None) -> str:
     return path
 
 
+_HELP_CACHE = {}
+
+
+def supports_option(binary, flag) -> bool:
+    """Whether this pnam-train build lists `flag` in its --help (older builds refuse unknown options, so an optional flag is
+    only forwarded to builds that have it)."""
+    if binary not in _HELP_CACHE:
+        try:
+            r = subprocess.run([binary, "--help"], capture_output=True, text=True, timeout=60)
+            _HELP_CACHE[binary] = r.stdout + r.stderr
+        except (OSError, subprocess.TimeoutExpired):
+            _HELP_CACHE[binary] = ""
+    return flag in _HELP_CACHE[binary]
+
+
 def unsupported_options(args) -> "list[str]":
     """One line per requested option that pnam-train cannot honour."""
     out = []
