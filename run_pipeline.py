@@ -1098,6 +1098,7 @@ CPU_GUARD_EXTRAS = (
     ("best_gate_scan_every", "--best-gate-scan-every"), ("best_gate_max_watch", "--best-gate-max-watch"),
     ("watch_combos", "--watch-combos"), ("best_gate_warmup", "--best-gate-warmup"),
     ("best_gate_give_up", "--best-gate-give-up"), ("best_gate_lr_relax", "--best-gate-lr-relax"),
+    ("gate_energy_floor", "--gate-energy-floor"),
 )
 
 # Defaults for the settings that are config-only (their command-line flags were removed; see
@@ -1111,7 +1112,7 @@ CONFIG_ONLY_DEFAULTS = {
     "rollback_spike_steps": 0, "snapshot_calm_epochs": 0, "snapshot_keep": 0, "learn_failures": 0,
     "learn_fraction": 0, "trace_weights": False, "rollback_reset_epochs": 0, "export_gate_factor": 0, "export_gate_keep": 0,
     "best_gate_factor": 0, "best_gate_scan_every": 0, "best_gate_max_watch": 0, "watch_combos": None,
-    "best_gate_warmup": 0, "best_gate_give_up": 0, "best_gate_lr_relax": 0,
+    "best_gate_warmup": 0, "best_gate_give_up": 0, "best_gate_lr_relax": 0, "gate_energy_floor": 0,
     "repeats": 1, "restart_decay": 0.97, "restart_max_period": None, "restart_mult": 2,
     "stale_cycles": None, "stale_epochs": None, "speaker": None, "defaults": None, "knob_boost": None,
     "nfb_comp": None, "ot_damp": "47k", "ot_snub": "10n", "koren": False, "newton_check": "fail",

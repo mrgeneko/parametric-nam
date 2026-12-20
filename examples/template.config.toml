@@ -90,6 +90,7 @@ steps-per-epoch = 50
 # best-gate-warmup = 100     # refuse nothing before epoch 100 (early training is noisy)
 # best-gate-lr-relax = 4      # the factor is 20 x (1 + 4 x lr / initial lr): 100x at the start, tightening to 20x as the learning rate decays
 # best-gate-give-up = 50      # after 50 epochs of refusals in a row accept bests again (with a warning); the export gate reports whether any is clean
+# gate-energy-floor = 0.01    # the gates divide by max(target energy, 0.01 x median): a near-silent combination (all knobs at the minimum) is not flagged for a tiny absolute error
 # watch-combos = "0,1"        # combinations watched from the start (comma-separated indices)
 
 # MEASURED, not tuned by ear -- see grid_adequacy.py --suggest (README: Scripts).
