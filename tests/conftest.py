@@ -1,3 +1,6 @@
+import os
+
+os.environ.setdefault("PNAM_NO_RUN_RECORD", "1")   # tests must not write to docs/run-log
 """Test fixtures / import shims.
 
 The round-trip acceptance test needs the official `neural-amp-modeler` package,

@@ -1378,6 +1378,28 @@ def build_parser():
     return ap
 
 
+def _register_run_record(args, log_path, state):
+    """Record this training run in docs/run-log (record_run.py) when the process exits, whether or not it finished.
+    Never raises: a recording problem must not cost a training run."""
+    import atexit
+    if os.environ.get("PNAM_NO_RUN_RECORD"):   # the test suite sets this; so can a user who does not want a log
+        return
+
+    def _record():
+        try:
+            import record_run
+            kind = "finetune" if getattr(args, "init_from", None) else ("resume" if getattr(args, "resume", False) else "fresh")
+            record_run.main(["--checkpoint-dir", str(args.checkpoint_dir), "--dataset-dir", str(args.dataset_dir),
+                             "--log", str(log_path), "--kind", kind,
+                             "--status", "finished" if state.get("done") else "stopped-or-failed"])
+        except BaseException as e:   # includes SystemExit from argparse
+            print(f"note: run record not written ({e})", file=sys.stderr)
+    atexit.register(_record)
+
+
+_run_state = {}
+
+
 def main():
     reject_removed_flags(sys.argv[1:])
     ap = build_parser()
@@ -1688,6 +1710,7 @@ def main():
         # ------------------------------------------------------------------
         if not args.skip_train:
             section("STEP 3 / 3 — Training", fh)
+            _register_run_record(args, log_path, _run_state)
 
             # ------------------------------------------------------------------
             # THE TRAINING BUDGET IS A DERIVED QUANTITY, AND IT WAS INVISIBLE.
@@ -1903,6 +1926,7 @@ def main():
                 log(f"WARNING: release folder build failed ({e}); "
                     f"models are still in place.", fh)
 
+        _run_state["done"] = True
         elapsed = time.time() - t0
         h, m, s = int(elapsed // 3600), int((elapsed % 3600) // 60), int(elapsed % 60)
         footer = f"\n{'#'*64}\nPipeline complete in {h}h {m}m {s}s\n{'#'*64}\n"
