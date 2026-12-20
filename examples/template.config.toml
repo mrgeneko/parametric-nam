@@ -85,6 +85,9 @@ steps-per-epoch = 50
 # rollback-reset-epochs = 10   # the rollback budget (max-rollbacks) counts rollbacks since the last 10 healthy epochs, not the run total
 # export-gate-factor = 20      # at the end, score the last export-gate-keep bests per combination; export the newest with none above 20x the median ESR
 # export-gate-keep   = 8
+# best-gate-factor = 20       # a new best must keep every watched combination within 20x its validation ESR (whole-signal render)
+# best-gate-scan-every = 25   # every 25 epochs render all combinations and watch those beyond 20x the median; best-gate-max-watch = 64 caps the list
+# watch-combos = "0,1"        # combinations watched from the start (comma-separated indices)
 
 # MEASURED, not tuned by ear -- see grid_adequacy.py --suggest (README: Scripts).
 [knobs]

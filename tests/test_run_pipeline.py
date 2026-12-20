@@ -784,6 +784,17 @@ def test_build_train_cmd_forwards_budget_reset_and_export_gate():
     assert "--export-gate-keep" not in cmd   # the keep count means nothing without the gate
 
 
+def test_build_train_cmd_forwards_best_gate():
+    cmd = rp.build_train_cmd(_base_args(best_gate_scan_every=25, watch_combos="0,1"), Path("/tmp/ds"), epochs=1, steps_per_epoch_arg=1)
+    for flag in ("--best-gate-factor", "--best-gate-scan-every", "--watch-combos"):
+        assert flag not in cmd   # the companions mean nothing without the factor
+    cmd = rp.build_train_cmd(_base_args(best_gate_factor=20.0, best_gate_scan_every=25, best_gate_max_watch=64, watch_combos="0,1"),
+                             Path("/tmp/ds"), epochs=1, steps_per_epoch_arg=1)
+    assert cmd[cmd.index("--best-gate-factor") + 1] == "20.0"
+    assert cmd[cmd.index("--best-gate-scan-every") + 1] == "25"
+    assert cmd[cmd.index("--watch-combos") + 1] == "0,1"
+
+
 def test_build_train_cmd_companion_values_need_their_option():
     cmd = rp.build_train_cmd(_base_args(stress_val_combos=32, stress_factor=5.0, learn_fraction=0.1),
                              Path("/tmp/ds"), epochs=1, steps_per_epoch_arg=1)

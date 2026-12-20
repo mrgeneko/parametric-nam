@@ -1065,7 +1065,8 @@ def build_train_cmd(args, dataset_dir, epochs, steps_per_epoch_arg):
             train_cmd += ["--rollback-lr-recover", str(args.rollback_lr_recover)]
     # Guard extras that only pnam-train has (main() refuses them for --trainer torch); each is forwarded only when set.
     _owner = {"stress_val_combos": "stress_val_windows", "stress_factor": "stress_val_windows",
-              "learn_fraction": "learn_failures", "export_gate_keep": "export_gate_factor"}
+              "learn_fraction": "learn_failures", "export_gate_keep": "export_gate_factor",
+              "best_gate_scan_every": "best_gate_factor", "best_gate_max_watch": "best_gate_factor", "watch_combos": "best_gate_factor"}
     for key, flag in CPU_GUARD_EXTRAS:
         v = getattr(args, key, None)
         if v and (key not in _owner or getattr(args, _owner[key], None)):
@@ -1092,7 +1093,9 @@ CPU_GUARD_EXTRAS = (
     ("snapshot_keep", "--snapshot-keep"), ("learn_failures", "--learn-failures"),
     ("learn_fraction", "--learn-fraction"), ("trace_weights", "--trace-weights"),
     ("rollback_reset_epochs", "--rollback-reset-epochs"), ("export_gate_factor", "--export-gate-factor"),
-    ("export_gate_keep", "--export-gate-keep"),
+    ("export_gate_keep", "--export-gate-keep"), ("best_gate_factor", "--best-gate-factor"),
+    ("best_gate_scan_every", "--best-gate-scan-every"), ("best_gate_max_watch", "--best-gate-max-watch"),
+    ("watch_combos", "--watch-combos"),
 )
 
 # Defaults for the settings that are config-only (their command-line flags were removed; see
@@ -1105,6 +1108,7 @@ CONFIG_ONLY_DEFAULTS = {
     "stress_val_windows": 0, "stress_val_combos": 0, "stress_factor": 0, "step_skip_factor": 0,
     "rollback_spike_steps": 0, "snapshot_calm_epochs": 0, "snapshot_keep": 0, "learn_failures": 0,
     "learn_fraction": 0, "trace_weights": False, "rollback_reset_epochs": 0, "export_gate_factor": 0, "export_gate_keep": 0,
+    "best_gate_factor": 0, "best_gate_scan_every": 0, "best_gate_max_watch": 0, "watch_combos": None,
     "repeats": 1, "restart_decay": 0.97, "restart_max_period": None, "restart_mult": 2,
     "stale_cycles": None, "stale_epochs": None, "speaker": None, "defaults": None, "knob_boost": None,
     "nfb_comp": None, "ot_damp": "47k", "ot_snub": "10n", "koren": False, "newton_check": "fail",
