@@ -882,6 +882,36 @@ else
   esac
 fi
 
+# ---------------------------------------------------------------------------
+# 5.7 LEVEL GATE (level_gate.py). Sweeps 1 kHz sines from -40 to 0 dBFS (0 dBFS = 1 V peak, the level hosts probe
+# with) through every tier at the default knobs, the knob extremes and the trained combinations. FAILS a model whose
+# output grows faster than its input (a runaway) or whose raw peak exceeds 2.0. Added 2026-12-20: the Mark V passed 5.5 and
+# 5.6 at its trained 0.53 V peak but gives +143 dB RMS at -1 dBFS; Chainsmith's analysis probes exactly there, averages the
+# gain into `gainDB` and normalizes by it, so one blown-up reading made the model ~40 dB too quiet (dynamic range read
+# 148.7 dB; the next highest model: 50.7). Metadata cannot compensate for that. Same --skip-stability override.
+# Exit status 2 means it could not run; that is a refusal, not a pass.
+# ---------------------------------------------------------------------------
+if [ "$stability" -eq 0 ]; then
+  echo "==> LEVEL GATE SKIPPED (--skip-stability) -- this bundle is NOT known to behave up to 0 dBFS"
+  LEVEL_NOTE="not run (--skip-stability)"
+else
+  echo "==> level gate: 1 kHz sines -40..0 dBFS (1 V peak), every tier, default/extreme/trained knobs ..."
+  LEVEL_OUT="$TMPD/level.txt"
+  level_rc=0
+  "$PY_BIN" "$HERE/level_gate.py" --nam "$STAGE/${PREFIX}_optimal.param.nam" > "$LEVEL_OUT" 2>&1 || level_rc=$?
+  sed 's/^/    /' "$LEVEL_OUT" | tail -30
+  case "$level_rc" in
+    0) echo "==> level gate PASSED -- compressive and bounded up to 0 dBFS"
+       LEVEL_NOTE="level gate passed (1 kHz sines -40..0 dBFS, every tier; compressive and bounded at 1 V peak)" ;;
+    1) echo "==> LEVEL GATE FAILED: the model expands or blows up between -40 and 0 dBFS (a 1 V peak input)." >&2
+       echo "    Hosts that probe it there will mis-normalize it. Remedy: retrain with hotter input in the excitation" >&2
+       echo "    and/or --spectral-norm. To publish regardless, re-run with --skip-stability." >&2
+       exit 1 ;;
+    *) echo "==> LEVEL GATE could not run (exit $level_rc) -- see the output above." >&2
+       exit 1 ;;
+  esac
+fi
+
 echo "==> bundle ready at $STAGE:"
 ls -1 "$STAGE" | sed 's/^/      /'
 

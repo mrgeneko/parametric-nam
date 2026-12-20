@@ -34,3 +34,14 @@ A model is releasable only if **both** of these pass.
 
 - Which model is released. Candidates and the trade-off are listed in `docs/handoff-jcm900-parametric.md`, section 9.
 - Whether a guitar-realistic gate clip should replace the bright reference clip. See open item 5 in the handoff.
+
+## Level gate (added 2026-12-20)
+
+`release_run.sh` step 5.7 runs `level_gate.py`: 1 kHz sines from -40 to 0 dBFS (0 dBFS = 1 V peak, the level hosts probe with) through
+every tier at the default knobs, the knob extremes and up to 64 trained combinations. A model **fails** if its output grows more than
+15 dB faster than its input between any two levels, or its raw peak exceeds 2.0. Reported, not failed: default-knob dynamic range, the
+Chainsmith-style `gainDB`, and missing `input_level_dbu` / placeholder `loudness`.
+
+Why: Chainsmith's analysis averages the gain at -12/-6/0 dBFS into `gainDB` and normalizes by it, overriding the file's `loudness`. The
+Mark V is clean at its trained 0.53 V peak but gives +143 dB RMS at -1 dBFS, so it read `gainDB` 41.6, a 148.7 dB dynamic range (the next
+highest loaded model: 50.7) and played about 40 dB too quiet. No metadata change can fix that; the model has to behave at 1 V.
