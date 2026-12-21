@@ -74,8 +74,8 @@ the two weight files. Build the bundle first; otherwise only blackbox and the Th
 
 | # | Item | Status | Notes |
 |---|---|---|---|
-| 4.1 | 1.5x scan result | open | `blackbox:~/work/tmp/markv_scan/scan_1.5x.log`. |
-| 4.2 | Append the runaway-scan result to `TRAINING_RECORD.md` | open | 101 flagged windows, worst 12.4 M V at 0.5349 V; per-combination ESR clean. |
+| 4.1 | 1.5x scan result | done 2026-12-21 | 531 flagged windows, worst 2.3e9 V at 0.8024 V (1.5x the 0.5349 V training peak); read from `blackbox:~/work/tmp/markv_scan/scan_1.5x.log`. See section 6. |
+| 4.2 | Append the runaway-scan result to `TRAINING_RECORD.md` | open | 101 flagged windows, worst 12.4 M V at 0.5349 V; per-combination ESR clean. The numbers are in section 6 of this file; `TRAINING_RECORD.md` in the models repo is not updated yet. |
 | 4.3 | Render the flagged corners through the circuit | open | Is the real amp also extreme there, or is it the model? |
 | 4.4 | Coverage hypothesis: flagged corners are outside what training covered | open | Untested. |
 | 4.5 | Decide: ship as is, retrain, or restrict the knob range | open | |
@@ -97,8 +97,42 @@ the two weight files. Build the bundle first; otherwise only blackbox and the Th
 | 5.11 | Measured `loudness` metadata | done 2026-12-20 | `loudness` was the constant -18.0, so Chainsmith's normalization (`gain = 10^((-18 - loudness)/20)`) was a no-op; models differed by up to ~8 dB. Fix: `--loudness-ref` in the C++ exporter (92c37f7 in the trainer) and `set_loudness.py` for existing files; measured at all knobs 0.5 on `reference/loudness_reference.wav`. The pipeline passes the option to builds that have it. Patched: JCM900 2100 (2026-12-15 bundle, -10.807 dB), and the iCloud copies of Mark V (-10.451), Dumble round 3 (-18.586) and 5150 Lead (-10.979). Open: a per-knob level compensation is not possible with one number; Mark V sounding 24 dB low was not reproduced offline; patch the other new-trainer models as they ship; the 7000 and MacBook pipeline copies need the new trainer build. |
 | 5.12 | Level gate in the release script | done 2026-12-20 | `level_gate.py` + `release_run.sh` step 5.7: sine sweep -40..0 dBFS (1 V peak), fails on output expansion > 15 dB or raw peak > 2.0. Mark V fails (expansion 93-123 dB, peak up to 1e6); 5150 and Dumble pass. Root cause remains the Mark V runaway above ~0.7 V: retrain with hotter input and/or `--spectral-norm`. Chainsmith overrides file `loudness` with its analysis `gainDB`, so metadata cannot fix a runaway model. Open: run the gate across the 242 published files; optional host-side cap on analysis readings. |
 
+## 6. Retrain-candidate audit (2026-12-21)
+
+The four recent models that were retrain candidates, run through the checks the pipeline has (level gate and runaway scan) after
+training. All four scans run on the trained `.param.nam` models (the FiLM WaveNet rebuilt from the exported weights, `ParametricA2`), driven by
+`reference/film_runaway_reference.wav` scaled to the input level; no ACM circuit render is involved, so a flagged window says the
+model runs away there, not that the real circuit does (open item 4.3 is the render that answers that). Scans use `--config` (the full
+trained grid, 81 corners for four 3-level knobs, 486 for Mark V) and the sweep floor as follows: AC30 (pipeline run) assumed 40 Hz because no recipe was beside the `.nam`; Orange and DC-30 passed
+`--sweep-floor 40`; the Mark V scans passed none. Flagged = a window above 8x the model's own median and above 3 V.
+
+| Model | Input peak (V) | Level gate | Scan at peak: flagged, worst | Scan at 1.5x: flagged, worst |
+|---|---:|---|---|---|
+| Vox AC30 Top Boost (4 knobs, 800-epoch plan, best epoch 387) | 2.9182 | pass (worst expansion 2.6 dB, raw peak 0.365) | 27, 1.3e7 V | 73, 5.1e8 V |
+| Orange Graphic MkII FAC3, synthetic excitation (4 knobs) | 4.6831 | pass (1.5 dB, 0.418) | 9, 1.1e5 V | 19, 3.1e8 V |
+| Mesa Mark V (6 knobs, 486-corner grid) | 0.5349 | **fail**: 124 findings on 62 of 67 settings, worst 198 dB expansion, raw peak 1.1e10 | 101, 1.2e7 V | 531, 2.3e9 V |
+| Matchless DC-30 Ch1 scratch retrain (`s1`, 400 epochs) | 1.8184 | pass (4.4 dB, 0.476) | 18, 1.9e3 V | 43, 1.3e5 V |
+
+Where the runaways are:
+
+- AC30: NormalVol 1 with Cut 0 and Bass/Treble at 0.5-1 (Bass, Treble and Cut all have 0 inside the trained range; the cause is not established).
+- Orange: Boost 1 with Bass 1, and Treble 0.05 or 1 (Boost has 0 inside the range; the cause is not established).
+- Mark V: the worst level-gate settings have Ch3Master and Ch3Presence at 1 with Ch3Bass and Ch3Mid at 0.1, but 62 of the 67 settings tested fail.
+- DC-30: at the training peak, Volume 1 0.55 with Treble 0.1 and Bass 1 (Cut 0.1 to 1); at 1.5x, Cut 0.1 with Volume 1 0.1 or 0.55 and low Treble or Bass. The six worst windows at 1.5x are all at 35-40 s of the reference clip.
+
+Other findings:
+
+- No model that passed the level gate was free of runaway: the gate only catches the sine-at-default-knobs behaviour, so the runaway scan is still needed.
+- Orange's export gate failed: all 8 candidate checkpoints had 4-10 combinations above 20x the median ESR (worst ESR 8e13 to 2.5e14); the epoch-683 best, with the fewest (4), was exported. Median ESR 0.0167.
+- DC-30 plateaued: validation ESR 0.0332 at epoch 200, 0.0319 at 300 and 0.0320 at 400 (lr down to 1e-6), best 0.03178 at epoch 295; the best gate refused 50 epochs in a row from epoch 210 (combination 397, ESR 48.9, limit 0.72); 3 combinations above the export gate at the exported epoch.
+- The Orange scan used the grid of `orange_fac3/config.toml` (same four knobs and bounds as the merged dataset; the synthetic-excitation run has no TOML of its own).
+- Not done: the hot-clip test, `level_band_esr.py`, a render of the flagged corners through ACM. JCM900 (eight seeds scan-clean in `docs/jcm900-parametric-results.md`) and the October 1-2 knob models were not re-checked.
+
+Raw outputs: `blackbox:~/work/tmp/checks2/` (AC30, Orange, DC-30, Mark V level gate) and `blackbox:~/work/tmp/markv_scan/` (Mark V scans).
+
 ## Log
 
+- 2026-12-21: retrain-candidate audit (AC30, Orange, Mark V, DC-30): level gate and scans at the training peak and 1.5x, all four run away; Mark V also fails the level gate; closes 4.1. Section 6.
 - 2026-12-20: Dumble fine-tune rounds 1-3 (36 -> 2 -> 1 combinations above ESR 1; 1.12); combination 0 is a near-silent-corner artifact (2.15, trainer ebe80a7); 5150 plateau analysis and warm restart (5.9); DC-30 dataset generated and training started on the 7010 (5.6); README section for the stability options (965179c), tests for the focus draw and give-up (a4bfbc5, 7ff3cfe). fresh8 stopped at epoch ~331; fresh9 (new options, per-epoch weight dumps) not started.
 - 2026-12-19: fresh8 (Dumble, blackbox, best gate) stalled on combination 0 (ESR 66-510 from epoch 26): the best gate refuses every new best, saved best is epoch 25. Added warm-up, lr-relax and give-up to the best gate (728ff3a) and `--focus-combos` (05ad386); pipeline keys bc0c54d. 5150 Lead: two rollbacks (epochs 199, 202), recovered (2.1). Probe 7's three bad combinations are the all-min and all-max anchors and 732 (1.4). Added 1.12, 2.13, 2.14, 5.6-5.8; 3.4 smoke-tested.
 - 2026-12-19: probe 7: export gate chose the epoch-121 best, 3 combinations above 10 (was 9-12); every rollback retry (80-100%) failed again within 2 epochs, so rollbacks restore the same defect. Weight scoring: epoch 1 of probe 5 already has 18 combinations above 1, epoch 5 has 8. Decision: keep the rollback code (off by default; tied to the Python reference tests), stop spending on its policy; added the best gate (2.12) and started fresh8.
