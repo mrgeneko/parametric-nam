@@ -231,7 +231,7 @@ small knob nudge. ESR scores a benign 0.8 dB tilt the same as 0.8 dB of wrong ha
 ## `measure_truncation.py` — measure BDF2 truncation error, pick `oversample`
 
 ```bash
-./measure_truncation.py --input examples/T3K-sweep-v3.wav --config path/to/device-config.toml
+./measure_truncation.py --input examples/synthetic-sweep.wav --config path/to/device-config.toml
 ```
 
 LiveSPICE integrates with BDF2 (O(h²)), so the simulated circuit is never quite the real
@@ -248,7 +248,7 @@ never — a model trained on it alone never sees the device saturating, and goes
 out-of-distribution the moment a hot input arrives. Build a proper training excitation from it:
 
 ```bash
-python build_excitation.py --sweep-file examples/T3K-sweep-v3.wav \
+python build_excitation.py --sweep-file examples/synthetic-sweep.wav \
     --output ~/work/tmp/DEVICE_excitation.wav \
     --sweep-peak <below the device's measured saturation onset> \
     --chirp-levels <levels up to the device's max output + headroom>
@@ -335,13 +335,13 @@ onset can't be determined, rather than silently building against a partial resul
 # livespice:
 python prepare_excitation.py --backend livespice \
     --config ~/work/parametric-nam-models/pedals/DEVICE/config.toml \
-    --sweep-file examples/T3K-sweep-v3.wav --output ~/work/tmp/DEVICE_excitation.wav
+    --sweep-file examples/synthetic-sweep.wav --output ~/work/tmp/DEVICE_excitation.wav
 
 # ngspice-deck:
 python prepare_excitation.py --backend ngspice-deck \
     --pedal-dir ~/work/parametric-devices/pedals --module gen_device_ngspice \
     --range "Gain=0.1,0.5,0.9" --range "Tone=0.2,0.5,0.8" --fixed-params "Volume=1.0" \
-    --sweep-file ~/Downloads/T3K-sweep-v3.wav \
+    --sweep-file examples/synthetic-sweep.wav \
     --output ~/work/tmp/device_excitation.wav
 ```
 
@@ -378,7 +378,7 @@ rationale: [config-gate-proposal.md](config-gate-proposal.md). It is a thin sequ
 tools below; it changes nothing about what any of them checks.
 
 ```
-python gate_config.py --config device.config.toml [--sweep-file T3K-sweep-v3.wav]
+python gate_config.py --config device.config.toml [--sweep-file examples/synthetic-sweep.wav]
 python gate_config.py --config device.config.toml --dry-run    # what would run, and why; writes nothing
 python gate_config.py --config device.config.toml --verify     # run nothing; exit 0 only if a passing sidecar still matches
 ```

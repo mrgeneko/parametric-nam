@@ -373,3 +373,16 @@ def test_written_member_is_enforced_by_the_gate(tmp_path):
     with pytest.raises(SystemExit), contextlib.redirect_stderr(err):
         g.check_backend(cf.with_suffix(".schx"), "livespice", ap)
     assert "CANNOT be rendered faithfully" in ap.errors[0] and "WARNING" not in err.getvalue()
+
+
+def test_default_input_is_a_generated_synthetic_sweep(tmp_path):
+    """No --input: the scaffold builds the deterministic synthetic signal itself (no download)."""
+    import soundfile as sf
+    import scaffold_config as sc
+    p = tmp_path / "synthetic-sweep.wav"
+    assert sc.ensure_synthetic_sweep(p) == p
+    info = sf.info(str(p))
+    assert info.samplerate == 48000 and 189 < info.duration < 192
+    mtime = p.stat().st_mtime_ns
+    sc.ensure_synthetic_sweep(p)                      # reused, not rebuilt
+    assert p.stat().st_mtime_ns == mtime
