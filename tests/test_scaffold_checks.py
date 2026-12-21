@@ -136,5 +136,6 @@ def test_zero_gap_is_reported_for_a_knob_that_goes_silent_at_zero():
     zeros = sc.zero_levels(fn, kr, c, (0.01,))
     lines, rec = sc.format_ramp_report(ramps, zeros)
     assert rec["knobs"]["Volume"]["zero_gap_db"] > sc.RAMP_ZERO_WARN_DB
-    assert any("WARNING" in l and "at 0 the circuit" in l for l in lines)
+    assert any("note" in l and "at 0 the circuit" in l and "plugin/host" in l for l in lines)
+    assert not any("WARNING" in l and "at 0 the circuit" in l for l in lines)
     assert sc.zero_levels(fn, {"Volume": [0.0, 1.0]}, c, (0.01,)) == {}      # range already reaches 0

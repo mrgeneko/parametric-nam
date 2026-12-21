@@ -313,11 +313,11 @@ def format_ramp_report(ramps, zeros=None):
         record["knobs"][knob]["zero_db"] = round(z, 1)
         record["knobs"][knob]["zero_gap_db"] = round(gap, 1)
         if gap >= RAMP_ZERO_WARN_DB:
-            lines.append("    WARNING %-12s at 0 the circuit is %.0f dB below its trained lower bound (%.3g): the model never sees "
-                         "that and cannot reproduce it (a silent or near-silent setting). Include 0 in the range, or treat "
-                         "0 as a mute outside the model." % (knob, gap, r["lo_value"]))
+            lines.append("    note    %-12s at 0 the circuit is %.0f dB below its trained lower bound (%.3g). The model is not "
+                         "trained there; the plugin/host should mute (or attenuate) at the bottom of the knob instead of "
+                         "relying on the model." % (knob, gap, r["lo_value"]))
         else:
-            lines.append("    %-12s at 0: %.0f dB below the lower bound (%.3g): within the trained range's character" % (knob, gap, r["lo_value"]))
+            lines.append("    %-12s at 0: %.0f dB below the lower bound (%.3g): no cliff outside the trained range" % (knob, gap, r["lo_value"]))
     if combined >= RAMP_COMBINED_FLOOR_DB:
         lines.append("    WARNING the lower-bound drops add up to %.0f dB: the all-low corner could sit about that far below "
                      "the centre (more than %.0f dB is hard for a model to match)" % (combined, RAMP_COMBINED_FLOOR_DB))
