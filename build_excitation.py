@@ -156,6 +156,36 @@ def _gated_tone_bursts(amp, freqs, on_ms, gap_s=0.05):
     return np.concatenate(segs)
 
 
+def level_envelope(n: int, lo_db: float, hi_db: float, dwell_s: float, seed: int, sr: int = SR):
+    """A slow, smooth, seeded gain curve (linear gain, length n) whose level wanders between
+    lo_db and hi_db: a new random target every ~dwell_s seconds (jittered +-50%), joined by
+    raised-cosine ramps. Targets are uniform in dB, so every level band gets a similar share of
+    the time. Deterministic for a given seed, so the same excitation can be rebuilt exactly.
+
+    WHY (2026-12-21). One fixed-level sweep teaches each knob setting only how the amp responds
+    at that one level; a parametric model also has to be right at the levels between a quiet
+    pick and the loudest hit, and an amp's output at another level is NOT a scaled copy, so the
+    variety has to be in the signal the circuit is rendered with (never a gain applied to
+    already-rendered crops)."""
+    rng = np.random.default_rng(seed)
+    knots, t = [0], 0
+    while t < n:
+        t += max(int(sr * dwell_s * rng.uniform(0.5, 1.5)), sr // 4)
+        knots.append(min(t, n))
+    db = rng.uniform(lo_db, hi_db, size=len(knots))
+    # make sure both ends of the range are actually visited
+    if len(db) >= 3:
+        db[1] = hi_db; db[2] = lo_db
+    g = np.empty(n, dtype=np.float64)
+    for k in range(len(knots) - 1):
+        a, b = knots[k], knots[k + 1]
+        if b <= a: continue
+        w = 0.5 - 0.5 * np.cos(np.pi * np.arange(b - a) / (b - a))
+        g[a:b] = db[k] + (db[k + 1] - db[k]) * w
+    g[knots[-1]:] = db[-1]
+    return (10.0 ** (g / 20.0)).astype(np.float32)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sweep-file", required=True,
@@ -248,6 +278,14 @@ def main():
     ap.add_argument("--gated-burst-on-ms", default="30,60,120,250",
                     help="on-times cycled across the bursts, ms (default: %(default)s)")
     ap.add_argument("--fade-out-ms", type=float, default=150.0)
+    ap.add_argument("--level-envelope-db", default=None, metavar="LO,HI",
+                    help="vary the sweep's level over time: a slow seeded random gain wandering "
+                         "between LO and HI dB relative to --sweep-peak (e.g. -20,3.5). The "
+                         "chirps and bursts keep their own fixed levels. Default off (the sweep "
+                         "stays at one level). See level_envelope().")
+    ap.add_argument("--level-envelope-dwell-s", type=float, default=4.0,
+                    help="mean seconds between new random level targets")
+    ap.add_argument("--level-envelope-seed", type=int, default=1)
     ap.add_argument("--lead-silence-s", type=float, default=3.0,
                     help="silence prepended before any real content, so a slow DC-blocking "
                          "network (e.g. a large output-coupling cap into a high-value pot) "
@@ -262,6 +300,14 @@ def main():
         x = x[:int(SR * args.sweep_dur)]
 
     sweep_seg = _fade((x / max(np.abs(x).max(), 1e-9) * args.sweep_peak).astype(np.float32), 10, 10)
+    env_range = None
+    if args.level_envelope_db:
+        lo_db, hi_db = (float(v) for v in args.level_envelope_db.split(","))
+        if lo_db >= hi_db: raise SystemExit("--level-envelope-db needs LO < HI")
+        sweep_seg = (sweep_seg * level_envelope(len(sweep_seg), lo_db, hi_db,
+                                                args.level_envelope_dwell_s,
+                                                args.level_envelope_seed)).astype(np.float32)
+        env_range = [lo_db, hi_db]
     chirp_levels = [float(p) for p in args.chirp_levels.split(",") if p.strip()]
     pad = np.zeros(int(SR * 0.1), dtype=np.float32)
     lead_silence = np.zeros(int(SR * args.lead_silence_s), dtype=np.float32)
@@ -377,6 +423,9 @@ def main():
             "gated_burst_freqs": gated_freqs or None,
             "gated_burst_on_ms": gated_on_ms or None,
             "fade_out_ms": args.fade_out_ms,
+            "level_envelope_db": env_range,
+            "level_envelope_dwell_s": args.level_envelope_dwell_s if env_range else None,
+            "level_envelope_seed": args.level_envelope_seed if env_range else None,
         },
         "source": _audio_provenance(args.sweep_file),
         "output": {**_audio_provenance(args.output, x=comp),

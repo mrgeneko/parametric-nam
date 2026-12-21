@@ -92,3 +92,17 @@ class TestFade:
         out = _fade(y, ms_in=10, ms_out=10)
         assert abs(out[0]) < 1e-6
         assert abs(out[-1]) < 1e-6
+
+
+def test_level_envelope_is_deterministic_bounded_and_visits_both_ends():
+    import build_excitation as be
+    n = 48000 * 120
+    g1 = be.level_envelope(n, -20.0, 3.5, 4.0, seed=7)
+    g2 = be.level_envelope(n, -20.0, 3.5, 4.0, seed=7)
+    assert (g1 == g2).all() and len(g1) == n
+    db = 20 * np.log10(g1)
+    assert db.min() >= -20.0 - 1e-3 and db.max() <= 3.5 + 1e-3
+    assert db.min() < -19.0 and db.max() > 3.0          # both ends are visited
+    assert not (be.level_envelope(n, -20.0, 3.5, 4.0, seed=8) == g1).all()
+    # smooth: no step larger than a ramp sample
+    assert np.abs(np.diff(db)).max() < 0.01
