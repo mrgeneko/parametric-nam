@@ -118,7 +118,7 @@ def _run_main(monkeypatch, argv, full_corners, hyper_corners):
         calls["full"] += 1
         return full_corners
 
-    def fake_hyper(param_names):
+    def fake_hyper(param_names, bounds=None):
         calls["hyper"] += 1
         return hyper_corners
 
@@ -210,3 +210,19 @@ def test_explicit_config_overrides_auto_discovery_path(tmp_path, monkeypatch, ca
     assert seen_paths == [str(explicit_cfg)]
     out = capsys.readouterr().out
     assert "auto-discovered" not in out
+
+
+def test_hypercube_corners_map_onto_trained_knob_range():
+    """The fallback hypercube must stay inside each knob's trained (min, max): literal 0.0 for a
+    knob trained on 0.05..1.0 is extrapolation (an Orange peaking 0.47 at its real minimum read
+    8,424 at 0)."""
+    import scan_film_runaway as sfr
+    bounds = [(0.05, 1.0), (0.1, 0.9)]
+    corners = dict(sfr.hypercube_corners(["A", "B"], bounds=bounds))
+    assert corners["all-min"] == [0.05, 0.1]
+    assert corners["all-max"] == [1.0, 0.9]
+    assert abs(corners["center"][0] - 0.525) < 1e-12 and abs(corners["center"][1] - 0.5) < 1e-12
+    for vals in corners.values():
+        assert 0.05 <= vals[0] <= 1.0 and 0.1 <= vals[1] <= 0.9
+    # no bounds: unchanged literal 0/1 behaviour
+    assert dict(sfr.hypercube_corners(["A", "B"]))["all-min"] == [0.0, 0.0]

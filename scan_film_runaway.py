@@ -89,7 +89,19 @@ def load_all_submodels(nam_path: str):
     return out
 
 
-def hypercube_corners(param_names, max_full_corners: int = 512):
+def knob_bounds(nam_path: str, param_names):
+    """Each knob's trained (min, max) from the .nam's own parametric metadata, in param_names
+    order. The model's conditioning input takes REAL knob values, so the 0/1 hypercube must be
+    mapped onto these: probing literal 0.0 when a knob was trained on 0.05..1.0 or 0.1..1.0
+    measures extrapolation below the trained range (an Orange that peaks at 0.47 at its real
+    minimum read 8,424 at literal 0)."""
+    d = json.loads(Path(nam_path).read_text())
+    metas = d["config"]["submodels"][0]["model"]["config"]["parametric"]["parameters"]
+    by_name = {m["name"]: (float(m["min"]), float(m["max"])) for m in metas}
+    return [by_name[n] for n in param_names]
+
+
+def hypercube_corners(param_names, max_full_corners: int = 512, bounds=None):
     """All-min, all-max, each knob solo-extreme (rest at 0.5), center, PLUS the full
     binary hypercube (every knob independently at 0.0 or 1.0, 2**n corners; all-min/
     all-max are 2 of them, deduped below).
@@ -99,7 +111,20 @@ def hypercube_corners(param_names, max_full_corners: int = 512):
     holds every OTHER knob at 0.5 (center), never at another extreme, so a mixed
     some-low-some-high corner was never scanned. 2**n is exponential; capped at
     max_full_corners (default 512, up to 9 params) so a many-knob device doesn't silently
-    balloon this -- pass a smaller cap (it'll raise) if that's ever hit intentionally."""
+    balloon this -- pass a smaller cap (it'll raise) if that's ever hit intentionally.
+
+    bounds: optional per-knob (min, max), same order as param_names. The 0/0.5/1 positions are
+    then mapped onto each knob's trained range (labels still say 0/1 = trained min/max).
+    Without it the values are the literal 0.0/0.5/1.0, which is outside the trained range
+    for any knob whose minimum is above 0 -- see knob_bounds()."""
+    corners = _hypercube_corners_unit(param_names, max_full_corners)
+    if bounds is None:
+        return corners
+    return [(label, [lo + v * (hi - lo) for v, (lo, hi) in zip(vals, bounds)])
+            for label, vals in corners]
+
+
+def _hypercube_corners_unit(param_names, max_full_corners):
     n = len(param_names)
     corners = [("all-min", [0.0] * n), ("all-max", [1.0] * n), ("center", [0.5] * n)]
     for i, name in enumerate(param_names):
@@ -532,8 +557,8 @@ def main():
         corners = full_grid_corners(args.config, param_names)
         grid_source = "--config trained grid"
     elif args.no_auto_config:
-        corners = hypercube_corners(param_names)
-        grid_source = "0/1 hypercube (EXPLICITLY REQUESTED -- probes beyond the trained grid)"
+        corners = hypercube_corners(param_names, bounds=knob_bounds(args.nam, param_names))
+        grid_source = "0/1 hypercube mapped to trained knob range (EXPLICITLY REQUESTED -- probes beyond the trained grid)"
     else:
         corners = bundle_grid_corners(args.nam, param_names)
         if corners is not None:
@@ -545,15 +570,15 @@ def main():
                 grid_source = f"auto-discovered {candidate.name} (intended grid; no "
                 grid_source += "dataset_params.csv beside the .nam)"
             else:
-                corners = hypercube_corners(param_names)
+                corners = hypercube_corners(param_names, bounds=knob_bounds(args.nam, param_names))
     if grid_source is None:
         print("  WARNING: no trained grid available (no --config, no dataset_params.csv and no "
-              "config.toml\n           beside the .nam) -- falling back to the 0/1 hypercube, "
-              "which probes knob values\n           this model may never have been trained on. "
+              "config.toml\n           beside the .nam) -- falling back to the hypercube of "
+              "each knob's trained min/max,\n           which holds corner combinations this model may never have been trained on. "
               "The reduced set has also concretely\n           missed real defects before "
               "(interior grid points, not just vertices, can be the\n           worst corner). "
               "Findings here are EXTRAPOLATION, not a verdict on the model.")
-        grid_source = "0/1 hypercube (FALLBACK -- EXTRAPOLATION, not the trained grid)"
+        grid_source = "min/max hypercube of the trained knob ranges (FALLBACK -- corners the model may not have seen)"
     print(f"  corner set: {grid_source}")
     corner_vals = {label: vals for label, vals in corners}   # for --freq-probe
     chunk_n = int(args.chunk_s * SR)
