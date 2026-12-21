@@ -191,8 +191,9 @@ def render_outliers(rms_db, below_median=OUTLIER_BELOW_MEDIAN_DB):
 # Lower-bound ramp: what happens to the output level as ONE knob approaches its lower bound.
 # ---------------------------------------------------------------------------------------------------------------
 RAMP_STEPS = 6
-RAMP_PROBE_V = (0.1, 0.5)            # fallback absolute probes (V) when no onset is known
-RAMP_PROBE_FRACS = (0.02, 0.1, 0.5)  # of the centre corner's saturation onset: below the plateau, where gain knobs show
+RAMP_PROBE_FRACS = (0.05, 0.15, 0.5)  # ladder as fractions of max(centre onset, RAMP_ONSET_FLOOR_V)
+RAMP_ONSET_FLOOR_V = 0.02             # the measured onset is often the sweep floor (0.005 V), not a true onset
+RAMP_PROBE_V = tuple(round(RAMP_ONSET_FLOOR_V * f, 6) for f in RAMP_PROBE_FRACS)   # 0.001, 0.003, 0.01 V when no onset is known
 RAMP_ZERO_WARN_DB = 20.0             # a knob's true zero this far below its trained lower bound
 RAMP_WARN_BELOW_MID_DB = 20.0        # level at the lower bound this far under the knob's mid value
 RAMP_STEEP_FACTOR = 2.0              # first step steeper than this x the average slope over the range
@@ -205,9 +206,9 @@ def ramp_values(lo, hi, steps=RAMP_STEPS):
 
 def ramp_analysis(ramps):
     """`ramps` = {knob: {probe_v: [(knob_value, level_db_or_None), ...]}} (values ascending from the lower bound).
-    Returns per-knob records: lo_db, mid_db, drop_below_mid_db (lower bound vs mid value), first_step_db_per_unit,
-    avg_db_per_unit, cliff (bool), worst probe; plus the combined worst-case floor."""
-    out = {}
+    Per knob: the probe with the largest drop (lower bound vs mid value) and its curve. Also the combined all-low floor:
+    for each probe level, the sum over knobs of that SAME probe's drop; the worst probe is reported."""
+    out, by_probe = {}, {}
     for knob, per_v in ramps.items():
         best = None
         for v, pts in per_v.items():
@@ -220,17 +221,24 @@ def ramp_analysis(ramps):
             span = xs[-1] - xs[0]
             first = (pts[1][1] - pts[0][1]) / max(xs[1] - xs[0], 1e-9)
             avg = (pts[-1][1] - pts[0][1]) / max(span, 1e-9)
+            by_probe[v] = by_probe.get(v, 0.0) + max(drop, 0.0)
             rec = dict(probe_v=v, lo_value=xs[0], lo_db=round(lo_db, 1), mid_db=round(mid_db, 1),
                        drop_below_mid_db=round(drop, 1), first_step_db_per_unit=round(first, 1),
                        avg_db_per_unit=round(avg, 1),
-                       curve=[(round(x, 4), round(d, 1)) for x, d in pts])
+                       curve=[(round(x, 4), round(d, 1)) for x, d in pts],
+                       drop_by_probe={})
             rec["cliff"] = (drop >= RAMP_WARN_BELOW_MID_DB
                             or (avg > 1.0 and first > RAMP_STEEP_FACTOR * avg and drop >= 6.0))
             if best is None or drop > best["drop_below_mid_db"]:
                 best = rec
         if best:
+            best["drop_by_probe"] = {("%.3g" % v): round(max(
+                (pts[len(pts) // 2][1] - pts[0][1]) if len([1 for _, d in pts if d is not None]) >= 3 else 0.0, 0.0), 1)
+                for v, pts in ((v, [(x, d) for x, d in pp if d is not None]) for v, pp in per_v.items()) if pts}
             out[knob] = best
-    combined = sum(max(r["drop_below_mid_db"], 0.0) for r in out.values())
+    combined = max(by_probe.values()) if by_probe else 0.0
+    worst_probe = max(by_probe, key=by_probe.get) if by_probe else None
+    out["__combined_probe_v__"] = worst_probe
     return out, round(combined, 1)
 
 
@@ -263,13 +271,13 @@ def knob_ramp(level_fn, knob_ranges, center, probes=RAMP_PROBE_V, steps=RAMP_STE
     return ramps
 
 
-def probe_levels(onset_v):
-    """Ramp probe amplitudes (V). Fixed volts land on the clipped plateau of a high-gain circuit and hide every gain
-    knob (Dumble OD124: Volume and FETTrim read 0.0 dB at 0.1 and 0.5 V but moved the output by 14 dB at 0.003 V), so
-    scale them to the centre corner's onset."""
-    if onset_v and onset_v > 0:
-        return tuple(max(onset_v * f, 1e-4) for f in RAMP_PROBE_FRACS)
-    return RAMP_PROBE_V
+def probe_levels(onset_v=None):
+    """Ramp probe ladder (V), below the clipped plateau where gain knobs show. Fixed volts above the plateau hid every gain
+    knob (Dumble OD124: Volume/FETTrim read 0.0 dB at 0.1 and 0.5 V, 14 dB apart at 0.003 V); a ladder scaled to a floor-limited
+    onset (0.005 V) collapsed to 0.0001 V, in the linear region where every gain knob looks like a cliff. So scale to
+    max(onset, 0.02 V): 0.001, 0.003, 0.01 V for a circuit that clips early, higher for one that clips later."""
+    base = max(onset_v or 0.0, RAMP_ONSET_FLOOR_V)
+    return tuple(round(base * f, 6) for f in RAMP_PROBE_FRACS)
 
 
 def zero_levels(level_fn, knob_ranges, center, probes):
@@ -291,10 +299,13 @@ def format_ramp_report(ramps, zeros=None):
     analysis, combined = ramp_analysis(ramps)
     lines = ["  lower-bound ramp (200 Hz tone below the plateau, other knobs at centre; level at the knob's lower bound vs its mid value):"]
     record = {"combined_floor_db": combined, "knobs": {}}
+    cprobe = analysis.pop("__combined_probe_v__", None)
+    record["combined_probe_v"] = cprobe
     for knob, r in sorted(analysis.items(), key=lambda kv: -kv[1]["drop_below_mid_db"]):
         record["knobs"][knob] = {k: v for k, v in r.items() if k != "curve"}
-        txt = "    %-12s lower bound %.3g: %6.1f dB, %5.1f dB under mid (at %.3g V in)" % (
-            knob, r["lo_value"], r["lo_db"], r["drop_below_mid_db"], r["probe_v"])
+        txt = "    %-12s lower bound %.3g: %5.1f dB under mid at %.3g V in  (by probe: %s)" % (
+            knob, r["lo_value"], r["drop_below_mid_db"], r["probe_v"],
+            ", ".join("%s V %.0f" % kv for kv in r["drop_by_probe"].items()))
         if r["cliff"]:
             sug = suggest_lower_bound(r["curve"])
             txt += "  WARNING steep drop near the bound" + (
@@ -320,7 +331,7 @@ def format_ramp_report(ramps, zeros=None):
             lines.append("    %-12s at 0: %.0f dB below the lower bound (%.3g): no cliff outside the trained range" % (knob, gap, r["lo_value"]))
     if combined >= RAMP_COMBINED_FLOOR_DB:
         lines.append("    WARNING the lower-bound drops add up to %.0f dB: the all-low corner could sit about that far below "
-                     "the centre (more than %.0f dB is hard for a model to match)" % (combined, RAMP_COMBINED_FLOOR_DB))
+                     "the centre at %.3g V in (more than %.0f dB is hard for a model to match)" % (combined, cprobe or 0, RAMP_COMBINED_FLOOR_DB))
     else:
-        lines.append("    combined worst-case all-low drop: %.0f dB" % combined)
+        lines.append("    combined all-low drop: %.0f dB (sum of each knob's drop at the same input, %.3g V)" % (combined, cprobe or 0))
     return lines, record

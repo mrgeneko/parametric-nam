@@ -109,6 +109,7 @@ def test_knob_ramp_flags_a_cliff_near_the_lower_bound_and_suggests_a_bound():
         return 0.5 * p["Master"] ** 2 * (0.5 + 0.5 * p["Level"])
     ramps = sc.knob_ramp(fn, {"Master": [0.05, 1.0], "Level": [0.05, 1.0]}, {"Master": 0.5, "Level": 0.5})
     analysis, combined = sc.ramp_analysis(ramps)
+    analysis.pop("__combined_probe_v__")
     assert analysis["Master"]["cliff"] and not analysis["Level"]["cliff"]
     assert analysis["Master"]["drop_below_mid_db"] > 20
     lines, rec = sc.format_ramp_report(ramps)
@@ -120,12 +121,13 @@ def test_knob_ramp_flags_a_cliff_near_the_lower_bound_and_suggests_a_bound():
 
 def test_knob_ramp_tolerates_failed_renders():
     ramps = sc.knob_ramp(lambda p, v: None, {"A": [0.1, 1.0]}, {"A": 0.5})
-    assert sc.ramp_analysis(ramps) == ({}, 0.0)
+    assert sc.ramp_analysis(ramps) == ({"__combined_probe_v__": None}, 0.0)
 
 
 def test_probe_levels_scale_to_onset_and_fall_back():
-    assert sc.probe_levels(0.5) == (0.01, 0.05, 0.25)
-    assert sc.probe_levels(None) == sc.RAMP_PROBE_V
+    assert sc.probe_levels(0.5) == (0.025, 0.075, 0.25)
+    assert sc.probe_levels(None) == sc.RAMP_PROBE_V == (0.001, 0.003, 0.01)
+    assert sc.probe_levels(0.005) == sc.RAMP_PROBE_V          # a floor-limited onset must not collapse the ladder
 
 
 def test_zero_gap_is_reported_for_a_knob_that_goes_silent_at_zero():
