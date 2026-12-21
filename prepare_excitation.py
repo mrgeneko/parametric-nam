@@ -809,6 +809,8 @@ def build_parser():
                          "Not useful (but harmless: one extra pass) when EVERY corner is "
                          "floor-limited, e.g. the ENGL Powerball E645. Ignored under --shard. "
                          "Pruned corners keep their pass-1 onset, marked pruned_unrefined.")
+    ap.add_argument("--no-knob-ramp", action="store_true",
+                    help="skip the lower-bound ramp check (scaffold_checks.knob_ramp: ~12 short renders per knob)")
     ap.add_argument("--no-prune-onset", action="store_true",
                     help="opt out of onset pruning: extend every floor-limited corner downward, "
                          "as before 2026-10-04. Use to reproduce an older sizing exactly.")
@@ -981,6 +983,34 @@ def main():
     check_lines, check_record = scaffold_checks.format_report(rows, knob_ranges, _combos)
     for line in check_lines:
         print(line)
+    if not args.no_knob_ramp and args.backend != "ngspice-deck":
+        try:
+            import numpy as _np
+            from find_saturation_point import SR as _SR
+            _rtmp = str(scratch_dir("knob_ramp", args.keep_scratch))
+            _tone = _np.sin(2 * _np.pi * 200.0 * _np.arange(int(_SR * 2.0)) / _SR).astype(_np.float32)
+            _raw = _np.concatenate([_np.zeros(int(_SR * sweep_lead_silence_s), dtype=_np.float32), _tone])
+            _n = [0]
+            def _level(params, v):
+                _n[0] += 1
+                tag = f"ramp_{_n[0]}"
+                h = backend.prepare_input(_raw, _SR, float(v), _rtmp, tag)
+                y = backend.render_many([{"params": {**fixed, **params}, "tag": tag}], h, _rtmp).get(tag)
+                if y is None:
+                    return None
+                if _capture:
+                    from capture_chain import capture_chain as _cc
+                    y = _cc(_np.asarray(y, dtype=_np.float64), _SR, **_capture)
+                st = y[int(_SR * sweep_lead_silence_s) + int(_SR * 1.0):]
+                return float(_np.sqrt((st ** 2).mean())) if len(st) else None
+            _center = {k: 0.5 * (min(v) + max(v)) for k, v in knob_ranges.items()}
+            ramp_lines, ramp_record = scaffold_checks.format_ramp_report(
+                scaffold_checks.knob_ramp(_level, knob_ranges, _center))
+            for line in ramp_lines:
+                print(line)
+            check_record["lower_bound_ramp"] = ramp_record
+        except Exception as e:      # advisory: never stop a sizing run
+            print(f"  lower-bound ramp skipped: {type(e).__name__}: {e}")
 
     chirp_max = worst * args.margin
     ceiling_scale = 1.0

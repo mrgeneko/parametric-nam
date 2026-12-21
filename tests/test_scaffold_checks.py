@@ -101,3 +101,23 @@ def test_post_generation_check_reports_a_lone_quiet_combination(tmp_path, capsys
     run_post_generation_checks(tmp_path, ["Gain", "Vol"], [], values)
     out = capsys.readouterr().out
     assert "Level outliers: 1 combination" in out and "idx 30" in out
+
+
+def test_knob_ramp_flags_a_cliff_near_the_lower_bound_and_suggests_a_bound():
+    # Master: level collapses toward the bound (20*log10(x)); Level: gentle 6 dB; both on [0.05, 1].
+    def fn(p, v):
+        return 0.5 * p["Master"] ** 2 * (0.5 + 0.5 * p["Level"])
+    ramps = sc.knob_ramp(fn, {"Master": [0.05, 1.0], "Level": [0.05, 1.0]}, {"Master": 0.5, "Level": 0.5})
+    analysis, combined = sc.ramp_analysis(ramps)
+    assert analysis["Master"]["cliff"] and not analysis["Level"]["cliff"]
+    assert analysis["Master"]["drop_below_mid_db"] > 20
+    lines, rec = sc.format_ramp_report(ramps)
+    assert any("WARNING steep drop" in l and "Master" in l for l in lines)
+    assert rec["combined_floor_db"] == combined
+    sug = sc.suggest_lower_bound(analysis["Master"]["curve"])
+    assert sug is not None and sug > 0.05
+
+
+def test_knob_ramp_tolerates_failed_renders():
+    ramps = sc.knob_ramp(lambda p, v: None, {"A": [0.1, 1.0]}, {"A": 0.5})
+    assert sc.ramp_analysis(ramps) == ({}, 0.0)

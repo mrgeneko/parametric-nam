@@ -16,10 +16,10 @@ import math
 
 from knob_classify import TONE_LIKE_KINDS, classify
 
-REF_INPUTS_V = (0.1, 0.5, 1.0)       # 1 kHz probe input amplitudes the level checks read the sweep curve at
+REF_INPUTS_V = (0.1, 0.5, 1.0)       # 200 Hz probe input amplitudes the level checks read the sweep curve at
 WARN_BELOW_MEDIAN_DB = 30.0           # a corner this far below the median corner output is flagged
 WARN_BELOW_LOUDEST_DB = 40.0          # ... or this far below the loudest
-MIN_KNOB_SWING_DB = 2.0               # a knob moving the 1 kHz output by less than this, at every probe level, is flagged
+MIN_KNOB_SWING_DB = 2.0               # a knob moving the 200 Hz output by less than this, at every probe level, is flagged
 MIN_POINTS_PER_AXIS = 3.0
 OUTLIER_BELOW_MEDIAN_DB = 25.0        # post-render: a combination this far below the median RMS
 
@@ -81,9 +81,9 @@ def level_spread(rows, key="0.5"):
 
 
 def knob_swings(rows, knob_ranges):
-    """Per knob: how far the 1 kHz output moves between the knob's min and max with every other knob held at a
+    """Per knob: how far the 200 Hz output moves between the knob's min and max with every other knob held at a
     min/max corner (paired hypercube corners), median over the pairs, per probe level. Tone knobs (hi/lo/mid) are
-    reported but marked `tone`: a 1 kHz probe says little about them. Returns {knob: {swing_db, by_level, pairs, tone}}."""
+    reported but marked `tone`: a 200 Hz probe says little about them. Returns {knob: {swing_db, by_level, pairs, tone}}."""
     names = list(knob_ranges)
     lo = {n: min(knob_ranges[n]) for n in names}
     hi = {n: max(knob_ranges[n]) for n in names}
@@ -150,7 +150,7 @@ def format_report(rows, knob_ranges, combinations=None):
     ls = level_spread(rows)
     if ls:
         record["level_spread"] = ls
-        lines.append("  level check (1 kHz, 0.5 V in): output spans %.1f dB across %d corners (median %.1f, loudest %.1f, "
+        lines.append("  level check (200 Hz, 0.5 V in): output spans %.1f dB across %d corners (median %.1f, loudest %.1f, "
                      "quietest %.1f dB)" % (ls["spread_db"], ls["n"], ls["median_db"], ls["loudest_db"], ls["quietest_db"]))
         for f in ls["flagged"][:6]:
             lines.append("    WARNING %s: %.1f dB, %.0f dB below the median corner (%.0f below the loudest) -- a model "
@@ -159,12 +159,12 @@ def format_report(rows, knob_ranges, combinations=None):
     sw = knob_swings(rows, knob_ranges)
     if sw:
         record["knob_swing_db"] = {n: v["swing_db"] for n, v in sw.items()}
-        lines.append("  knob sensitivity (1 kHz output swing, min -> max, paired corners):")
+        lines.append("  knob sensitivity (200 Hz output swing, min -> max, paired corners):")
         for n, v in sorted(sw.items(), key=lambda kv: -(kv[1]["swing_db"] or 0)):
             if v["swing_db"] is None:
                 lines.append("    %-12s not measured" % n)
             elif v["tone"]:
-                lines.append("    %-12s %5.1f dB  (tone knob: a 1 kHz probe says little about it; not judged)" % (n, v["swing_db"]))
+                lines.append("    %-12s %5.1f dB  (tone knob: a 200 Hz probe says little about it; not judged)" % (n, v["swing_db"]))
             elif v["swing_db"] < MIN_KNOB_SWING_DB:
                 lines.append("    %-12s %5.1f dB  WARNING barely moves the output at any probe level; candidate to fix at a "
                              "default (check distortion, not just level, before dropping it)" % (n, v["swing_db"]))
@@ -185,3 +185,98 @@ def render_outliers(rms_db, below_median=OUTLIER_BELOW_MEDIAN_DB):
     med = _median(list(rms_db.values()))
     flagged = sorted(((i, d, med - d) for i, d in rms_db.items() if med - d >= below_median), key=lambda t: t[1])
     return med, flagged
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Lower-bound ramp: what happens to the output level as ONE knob approaches its lower bound.
+# ---------------------------------------------------------------------------------------------------------------
+RAMP_STEPS = 6
+RAMP_PROBE_V = (0.1, 0.5)
+RAMP_WARN_BELOW_MID_DB = 20.0        # level at the lower bound this far under the knob's mid value
+RAMP_STEEP_FACTOR = 2.0              # first step steeper than this x the average slope over the range
+RAMP_COMBINED_FLOOR_DB = 30.0        # sum of per-knob drops at the lower bounds (worst-case all-low corner)
+
+
+def ramp_values(lo, hi, steps=RAMP_STEPS):
+    return [lo + (hi - lo) * i / (steps - 1) for i in range(steps)]
+
+
+def ramp_analysis(ramps):
+    """`ramps` = {knob: {probe_v: [(knob_value, level_db_or_None), ...]}} (values ascending from the lower bound).
+    Returns per-knob records: lo_db, mid_db, drop_below_mid_db (lower bound vs mid value), first_step_db_per_unit,
+    avg_db_per_unit, cliff (bool), worst probe; plus the combined worst-case floor."""
+    out = {}
+    for knob, per_v in ramps.items():
+        best = None
+        for v, pts in per_v.items():
+            pts = [(x, d) for x, d in pts if d is not None]
+            if len(pts) < 3:
+                continue
+            xs = [x for x, _ in pts]
+            lo_db, mid_db = pts[0][1], pts[len(pts) // 2][1]
+            drop = mid_db - lo_db
+            span = xs[-1] - xs[0]
+            first = (pts[1][1] - pts[0][1]) / max(xs[1] - xs[0], 1e-9)
+            avg = (pts[-1][1] - pts[0][1]) / max(span, 1e-9)
+            rec = dict(probe_v=v, lo_value=xs[0], lo_db=round(lo_db, 1), mid_db=round(mid_db, 1),
+                       drop_below_mid_db=round(drop, 1), first_step_db_per_unit=round(first, 1),
+                       avg_db_per_unit=round(avg, 1),
+                       curve=[(round(x, 4), round(d, 1)) for x, d in pts])
+            rec["cliff"] = (drop >= RAMP_WARN_BELOW_MID_DB
+                            or (avg > 1.0 and first > RAMP_STEEP_FACTOR * avg and drop >= 6.0))
+            if best is None or drop > best["drop_below_mid_db"]:
+                best = rec
+        if best:
+            out[knob] = best
+    combined = sum(max(r["drop_below_mid_db"], 0.0) for r in out.values())
+    return out, round(combined, 1)
+
+
+def suggest_lower_bound(curve, max_drop_db=RAMP_WARN_BELOW_MID_DB / 2):
+    """First knob value whose level is within `max_drop_db` of the mid value; None if the curve never gets there."""
+    if len(curve) < 3:
+        return None
+    mid = curve[len(curve) // 2][1]
+    for x, d in curve:
+        if mid - d <= max_drop_db:
+            return x
+    return None
+
+
+def knob_ramp(level_fn, knob_ranges, center, probes=RAMP_PROBE_V, steps=RAMP_STEPS):
+    """Render-free driver: `level_fn(params, probe_v) -> output RMS or None`. Others held at `center`."""
+    ramps = {}
+    for knob, vals in knob_ranges.items():
+        lo, hi = min(vals), max(vals)
+        if hi <= lo:
+            continue
+        ramps[knob] = {}
+        for v in probes:
+            pts = []
+            for x in ramp_values(lo, hi, steps):
+                p = dict(center); p[knob] = x
+                r = level_fn(p, v)
+                pts.append((x, None if not r or r <= 0 else _db(r)))
+            ramps[knob][v] = pts
+    return ramps
+
+
+def format_ramp_report(ramps):
+    analysis, combined = ramp_analysis(ramps)
+    lines = ["  lower-bound ramp (200 Hz tone, other knobs at centre; level at the knob's lower bound vs its mid value):"]
+    record = {"combined_floor_db": combined, "knobs": {}}
+    for knob, r in sorted(analysis.items(), key=lambda kv: -kv[1]["drop_below_mid_db"]):
+        record["knobs"][knob] = {k: v for k, v in r.items() if k != "curve"}
+        txt = "    %-12s lower bound %.3g: %6.1f dB, %5.1f dB under mid (at %g V in)" % (
+            knob, r["lo_value"], r["lo_db"], r["drop_below_mid_db"], r["probe_v"])
+        if r["cliff"]:
+            sug = suggest_lower_bound(r["curve"])
+            txt += "  WARNING steep drop near the bound" + (
+                "; a lower bound of about %.2g keeps it within %.0f dB of mid" % (sug, RAMP_WARN_BELOW_MID_DB / 2) if sug else "")
+        lines.append(txt)
+    if combined >= RAMP_COMBINED_FLOOR_DB:
+        lines.append("    WARNING the lower-bound drops add up to %.0f dB: the all-low corner could sit about that far below "
+                     "the centre (more than %.0f dB is hard for a model to match)" % (combined, RAMP_COMBINED_FLOOR_DB))
+    else:
+        lines.append("    combined worst-case all-low drop: %.0f dB" % combined)
+    return lines, record
