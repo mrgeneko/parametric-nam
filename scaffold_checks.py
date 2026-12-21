@@ -191,7 +191,9 @@ def render_outliers(rms_db, below_median=OUTLIER_BELOW_MEDIAN_DB):
 # Lower-bound ramp: what happens to the output level as ONE knob approaches its lower bound.
 # ---------------------------------------------------------------------------------------------------------------
 RAMP_STEPS = 6
-RAMP_PROBE_V = (0.1, 0.5)
+RAMP_PROBE_V = (0.1, 0.5)            # fallback absolute probes (V) when no onset is known
+RAMP_PROBE_FRACS = (0.02, 0.1, 0.5)  # of the centre corner's saturation onset: below the plateau, where gain knobs show
+RAMP_ZERO_WARN_DB = 20.0             # a knob's true zero this far below its trained lower bound
 RAMP_WARN_BELOW_MID_DB = 20.0        # level at the lower bound this far under the knob's mid value
 RAMP_STEEP_FACTOR = 2.0              # first step steeper than this x the average slope over the range
 RAMP_COMBINED_FLOOR_DB = 30.0        # sum of per-knob drops at the lower bounds (worst-case all-low corner)
@@ -261,19 +263,61 @@ def knob_ramp(level_fn, knob_ranges, center, probes=RAMP_PROBE_V, steps=RAMP_STE
     return ramps
 
 
-def format_ramp_report(ramps):
+def probe_levels(onset_v):
+    """Ramp probe amplitudes (V). Fixed volts land on the clipped plateau of a high-gain circuit and hide every gain
+    knob (Dumble OD124: Volume and FETTrim read 0.0 dB at 0.1 and 0.5 V but moved the output by 14 dB at 0.003 V), so
+    scale them to the centre corner's onset."""
+    if onset_v and onset_v > 0:
+        return tuple(max(onset_v * f, 1e-4) for f in RAMP_PROBE_FRACS)
+    return RAMP_PROBE_V
+
+
+def zero_levels(level_fn, knob_ranges, center, probes):
+    """Level (dB) with each knob at its physical zero, for knobs whose trained lower bound is above zero.
+    {knob: {probe_v: db_or_None}}"""
+    out = {}
+    for knob, vals in knob_ranges.items():
+        if min(vals) <= 0:
+            continue
+        out[knob] = {}
+        for v in probes:
+            p = dict(center); p[knob] = 0.0
+            r = level_fn(p, v)
+            out[knob][v] = None if not r or r <= 0 else _db(r)
+    return out
+
+
+def format_ramp_report(ramps, zeros=None):
     analysis, combined = ramp_analysis(ramps)
-    lines = ["  lower-bound ramp (200 Hz tone, other knobs at centre; level at the knob's lower bound vs its mid value):"]
+    lines = ["  lower-bound ramp (200 Hz tone below the plateau, other knobs at centre; level at the knob's lower bound vs its mid value):"]
     record = {"combined_floor_db": combined, "knobs": {}}
     for knob, r in sorted(analysis.items(), key=lambda kv: -kv[1]["drop_below_mid_db"]):
         record["knobs"][knob] = {k: v for k, v in r.items() if k != "curve"}
-        txt = "    %-12s lower bound %.3g: %6.1f dB, %5.1f dB under mid (at %g V in)" % (
+        txt = "    %-12s lower bound %.3g: %6.1f dB, %5.1f dB under mid (at %.3g V in)" % (
             knob, r["lo_value"], r["lo_db"], r["drop_below_mid_db"], r["probe_v"])
         if r["cliff"]:
             sug = suggest_lower_bound(r["curve"])
             txt += "  WARNING steep drop near the bound" + (
                 "; a lower bound of about %.2g keeps it within %.0f dB of mid" % (sug, RAMP_WARN_BELOW_MID_DB / 2) if sug else "")
         lines.append(txt)
+    for knob, per_v in (zeros or {}).items():
+        r = analysis.get(knob)
+        if not r:
+            continue
+        z = per_v.get(r["probe_v"])
+        if z is None:
+            z = next((d for d in per_v.values() if d is not None), None)
+        if z is None:
+            continue
+        gap = r["lo_db"] - z
+        record["knobs"][knob]["zero_db"] = round(z, 1)
+        record["knobs"][knob]["zero_gap_db"] = round(gap, 1)
+        if gap >= RAMP_ZERO_WARN_DB:
+            lines.append("    WARNING %-12s at 0 the circuit is %.0f dB below its trained lower bound (%.3g): the model never sees "
+                         "that and cannot reproduce it (a silent or near-silent setting). Include 0 in the range, or treat "
+                         "0 as a mute outside the model." % (knob, gap, r["lo_value"]))
+        else:
+            lines.append("    %-12s at 0: %.0f dB below the lower bound (%.3g): within the trained range's character" % (knob, gap, r["lo_value"]))
     if combined >= RAMP_COMBINED_FLOOR_DB:
         lines.append("    WARNING the lower-bound drops add up to %.0f dB: the all-low corner could sit about that far below "
                      "the centre (more than %.0f dB is hard for a model to match)" % (combined, RAMP_COMBINED_FLOOR_DB))

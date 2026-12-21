@@ -1004,8 +1004,15 @@ def main():
                 st = y[int(_SR * sweep_lead_silence_s) + int(_SR * 1.0):]
                 return float(_np.sqrt((st ** 2).mean())) if len(st) else None
             _center = {k: 0.5 * (min(v) + max(v)) for k, v in knob_ranges.items()}
+            _centre_onset = next((r["onset_v"] for r in rows if r["corner"] == "center" and r.get("onset_v")), None)
+            if _centre_onset is None:
+                _on = sorted(r["onset_v"] for r in rows if r.get("onset_v"))
+                _centre_onset = _on[len(_on) // 2] if _on else None
+            _probes = scaffold_checks.probe_levels(_centre_onset)
             ramp_lines, ramp_record = scaffold_checks.format_ramp_report(
-                scaffold_checks.knob_ramp(_level, knob_ranges, _center))
+                scaffold_checks.knob_ramp(_level, knob_ranges, _center, probes=_probes),
+                scaffold_checks.zero_levels(_level, knob_ranges, _center, _probes))
+            ramp_record["probes_v"] = [round(v, 5) for v in _probes]
             for line in ramp_lines:
                 print(line)
             check_record["lower_bound_ramp"] = ramp_record

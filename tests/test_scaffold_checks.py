@@ -121,3 +121,20 @@ def test_knob_ramp_flags_a_cliff_near_the_lower_bound_and_suggests_a_bound():
 def test_knob_ramp_tolerates_failed_renders():
     ramps = sc.knob_ramp(lambda p, v: None, {"A": [0.1, 1.0]}, {"A": 0.5})
     assert sc.ramp_analysis(ramps) == ({}, 0.0)
+
+
+def test_probe_levels_scale_to_onset_and_fall_back():
+    assert sc.probe_levels(0.5) == (0.01, 0.05, 0.25)
+    assert sc.probe_levels(None) == sc.RAMP_PROBE_V
+
+
+def test_zero_gap_is_reported_for_a_knob_that_goes_silent_at_zero():
+    def fn(p, v):                                   # Volume: output ~ Volume^2, silent at 0
+        return max(0.5 * p["Volume"] ** 2, 1e-7)
+    kr, c = {"Volume": [0.1, 1.0]}, {"Volume": 0.55}
+    ramps = sc.knob_ramp(fn, kr, c, probes=(0.01,))
+    zeros = sc.zero_levels(fn, kr, c, (0.01,))
+    lines, rec = sc.format_ramp_report(ramps, zeros)
+    assert rec["knobs"]["Volume"]["zero_gap_db"] > sc.RAMP_ZERO_WARN_DB
+    assert any("WARNING" in l and "at 0 the circuit" in l for l in lines)
+    assert sc.zero_levels(fn, {"Volume": [0.0, 1.0]}, c, (0.01,)) == {}      # range already reaches 0
