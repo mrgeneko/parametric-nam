@@ -810,6 +810,11 @@ def main() -> None:
     print(f"\n  wrote {output}  ([knobs] is a role-aware placeholder -- {axes} points/axis, "
           f"{tot} combinations)")
 
+    import scaffold_checks
+    _dim = scaffold_checks.dimension_note(len(names))
+    if _dim:
+        print(f"\n  WARNING {_dim}")
+
     _excitation_backends = ("livespice", "acm", "ngspice-deck")
     if args.grid_report and args.backend in _excitation_backends:
         _grid_report(output)

@@ -2928,6 +2928,31 @@ def run_post_generation_checks(out_dir: Path, knobs: List[str],
             else:
                 print(f"    {k}: RMS spread {rel_range*100:.1f}%  OK")
 
+    # 3. Per-combination level outliers. The per-knob-value medians above hide a single near-silent combination: the
+    # Dumble OD124 dataset had one corner 30 dB below every other combination (all knobs at their minimum), which no
+    # median shows, and the model could not reproduce it (level gate fail, per-combination ESR 20). Compare each
+    # combination's own RMS (the `rms` column the render recorded) with the median combination.
+    import scaffold_checks
+    rms_db = {}
+    for r in rows:
+        try:
+            rms_db[int(r["idx"])] = 20.0 * np.log10(max(r["_rms"], 1e-12))
+        except (KeyError, ValueError):
+            pass
+    med_db, outliers = scaffold_checks.render_outliers(rms_db)
+    if outliers:
+        any_warn = True
+        print(f"  Level outliers: {len(outliers)} combination(s) more than {scaffold_checks.OUTLIER_BELOW_MEDIAN_DB:.0f} dB "
+              f"below the median combination ({med_db:.1f} dB RMS); output spans {max(rms_db.values()) - min(rms_db.values()):.0f} dB overall")
+        by_idx = {int(r["idx"]): r for r in rows if r.get("idx", "").lstrip("-").isdigit()}
+        for idx, db, below in outliers[:8]:
+            knobs_txt = ", ".join(f"{k}={float(by_idx[idx][k]):g}" for k in knobs if idx in by_idx and k in by_idx[idx])
+            print(f"    WARNING idx {idx}: {db:.1f} dB, {below:.0f} dB below the median ({knobs_txt}) -- the model has to "
+                  f"reproduce a near-silent output here; consider a higher lower bound on the knob(s) responsible, or "
+                  f"leave this combination out")
+    elif med_db is not None:
+        print(f"  Level outliers: none (output spans {max(rms_db.values()) - min(rms_db.values()):.0f} dB across {len(rms_db)} combinations)")
+
     if not any_warn:
         print("  All checks passed.")
 

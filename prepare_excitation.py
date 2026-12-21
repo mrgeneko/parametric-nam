@@ -57,6 +57,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from run_pipeline import load_config, set_input_line  # noqa: E402
 from sizing_inputs import inputs_record  # noqa: E402
+import scaffold_checks  # noqa: E402
 from check_transient_coverage import resolve_sample_grid, _corners, _sample_interior  # noqa: E402
 from cpu_topology import physical_cpu_count  # noqa: E402
 from capture_chain import (add_cli_args as _cc_add_cli_args, resolve as _cc_resolve,  # noqa: E402
@@ -420,7 +421,10 @@ def worst_case_onset(backend, identity, cache_extra, knob_ranges, fixed, tmp,
                      # code the run is not internally consistent. Better to see the mixture in
                      # the artifact than to infer it later from build dates and plausibility.
                      "knee_v": (sat or {}).get("knee_v"),
-                     "method": (sat or {}).get("onset_method")})
+                     "method": (sat or {}).get("onset_method"),
+                     # Output level (dB) at fixed probe inputs, read off the same sweep curve at no extra cost:
+                     # feeds the level-spread and knob-sensitivity checks (scaffold_checks.py).
+                     "level_probe": scaffold_checks.level_probe(sat)})
     if emit_onsets:
         for n, r in enumerate(rows):
             r["index"] = shard_index[n] if shard_index is not None else n
@@ -968,6 +972,15 @@ def main():
     if worst is None:      # --emit-onsets: this shard's work is written, sizing is not ours
         return 0
     print(f"worst-case onset: {worst:.4f} V (across {len(rows)} corners)")
+    _combos = None
+    if args.config:
+        try:
+            _combos = load_config(Path(args.config)).get("random")
+        except Exception:
+            _combos = None
+    check_lines, check_record = scaffold_checks.format_report(rows, knob_ranges, _combos)
+    for line in check_lines:
+        print(line)
 
     chirp_max = worst * args.margin
     ceiling_scale = 1.0
@@ -1057,6 +1070,9 @@ def main():
                 "peak_max_v": args.peak_max_v,
                 "onsets_v": {r["corner"]: (None if r["onset_v"] is None else round(float(r["onset_v"]), 4))
                              for r in rows},
+                # Pre-render knob-space checks (scaffold_checks.py): output level spread across corners, per-knob
+                # 1 kHz swing, points per knob axis. Advisory; recorded so a later run can see what was known.
+                "knob_space_checks": check_record,
                 # The knee (departure from small-signal gain) is a different quantity from the
                 # onset (level at which the cell is saturated) -- at Mesa Orange's quietest
                 # corner they are 27x apart, 0.053 V against 1.46 V. Recording both makes that

@@ -1541,3 +1541,21 @@ python tools/aggregate_grid.py grid.json --baseline ours:run.best_full.param.nam
 - The aggregation reports floored ESR (each window divided by at least 0.05 times the mean target energy,
   matching the trainer's floor), energy-weighted ESR (total error over total target energy), and per-grid-point
   spread. `--baseline` adds paired per-grid-point differences.
+
+#### Knob-space checks (`scaffold_checks.py`)
+
+Advisory warnings printed by `prepare_excitation.py` (and recorded in the recipe's `sizing.knob_space_checks`), read
+off the saturation sweeps it already renders at every corner, so they cost no extra renders:
+
+- **Level spread:** the 1 kHz output level at 0.5 V in, across corners. A corner 30 dB or more below the median corner
+  (40 below the loudest) is named with its dB: a model has to reproduce a near-silent output there. The Dumble OD124's
+  all-min corner was 30 dB under every other combination and the trained model could not match it.
+- **Knob sensitivity:** each knob's min-to-max swing at 1 kHz over paired hypercube corners, at 0.1, 0.5, 1 V and at the
+  ceiling. A knob under 2 dB at every level is flagged as a candidate to fix at a default. Tone knobs (hi/lo/mid) are
+  listed but not judged, since a 1 kHz probe says little about them; check distortion character before dropping a gain-type knob.
+- **Points per axis:** `combinations ** (1/knobs)`, from the config's `random` (or 500 and 1000). Under 3 warns. `scaffold_config.py`
+  prints the same warning from the knob count alone, before anything is rendered.
+
+`gen_dataset_from_schx.py` adds a post-render check: any combination whose RMS is 25 dB or more below the median combination
+is listed with its knob values (the per-knob-value medians above it hide a lone quiet combination).
+
