@@ -36,7 +36,7 @@ Per training step, the CPU trainer's work is, per layer I of NL = 23:
 
 plus the output head, the loss (MRSTFT and ESR), and the Adam step.
 
-The code is in `parametric-nam-cpu-trainer`: `src/tier_interleaved.inc` (the channel-interleaved
+The code is in `nam-trainer`: `src/tier_interleaved.inc` (the channel-interleaved
 path, used on NEON and Zen 5 AVX2) and `src/tier_planar.inc` (the planar path, used on x86).
 
 ## Phases
@@ -60,7 +60,7 @@ profile it on an idle machine first, then confirm the split on the Mac once it i
 #### Phase 1 result (2026-12-18)
 
 Profiler: `PNAM_PROFILE=1` on the CPU trainer's interleaved path (branch `profile-phase1` in
-`parametric-nam-cpu-trainer`, not committed). Run on the controller, x86, interleaved path forced
+`nam-trainer`, not committed). Run on the controller, x86, interleaved path forced
 with `-DPNAM_PLANAR=0`: width 8, batch 16, crop 44100, 20 steps per epoch, 2 epochs, a 120 s toy
 dataset with 6 combinations. The network is the Mark V shape; the data is not.
 
@@ -93,7 +93,7 @@ point 2. Test against the CPU kernels with tolerances, on lavapipe in CI, as the
 
 #### Phase 2 progress (2026-12-18)
 
-Work lives in `parametric-nam-cpu-trainer/gpu/` (untracked, not committed).
+Work lives in `nam-trainer/gpu/` (untracked, not committed).
 
 - Toolchain: no root on the controller, so `glslc`, `libshaderc` and the Vulkan headers were
   unpacked from the Ubuntu archive into `~/work/tmp/vk-root` (no system changes).

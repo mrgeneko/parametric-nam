@@ -1,7 +1,7 @@
 """Integration test: the real pnam-train, on a small generated dataset.
 
 Skipped unless a real pnam-train is found (PNAM_TRAIN, or pnam-train on PATH) and it sits next to pnam-toy-dataset,
-which generates the toy dataset. Both come from mrgeneko/parametric-nam-cpu-trainer (see docs/scripts.md).
+which generates the toy dataset. Both come from mrgeneko/nam-trainer (see docs/scripts.md).
 """
 import os
 import shutil

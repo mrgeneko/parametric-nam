@@ -1316,7 +1316,7 @@ that `pnam-train` cannot do stops before anything starts, and the error says to 
 
 ### Installing `pnam-train`
 
-It lives in its own repository, [`mrgeneko/parametric-nam-cpu-trainer`](https://github.com/mrgeneko/parametric-nam-cpu-trainer).
+It lives in its own repository, [`mrgeneko/nam-trainer`](https://github.com/mrgeneko/nam-trainer).
 Either install a release build or build from source.
 
 **From a release.** Each tagged release (`v*`) has a build for each platform on its Releases page:
@@ -1326,31 +1326,8 @@ Either install a release build or build from source.
 
 **From source.** This needs CMake 3.20 or later and a C++20 compiler (GCC 12 or later, Clang, or Apple Clang):
 
-    git clone https://github.com/mrgeneko/parametric-nam-cpu-trainer
-    cd parametric-nam-cpu-trainer
-    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-    cmake --build build -j
-    ctest --test-dir build --output-on-failure
-
-The binary is `build/pnam-train`. Its tests need no dataset, and they should all pass before you use it.
-
-**Check the install.** `pnam-train --help` should print its options, and `pnam-train --version` its version. Then
-`run_pipeline.py` will find it, or report exactly which binary it tried and why it failed.
-
-### Installing `pnam-train`
-
-It lives in its own repository, [`mrgeneko/parametric-nam-cpu-trainer`](https://github.com/mrgeneko/parametric-nam-cpu-trainer).
-Either install a release build or build from source.
-
-**From a release.** Each tagged release (`v*`) has a build for each platform on its Releases page:
-`pnam-train-linux-x86_64.tar.gz`, `pnam-train-macos-arm64.tar.gz` (macOS 13 or later) and
-`pnam-train-windows-x86_64.zip`. Unpack it and put the `pnam-train` binary on `PATH`, or point to it with
-`--pnam-train PATH` or `PNAM_TRAIN=PATH`. The x86-64 builds need a CPU with AVX2 and FMA.
-
-**From source.** This needs CMake 3.20 or later and a C++20 compiler (GCC 12 or later, Clang, or Apple Clang):
-
-    git clone https://github.com/mrgeneko/parametric-nam-cpu-trainer
-    cd parametric-nam-cpu-trainer
+    git clone https://github.com/mrgeneko/nam-trainer
+    cd nam-trainer
     cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
     cmake --build build -j
     ctest --test-dir build --output-on-failure
