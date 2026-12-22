@@ -923,6 +923,18 @@ def build_parser():
     ap.add_argument("--gated-burst-peaks", default=None,
                     help="passed through to build_excitation.py: hard-gated tone bursts (full level from silence, no "
                          "fade-in). 'auto' uses the derived --chirp-levels. See --no-attack-bursts for the default.")
+    ap.add_argument("--level-envelope-db", default=None, metavar="LO,HI",
+                    help="passed through to build_excitation.py: a slow seeded random gain over the SWEEP portion, "
+                         "uniform in dB between LO and HI relative to the sweep peak (e.g. -20,0), so each knob setting "
+                         "sees the sweep at many levels and not just one. Keep HI <= 0 under --input-ceiling-v: the "
+                         "sweep peak is sized against the cap and a positive HI would exceed it. Chirps and bursts keep "
+                         "their fixed levels. Default off (the sweep stays at one level). Untested in training as of "
+                         "2026-12-22 (Plexi is the first use).")
+    ap.add_argument("--level-envelope-dwell-s", type=float, default=None,
+                    help="passed through with --level-envelope-db: mean seconds between new random level targets "
+                         "(build_excitation default 4)")
+    ap.add_argument("--level-envelope-seed", type=int, default=None,
+                    help="passed through with --level-envelope-db (build_excitation default 1)")
     ap.add_argument("--no-attack-bursts", action="store_true",
                     help="do NOT add hard-attack bursts. By default, when --input-ceiling-v is given and neither "
                          "--synth-burst-peaks nor --gated-burst-peaks is set, both are added at the derived chirp levels "
@@ -1095,6 +1107,16 @@ def main():
         gpeaks = (",".join(str(p) for p in chirp_levels)
                   if args.gated_burst_peaks == "auto" else args.gated_burst_peaks)
         cmd += ["--gated-burst-peaks", gpeaks]
+    if args.level_envelope_db:
+        lo_s, hi_s = args.level_envelope_db.split(",")
+        if args.input_ceiling_v is not None and float(hi_s) > 0:
+            raise SystemExit(f"--level-envelope-db HI={hi_s} dB would raise the sweep above its sized peak "
+                             f"(sized against --input-ceiling-v {args.input_ceiling_v}); use HI <= 0")
+        cmd += ["--level-envelope-db", args.level_envelope_db]
+        if args.level_envelope_dwell_s is not None:
+            cmd += ["--level-envelope-dwell-s", str(args.level_envelope_dwell_s)]
+        if args.level_envelope_seed is not None:
+            cmd += ["--level-envelope-seed", str(args.level_envelope_seed)]
     print("running:", " ".join(cmd))
     subprocess.run(cmd, check=True)
 
