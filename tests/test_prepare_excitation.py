@@ -147,18 +147,18 @@ class TestMainSweepPeakVsCheckTransientCoverage:
 
     def test_level_envelope_is_forwarded_only_when_asked(self, tmp_path, monkeypatch):
         off = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0)
-        assert "--level-envelope-db" not in off
+        assert not any(c.startswith("--level-envelope-db") for c in off)
         on = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0,
-                                            extra_argv=["--level-envelope-db", "-20,0",
+                                            extra_argv=["--level-envelope-db=-20,0",
                                                         "--level-envelope-dwell-s", "6", "--level-envelope-seed", "3"])
-        assert on[on.index("--level-envelope-db") + 1] == "-20,0"
+        assert "--level-envelope-db=-20,0" in on
         assert on[on.index("--level-envelope-dwell-s") + 1] == "6.0"
         assert on[on.index("--level-envelope-seed") + 1] == "3"
 
     def test_level_envelope_above_zero_db_is_refused_under_a_ceiling(self, tmp_path, monkeypatch):
         with pytest.raises(SystemExit):
             self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0,
-                                           extra_argv=["--input-ceiling-v", "3", "--level-envelope-db", "-20,3.5"])
+                                           extra_argv=["--input-ceiling-v", "3", "--level-envelope-db=-20,3.5"])
 
     def test_noise_burst_and_gated_freqs_are_forwarded(self, tmp_path, monkeypatch):
         cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0,
