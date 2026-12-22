@@ -160,6 +160,20 @@ class TestMainSweepPeakVsCheckTransientCoverage:
             self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0,
                                            extra_argv=["--input-ceiling-v", "3", "--level-envelope-db", "-20,3.5"])
 
+    def test_noise_burst_and_gated_freqs_are_forwarded(self, tmp_path, monkeypatch):
+        cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0,
+                                             extra_argv=["--input-ceiling-v", "2", "--noise-burst-src", "n.wav",
+                                                         "--noise-burst-window", "0,14", "--noise-burst-peak", "auto",
+                                                         "--gated-burst-freqs", "4500,8000"])
+        assert cmd[cmd.index("--noise-burst-src") + 1] == "n.wav"
+        assert float(cmd[cmd.index("--noise-burst-peak") + 1]) == pytest.approx(2.0, abs=1e-3)
+        assert cmd[cmd.index("--gated-burst-freqs") + 1] == "4500,8000"
+
+    def test_noise_burst_needs_all_three_options(self, tmp_path, monkeypatch):
+        with pytest.raises(SystemExit):
+            self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0,
+                                           extra_argv=["--noise-burst-src", "n.wav"])
+
     def test_input_ceiling_above_the_derived_peak_changes_nothing(self, tmp_path, monkeypatch):
         base = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0)
         capped = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0,

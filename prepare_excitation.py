@@ -923,6 +923,18 @@ def build_parser():
     ap.add_argument("--gated-burst-peaks", default=None,
                     help="passed through to build_excitation.py: hard-gated tone bursts (full level from silence, no "
                          "fade-in). 'auto' uses the derived --chirp-levels. See --no-attack-bursts for the default.")
+    ap.add_argument("--noise-burst-src", default=None,
+                    help="passed through to build_excitation.py: a WAV holding a broadband white-noise staircase to "
+                         "insert (make_noise_staircase.py writes a license-free one). Needs --noise-burst-window.")
+    ap.add_argument("--noise-burst-window", default=None, metavar="START,END",
+                    help="passed through: seconds of --noise-burst-src to extract")
+    ap.add_argument("--noise-burst-peak", default=None,
+                    help="passed through: peak (V) to rescale the noise window to; 'auto' = the top derived chirp level")
+    ap.add_argument("--gated-burst-freqs", default=None,
+                    help="passed through to build_excitation.py with --gated-burst-peaks: comma list of tone "
+                         "frequencies (Hz); add some above 4 kHz, where the Dumble runaway was triggered")
+    ap.add_argument("--gated-burst-on-ms", default=None,
+                    help="passed through with --gated-burst-peaks: comma list of on-times (ms)")
     ap.add_argument("--level-envelope-db", default=None, metavar="LO,HI",
                     help="passed through to build_excitation.py: a slow seeded random gain over the SWEEP portion, "
                          "uniform in dB between LO and HI relative to the sweep peak (e.g. -20,0), so each knob setting "
@@ -1107,6 +1119,16 @@ def main():
         gpeaks = (",".join(str(p) for p in chirp_levels)
                   if args.gated_burst_peaks == "auto" else args.gated_burst_peaks)
         cmd += ["--gated-burst-peaks", gpeaks]
+        if args.gated_burst_freqs:
+            cmd += ["--gated-burst-freqs", args.gated_burst_freqs]
+        if args.gated_burst_on_ms:
+            cmd += ["--gated-burst-on-ms", args.gated_burst_on_ms]
+    if args.noise_burst_src or args.noise_burst_peak:
+        if not (args.noise_burst_src and args.noise_burst_window and args.noise_burst_peak):
+            raise SystemExit("--noise-burst-src, --noise-burst-window and --noise-burst-peak go together")
+        npeak = (str(max(chirp_levels)) if args.noise_burst_peak == "auto" else args.noise_burst_peak)
+        cmd += ["--noise-burst-src", args.noise_burst_src, "--noise-burst-window", args.noise_burst_window,
+                "--noise-burst-peak", npeak]
     if args.level_envelope_db:
         lo_s, hi_s = args.level_envelope_db.split(",")
         if args.input_ceiling_v is not None and float(hi_s) > 0:
