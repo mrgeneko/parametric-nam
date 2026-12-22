@@ -154,6 +154,7 @@ Follow-ups after step 3:
 | `--newton-check` | config key `newton-check` |
 | `--nfb-comp` | config key `nfb-comp` |
 | `--no-anchors` | config key `no-anchors` |
+| `--edge-fraction` | config key `edge-fraction` (config-only; under `random`, share of points on the hypercube edges) |
 | `--no-release` | config key `no-release` |
 | `--oracle-check` | config key `oracle-check` |
 | `--ot-damp` | config key `ot-damp` |

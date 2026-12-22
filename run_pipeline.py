@@ -1123,7 +1123,7 @@ CONFIG_ONLY_DEFAULTS = {
     "nfb_comp": None, "ot_damp": "47k", "ot_snub": "10n", "koren": False, "newton_check": "fail",
     "trust_region": 0.0, "max_crest": 50.0, "method": "", "trunc_target": None, "start_rung": 0,
     "oracle_check": 0, "acm_tables": None, "acm_lead_in": None, "acm_emitted_lib": None,
-    "no_anchors": False, "values": None, "input_upsample": 0, "accept_changed_settings": False,
+    "no_anchors": False, "edge_fraction": 0.0, "values": None, "input_upsample": 0, "accept_changed_settings": False,
     "amp": "off", "circuit": None,
     "transient_margin": 1.0, "transient_peak": None, "skip_transient_check": False,
     "skip_film_runaway_check": False, "film_reference": HERE / "reference" / "film_runaway_reference.wav",
@@ -1651,6 +1651,7 @@ def main():
                 if getattr(args, "acm_emitted_lib", None): gen_cmd += ["--acm-emitted-lib", args.acm_emitted_lib]
                 if args.random:        gen_cmd += ["--random",       args.random]
                 if args.no_anchors:    gen_cmd += ["--no-anchors"]
+                if getattr(args, "edge_fraction", 0.0): gen_cmd += ["--edge-fraction", f"{args.edge_fraction:g}"]
                 if args.max_crest != 50.0: gen_cmd += ["--max-crest", args.max_crest]
                 if args.start_rung:    gen_cmd += ["--start-rung",   args.start_rung]
                 # Forward the capture chain EXPLICITLY. run_pipeline reads config.toml via

@@ -61,7 +61,7 @@ CONFIG_ONLY = frozenset({
     "restart_decay", "restart_max_period", "restart_mult", "stale_cycles", "stale_epochs",
     "speaker", "defaults", "knob_boost", "nfb_comp", "ot_damp", "ot_snub", "koren",
     "newton_check", "trust_region", "max_crest", "method", "trunc_target", "start_rung",
-    "oracle_check", "acm_tables", "acm_lead_in", "acm_emitted_lib", "no_anchors", "values",
+    "oracle_check", "acm_tables", "acm_lead_in", "acm_emitted_lib", "no_anchors", "edge_fraction", "values",
     "input_upsample", "accept_changed_settings", "amp", "circuit", "transient_margin",
     "transient_peak", "skip_transient_check", "skip_film_runaway_check", "film_reference",
     "allow_missing_combos",

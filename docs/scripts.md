@@ -1049,7 +1049,11 @@ python gen_dataset_from_schx.py --combine <ds>
 ```
 
 - **`--random N`** samples N points in the knob hypercube (+ deterministic boundary
-  **anchors** so extremes are covered; `--no-anchors` to skip). FiLM interpolates
+  **anchors** so extremes are covered; `--no-anchors` to skip). `--edge-fraction F` (config key `edge-fraction`, default 0) spends that share of N on the hypercube
+  edges instead of uniform points: all 2^K corners (K <= 8), then points with 2 to 4 knobs snapped to a bound and the rest
+  uniform. The total stays N. Use it when K is large: uniform samples almost never sit on a bound for several knobs at once,
+  and those edges are where a model is weakest (Joyo American Sound, 6 knobs: `random = 1800`, `edge-fraction = 0.17` gives
+  64 corners and about 240 multi-knob edge points). FiLM interpolates
   between them — far better than a coarse grid for >3 knobs. Seeded (`--seed`) and
   extensible.
 - **`--bounds KNOB=lo,hi`** restricts a knob's sampled range (e.g. keep a tone pot in

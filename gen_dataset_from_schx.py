@@ -693,7 +693,8 @@ def grid_combinations(knobs: List[str], values_per_knob: dict) -> List[dict]:
 
 
 def random_combinations(knobs: List[str], n: int, seed: int = 0,
-                        bounds: dict = None, anchors: bool = True) -> List[dict]:
+                        bounds: dict = None, anchors: bool = True,
+                        edge_fraction: float = 0.0) -> List[dict]:
     """N points in the knob hypercube.
 
     bounds:  {knob: (lo, hi)} per-knob sample range (default (0.0, 1.0)). Lets
@@ -704,6 +705,12 @@ def random_combinations(knobs: List[str], n: int, seed: int = 0,
              lands on them): the all-min and all-max corners, plus each knob
              solo at its lo/hi with the others centered. Uniform-random points
              then fill the remainder up to n. Anchors respect `bounds`.
+    edge_fraction: share (0..1) of the n points spent on the EDGES of the hypercube, where a
+             uniform sample is weakest (in K dimensions almost no uniform point sits at a bound on
+             two or more knobs at once, and those multi-knob edges are where a model is least
+             constrained). After the anchors: every one of the 2^K corners (if K <= 8 and the
+             budget allows), then points with 2 to min(4, K) randomly chosen knobs snapped to their
+             lo or hi bound and the rest uniform within bounds. The total is still n.
     """
     import random as rng
     rng.seed(seed)
@@ -719,6 +726,26 @@ def random_combinations(knobs: List[str], n: int, seed: int = 0,
             mid = {kk: (lo[kk] + hi[kk]) / 2 for kk in knobs}
             p_lo = dict(mid); p_lo[k] = lo[k]; combos.append(p_lo)
             p_hi = dict(mid); p_hi[k] = hi[k]; combos.append(p_hi)
+
+    if not 0.0 <= edge_fraction <= 1.0:
+        raise ValueError(f"edge_fraction must be within 0..1, got {edge_fraction}")
+    n_edge = min(int(round(edge_fraction * n)), max(0, n - len(combos)))
+    if n_edge:
+        import itertools
+        target = len(combos) + n_edge
+        if len(knobs) <= 8:                                # every corner of the hypercube
+            for bits in itertools.product((0, 1), repeat=len(knobs)):
+                if len(combos) >= target:
+                    break
+                c = {k: (hi[k] if b else lo[k]) for k, b in zip(knobs, bits)}
+                if c not in combos:
+                    combos.append(c)
+        while len(combos) < target:                        # 2..4 knobs on a bound, the rest uniform
+            kmax = min(4, len(knobs))
+            m = rng.randint(min(2, kmax), kmax)
+            snapped = set(rng.sample(list(knobs), m))
+            combos.append({k: ((hi[k] if rng.random() < 0.5 else lo[k]) if k in snapped
+                               else lo[k] + (hi[k] - lo[k]) * rng.random()) for k in knobs})
 
     while len(combos) < n:                                  # uniform-random fill within bounds
         combos.append({k: lo[k] + (hi[k] - lo[k]) * rng.random() for k in knobs})
@@ -3301,6 +3328,11 @@ def main():
     ap.add_argument("--no-anchors", action="store_true",
                     help="under --random, skip the deterministic boundary/corner anchor "
                          "points (by default they are prepended so knob extremes are covered)")
+    ap.add_argument("--edge-fraction", type=float, default=0.0, metavar="F",
+                    help="under --random, spend this share (0..1) of the N points on the hypercube "
+                         "edges: all 2^K corners, then points with 2-4 knobs snapped to a bound and "
+                         "the rest uniform. Default 0 (uniform only, plus the anchors). The total "
+                         "stays N.")
     ap.add_argument("--max-crest", type=float, default=50.0,
                     help="fail (exclude) any combination whose output crest factor "
                          "(peak/RMS) exceeds this — catches numerical divergence that "
@@ -3472,7 +3504,8 @@ def main():
                 ap.error(f"--bounds must be KNOB=lo,hi (got: {b!r})")
             bounds[kname] = (float(parts[0]), float(parts[1]))
         combos = random_combinations(knobs, args.random, args.seed,
-                                    bounds=bounds, anchors=not args.no_anchors)
+                                    bounds=bounds, anchors=not args.no_anchors,
+                                    edge_fraction=args.edge_fraction)
     else:
         global_vals = [float(v) for v in args.values.split(",")] if args.values else [0.1, 0.3, 0.5, 0.7]
         values_per_knob = {k: global_vals for k in knobs}
@@ -3833,7 +3866,8 @@ def main():
         # combos come from random_combinations(); "sampling" records what was actually done.
         **({"values": args.values or "0.1,0.3,0.5,0.7"} if not args.random else {}),
         "sampling": ({"mode": "random", "n": args.random, "seed": args.seed,
-                      "anchors": not args.no_anchors, "bounds": knob_bounds}
+                      "anchors": not args.no_anchors, "bounds": knob_bounds,
+                      **({"edge_fraction": args.edge_fraction} if args.edge_fraction else {})}
                      if args.random else {"mode": "grid", "values": args.values or "0.1,0.3,0.5,0.7"}),
         "workers": args.workers,
         "gear_make": args.gear_make or circuit_label,

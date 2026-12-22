@@ -1392,3 +1392,34 @@ def test_acm_stats_carry_the_render_cost(tmp_path):
     m = tmp_path / "m.json"; m.write_text(json.dumps({"solves": 10, "wall_seconds": 12.5, "realtime_factor": 4.0}))
     st = g._acm_stats(m)
     assert st["wall_seconds"] == 12.5 and st["realtime_factor"] == 4.0
+
+
+# --------------------------------------------------------------------------- random_combinations: edge_fraction
+
+_EK = ["a", "b", "c", "d", "e", "f"]
+_EB = {k: (0.1, 1.0) for k in _EK}
+
+
+def _on_bound(c):
+    return sum(1 for k in _EK if c[k] in (0.1, 1.0))
+
+
+def test_edge_fraction_zero_is_the_old_sampler():
+    old = g.random_combinations(_EK, 400, seed=7, bounds=_EB, anchors=True)
+    assert g.random_combinations(_EK, 400, seed=7, bounds=_EB, anchors=True, edge_fraction=0.0) == old
+
+
+def test_edge_fraction_keeps_the_total_and_adds_every_corner_and_multi_knob_edges():
+    c = g.random_combinations(_EK, 1800, seed=65, bounds=_EB, anchors=True, edge_fraction=0.17)
+    assert len(c) == 1800
+    corners = {tuple(x[k] for k in _EK) for x in c if _on_bound(x) == 6}
+    assert len(corners) == 64                       # all 2^6 corners
+    assert sum(1 for x in c if 2 <= _on_bound(x) <= 4) > 150    # the multi-knob edge points
+    assert all(0.1 <= x[k] <= 1.0 for x in c for k in _EK)       # bounds respected
+
+
+def test_edge_fraction_is_deterministic_and_rejects_nonsense():
+    a = g.random_combinations(_EK, 500, seed=3, bounds=_EB, edge_fraction=0.3)
+    assert a == g.random_combinations(_EK, 500, seed=3, bounds=_EB, edge_fraction=0.3)
+    with pytest.raises(ValueError):
+        g.random_combinations(_EK, 500, seed=3, bounds=_EB, edge_fraction=1.5)
