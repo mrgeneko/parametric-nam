@@ -100,6 +100,21 @@ class TestTransientPeakFromRecipe:
             json.dumps({"args": {"sweep_peak": 0.42, "realistic_peak": 0.99}}))
         assert _transient_peak_from_recipe(wav) == pytest.approx(0.42)
 
+    def test_gated_burst_and_loud_excerpt_peaks_count_as_hard_attacks(self, tmp_path):
+        """Hard-gated bursts and boosted real attacks are the sharp-attack content the check exists to see; a recipe
+        whose gated bursts reach 3 V attacks to 3 V even though its sweep peaks at 1.95 V (Joyo, 2026-12)."""
+        wav = tmp_path / "input.wav"
+        wav.with_suffix(".recipe.json").write_text(json.dumps({"args": {
+            "sweep_peak": 1.95, "synth_burst_peaks": None,
+            "gated_burst_peaks": [0.75, 1.5, 2.25, 3.0], "loud_excerpt_peaks": [2.0]}}))
+        assert _transient_peak_from_recipe(wav) == pytest.approx(3.0)
+
+    def test_chirp_levels_alone_do_not_count_as_attacks(self, tmp_path):
+        wav = tmp_path / "input.wav"
+        wav.with_suffix(".recipe.json").write_text(json.dumps({"args": {
+            "sweep_peak": 1.95, "chirp_levels": [0.75, 1.5, 2.25, 3.0]}}))
+        assert _transient_peak_from_recipe(wav) == pytest.approx(1.95)
+
     def test_malformed_json_returns_none_not_a_crash(self, tmp_path):
         wav = tmp_path / "input.wav"
         wav.with_suffix(".recipe.json").write_text("{not json")

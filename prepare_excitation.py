@@ -920,6 +920,16 @@ def build_parser():
                          "stable response to one. Default off, preserving prior behaviour.")
     ap.add_argument("--synth-burst-dur", type=float, default=None,
                     help="passed through to build_excitation.py with --synth-burst-peaks")
+    ap.add_argument("--gated-burst-peaks", default=None,
+                    help="passed through to build_excitation.py: hard-gated tone bursts (full level from silence, no "
+                         "fade-in). 'auto' uses the derived --chirp-levels. See --no-attack-bursts for the default.")
+    ap.add_argument("--no-attack-bursts", action="store_true",
+                    help="do NOT add hard-attack bursts. By default, when --input-ceiling-v is given and neither "
+                         "--synth-burst-peaks nor --gated-burst-peaks is set, both are added at the derived chirp levels "
+                         "('auto'): chirps are smooth, so without bursts nothing in the file attacks hard above the sweep "
+                         "peak, and transient check refuses the corners whose onset is above it (Joyo American Sound "
+                         "2026-12: 31/141). Models trained that way have run away on sharp attacks (JCM900 2026-11, AC30b "
+                         "2026-12).")
     ap.add_argument("--excitation-lead-silence-s", type=float, default=3.0,
                      help="--lead-silence-s passed to build_excitation.py itself (distinct "
                           "from --lead-silence-s above, which is for the ngspice sweep probe)")
@@ -1033,6 +1043,19 @@ def main():
         else:
             print(f"input ceiling {args.input_ceiling_v:g} V is above the derived chirp peak ({chirp_max:.4g} V): no change")
     chirp_max *= ceiling_scale
+    linear_to_cap = []
+    if args.input_ceiling_v is not None:
+        # REPORTING ONLY: an onset above the ceiling means the corner stays below saturation for any input the
+        # plugin can deliver. It is not a measured clipping level, so say so and show the worst one that does clip.
+        linear_to_cap = sorted(r["corner"] for r in rows
+                               if r.get("onset_v") is not None and r["onset_v"] > args.input_ceiling_v)
+        clipping = [r["onset_v"] for r in rows if r.get("onset_v") is not None and r["onset_v"] <= args.input_ceiling_v]
+        if linear_to_cap:
+            print(f"linear to the {args.input_ceiling_v:g} V cap: {len(linear_to_cap)} of {len(rows)} corner(s) have no "
+                  f"saturation onset below it (their onsets above are search-range values, not clipping levels); worst "
+                  f"onset among the corners that DO clip: "
+                  f"{max(clipping):.4g} V" if clipping else
+                  f"linear to the {args.input_ceiling_v:g} V cap: all {len(rows)} corners")
     fracs = [float(f) for f in args.chirp_level_fracs.split(",") if f.strip()]
     chirp_levels = [round(chirp_max * f, 4) for f in fracs]
     sweep_peak = round(worst * args.sweep_peak_frac * ceiling_scale, 4)
@@ -1040,6 +1063,11 @@ def main():
     # EXACTLY at the measured worst is too tight to survive a re-measurement.
     print(f"derived: chirp_levels={chirp_levels}  sweep_peak={sweep_peak}  "
           f"(margin={args.margin}x onset)")
+
+    if (args.input_ceiling_v is not None and not args.no_attack_bursts
+            and not args.synth_burst_peaks and not args.gated_burst_peaks):
+        args.synth_burst_peaks = args.gated_burst_peaks = "auto"
+        print("hard-attack bursts: synth and gated bursts added at the chirp levels (--no-attack-bursts to omit)")
 
     build_script = HERE / "build_excitation.py"
     cmd = [sys.executable, str(build_script),
@@ -1063,6 +1091,10 @@ def main():
         cmd += ["--synth-burst-peaks", peaks]
         if args.synth_burst_dur is not None:
             cmd += ["--synth-burst-dur", str(args.synth_burst_dur)]
+    if args.gated_burst_peaks:
+        gpeaks = (",".join(str(p) for p in chirp_levels)
+                  if args.gated_burst_peaks == "auto" else args.gated_burst_peaks)
+        cmd += ["--gated-burst-peaks", gpeaks]
     print("running:", " ".join(cmd))
     subprocess.run(cmd, check=True)
 
@@ -1104,6 +1136,7 @@ def main():
                 "chirp_margin": args.margin,
                 "input_ceiling_v": args.input_ceiling_v,
                 "ceiling_scale": round(ceiling_scale, 6),
+                "linear_to_cap_corners": linear_to_cap,
                 "peak_max_v": args.peak_max_v,
                 "onsets_v": {r["corner"]: (None if r["onset_v"] is None else round(float(r["onset_v"]), 4))
                              for r in rows},

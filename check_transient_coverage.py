@@ -302,7 +302,7 @@ def _transient_peak_from_recipe(input_wav: Path) -> "float | None":
         # see build_excitation.py's docstring); "realistic_peak" is read as a fallback so a
         # recipe.json written before that rename still works.
         peaks = [float(args["sweep_peak"] if "sweep_peak" in args else args["realistic_peak"])]
-        for key in ("synth_burst_peaks", "noise_burst_peak"):
+        for key in ("synth_burst_peaks", "noise_burst_peak", "gated_burst_peaks", "loud_excerpt_peaks"):
             val = args.get(key)
             if isinstance(val, (list, tuple)):
                 peaks += [float(v) for v in val]
