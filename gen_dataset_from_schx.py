@@ -132,6 +132,10 @@ DEFAULT_ACM_TRANSIENT_PEAK_V = 3.0
 # (_acm_prepared_state_usable) rather than guessed from the file.
 ACM_LEAD_IN_S = 6.0
 ACM_LEAD_IN_PREPARED_S = 0.5
+# --oversample auto decides on the settings the dataset will contain, not on its single worst corner (see choose_oversample)
+OVERSAMPLE_SAMPLE_N = 8        # settings drawn evenly from the combinations, beside the knob extremes
+OVERSAMPLE_UPPER_MULT = 3.0    # the sampled settings' 90th percentile may be this many times the target
+OVERSAMPLE_CORNER_MULT = 10.0  # the worst knob-extreme setting may be this many times the target (a guard against a stiff corner)
 ACM_AUTO_LADDER = (1, 2, 3, 4, 6, 8, 16)   # --oversample auto tries these, cheapest first, against a 32x reference
 ACM_EMITTED_LIB = None   # --acm-emitted-lib (default $ACM_EMITTED_LIB): emitted solver tables for acm_run, used where a circuit has one (see render_backends.acm_emitted_args)
 ACM_STEPS = {}   # --backend acm: circuit parameter name -> (N positions, grid already holds indices), for knobs marked --steps. acm_run takes a switch's position INDEX (0..N-1) as its value, not a 0..1 fraction
@@ -2302,7 +2306,8 @@ def choose_oversample(schx: str, knobs: list, combos: list, input_wav: Path,
                       target: float, probe_s: float = 8.0, n_windows: int = 4,
                       iterations: int = 256, ref_os: int = 32,
                       backend: str = "livespice", ng: dict = None,
-                      workers: int = None) -> int:
+                      workers: int = None, rule: str = "typical",
+                      sample_n: int = OVERSAMPLE_SAMPLE_N) -> int:
     """MEASURE the oversample this circuit needs. Do not guess it.
 
     oversample is a DISCRETISATION choice, and it has an error: BDF2's truncation, the gap between
@@ -2335,6 +2340,19 @@ def choose_oversample(schx: str, knobs: list, combos: list, input_wav: Path,
     open quiet); probing only the worst window overstates it. Windows are rendered SEPARATELY and
     never spliced -- a concatenation would manufacture step discontinuities that are not in the
     signal, and the probe would then be measuring its own splice.
+
+    WHAT IS COMPARED WITH THE TARGET (rule="typical", the default). Not the single worst setting: the
+    knob extremes are the hardest settings the circuit has, but the dataset is mostly interior settings, and the
+    model is fitted and scored on those. Measured on the Hot Cat 30 (3x against 6x, 100 of the 1800
+    combinations): median 5.3e-4, 90th percentile 8.5e-4, worst 2.2e-3, while the all-knobs-at-max corner read
+    5e-3 at 3x against the 32x reference. Choosing on that corner picked 6x, twice the render time, for an
+    error about a tenth of what the model reaches. So three conditions must all hold:
+      - the MEDIAN over `sample_n` settings drawn evenly from the combinations is within the target;
+      - their 90th percentile is within OVERSAMPLE_UPPER_MULT x the target;
+      - the worst knob-extreme setting is within OVERSAMPLE_CORNER_MULT x the target (a guard: a stiff
+        corner that is far off is not hidden by a good median).
+    rule="worst" restores the old comparison (the single worst setting within the target).
+    With fewer than three distinct sampled settings (a tiny grid) the old comparison is used.
 
     Returns the chosen oversample. WARNS if the error does not fall ~4x per doubling as O(h^2)
     demands: that circuit is not smooth, and oversampling will not fix its dataset.
@@ -2377,6 +2395,15 @@ def choose_oversample(schx: str, knobs: list, combos: list, input_wav: Path,
         key = tuple(sorted(p.items()))
         if key not in seen:
             seen.add(key); uniq.append(p)
+    corner_keys = {tuple(sorted(p.items())) for p in uniq}
+    sampled_keys = []
+    if rule == "typical" and sample_n > 0 and combos:
+        for i in range(sample_n):                       # evenly spaced through the list: deterministic, and the list is random or a grid walk
+            p = combos[min(len(combos) - 1, int((i + 0.5) * len(combos) / sample_n))]
+            key = tuple(sorted(p.items()))
+            if key not in seen:
+                seen.add(key); uniq.append(p); sampled_keys.append(key)
+    typical_rule = len(sampled_keys) >= 3
 
     # This is a probe, not a render, so it has to be SHORT -- but which part you probe decides the
     # answer, and both obvious choices are wrong:
@@ -2413,7 +2440,7 @@ def choose_oversample(schx: str, knobs: list, combos: list, input_wav: Path,
         starts = [int((i + 0.5) * span / n_windows) for i in range(n_windows)]
 
     print(f"\n  Choosing oversample (target truncation ESR <= {target:.0e}, "
-          f"{len(uniq)} knob settings, {len(starts)} x {win / sr:.1f}s windows "
+          f"{len(uniq)} knob settings ({len(sampled_keys)} sampled from the combinations, rule={'typical' if typical_rule else 'worst'}), {len(starts)} x {win / sr:.1f}s windows "
           f"spanning {total / sr:.0f}s):", file=sys.stderr)
 
     with tempfile.TemporaryDirectory() as td:
@@ -2574,6 +2601,7 @@ def choose_oversample(schx: str, knobs: list, combos: list, input_wav: Path,
             # "all knobs at max" is not reliably the stiff one, so we probed both ends of each.
             worst, worst_at = 0.0, None
             unmeasured = 0
+            per_setting = {}
             for p in uniq:
                 num = den = 0.0
                 for clip in clips:
@@ -2590,6 +2618,8 @@ def choose_oversample(schx: str, knobs: list, combos: list, input_wav: Path,
                     den += float(np.sum(b[sk:m] ** 2))
                 if any(render(c, p, os_) is None or render(c, p, ref_os) is None for c in clips):
                     unmeasured += 1
+                if den > 0:
+                    per_setting[tuple(sorted(p.items()))] = num / den
                 if den > 0 and num / den >= worst:
                     worst, worst_at = num / den, p
 
@@ -2614,11 +2644,22 @@ def choose_oversample(schx: str, knobs: list, combos: list, input_wav: Path,
             note = f"   (falling {ratio:.1f}x per doubling)" if ratio else ""
             at = ("  at " + ", ".join(f"{k}={v:g}" for k, v in sorted(worst_at.items()))) \
                  if worst_at else ""
-            print(f"    oversample={os_:<3} truncation {worst:.2e}{note}{at}", file=sys.stderr)
+            samp = [per_setting[k] for k in sampled_keys if k in per_setting]
+            corn = [per_setting[k] for k in corner_keys if k in per_setting]
+            if typical_rule and len(samp) >= 3 and corn:
+                med, hi, cw = float(np.median(samp)), float(np.percentile(samp, 90)), max(corn)
+                meets = med <= target and hi <= OVERSAMPLE_UPPER_MULT * target and cw <= OVERSAMPLE_CORNER_MULT * target
+                print(f"    oversample={os_:<3} truncation: median {med:.2e}, 90th pct {hi:.2e} (of {len(samp)} sampled settings); "
+                      f"worst knob extreme {cw:.2e}{note}{at}", file=sys.stderr)
+                verdict = (f"median {med:.2e} <= {target:.0e}, 90th pct {hi:.2e} <= {OVERSAMPLE_UPPER_MULT:g}x, "
+                           f"worst extreme {cw:.2e} <= {OVERSAMPLE_CORNER_MULT:g}x target")
+            else:
+                meets = worst <= target
+                print(f"    oversample={os_:<3} truncation {worst:.2e}{note}{at}", file=sys.stderr)
+                verdict = f"truncation {worst:.2e} <= target {target:.0e}"
 
-            if worst <= target:
-                print(f"    -> oversample={os_} (truncation {worst:.2e} <= target {target:.0e})",
-                      file=sys.stderr)
+            if meets:
+                print(f"    -> oversample={os_} ({verdict})", file=sys.stderr)
                 return os_
 
             # O(h^2) demands ~4x per doubling. Much less and the circuit is not smooth: oversampling
@@ -3301,6 +3342,10 @@ def main():
                          "with --backend acm the ladder is 1/2/3/4/6/8/16). "
                          "Rule of thumb: ~10x BELOW the model ESR you are chasing, so the target is "
                          "not the limiting factor. A model cannot be more right than its target.")
+    ap.add_argument("--oversample-rule", choices=["typical", "worst"], default="typical",
+                    help="With --oversample auto: what is compared with the target. 'typical' (default): the median of settings sampled "
+                         "from the combinations, their 90th percentile within 3x, and the worst knob extreme within 10x. 'worst': the "
+                         "single worst setting, which is pessimistic for the dataset the model is fitted on (the old rule).")
     ap.add_argument("--timeout-mult", type=float, default=1.0,
                     help="Scale the auto-computed per-combination timeout (default 1.0 = unscaled, "
                          "e.g. 100s audio at oversample 8 -> 4000s). The timeout is not there because "
@@ -3571,7 +3616,7 @@ def main():
             args.oversample = choose_oversample(
                 schx, knobs, combos, in_wav, param_map, args.fixed_params,
                 args.speaker, args.trunc_target, backend=args.backend,
-                workers=args.workers)
+                workers=args.workers, rule=args.oversample_rule)
             _auto_os = False
         else:
             # ngspice needs `ng` (netlist + filesource + convergence settings), which is not built
@@ -3782,7 +3827,7 @@ def main():
             args.oversample = choose_oversample(
                 schx, knobs, combos, in_wav, param_map, args.fixed_params,
                 args.speaker, args.trunc_target, backend="ngspice", ng=ng,
-                workers=args.workers)
+                workers=args.workers, rule=args.oversample_rule)
             ng["oversample"] = args.oversample
             timeout_s = max(600, int(audio_frames / sr * 120 * max(1, args.oversample / 2) * args.timeout_mult))
 

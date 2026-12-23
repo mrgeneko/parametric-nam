@@ -109,6 +109,16 @@ preamp from 3x to 4x, the ENGL from 4x to 8x. Two files have no robust cell at 1
 starts at the top measured rate. The retry ladder after a failed render still doubles from the chosen rate (a start of 1, 3
 or 6 gives 1/2/4/8/16/32, 3/6/12/24/32 or 6/12/24/32).
 
+**What is compared with the target (changed 2026-12-23).** Not the single worst setting. The probe renders the knob
+extremes (both ends of every knob, all-max, all-min) and, since 2026-12-23, also 8 settings drawn evenly from the
+dataset's own combinations. A rate is accepted when the **median** of the sampled settings is within `trunc-target`, their
+**90th percentile** is within 3x the target, and the **worst knob extreme** is within 10x the target (a guard against a stiff corner
+that a good median would hide). The old rule (the worst of all of them within the target) is `--oversample-rule worst`.
+Why: on the Hot Cat 30 the all-knobs-at-max corner read 5e-3 at 3x against the 32x reference, so the old rule chose 6x, but
+100 of its 1800 combinations rendered at both 3x and 6x differed by a median ESR of 5.3e-4 (90th percentile 8.5e-4, worst 2.2e-3), a tenth of
+the ESR the model reaches; the 6x render would have cost twice as long for no gain the model could use. The extra settings cost
+about 8 more 32x reference renders per window set, which is the expensive part of the probe.
+
 For this backend the probe uses at least 16 windows of 2 s (32 s in all): a calibrated excitation's error sits in its loud, swept
 passages, and 4 windows missed it (on a combo amp with its sized excitation the probe read 5e-4 at 1x from 4 windows and 1.5e-2 from 8 or more,
 and the full dataset showed 1.9e-2: the pick went from 1x to 2x).

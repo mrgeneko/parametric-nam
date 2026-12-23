@@ -1237,6 +1237,51 @@ def test_choose_oversample_acm_walks_the_ladder_and_stops_at_the_first_that_meet
     assert 32 in rendered and 4 not in rendered and 6 not in rendered   # the reference, then nothing past the pick
 
 
+def _choose_with_error_by_knob(tmp_path, monkeypatch, err_of, rule="typical", target=1e-3):
+    """choose_oversample (acm) where the truncation ESR of a setting is err_of(knob value, oversample)."""
+    import numpy as np, soundfile as sf
+    sr = 48000
+    x = (0.3 * np.sin(2 * np.pi * 220 * np.arange(sr * 12) / sr)).astype("float32")
+    wav = tmp_path / "in.wav"; sf.write(wav, x, sr, subtype="FLOAT")
+
+    def fake_run(args, **kw):
+        o = int(args[args.index("--os") + 1])
+        v = float([a for a in args if a.startswith("K=")][0][2:])
+        sig = np.asarray(x[: sr * 2], dtype="float64")
+        sf.write(args[3], (sig * (1.0 + err_of(v, o) ** 0.5)).astype("float32"), sr, subtype="FLOAT")
+
+        class R:
+            returncode = 0; stderr = ""
+        return R()
+
+    monkeypatch.setattr(g.subprocess, "run", fake_run)
+    monkeypatch.setattr(g, "ACM_RUN", tmp_path / "acm_run")
+    combos = [{"K": round(0.1 + 0.9 * i / 39, 4)} for i in range(40)]      # K from 0.1 to 1.0
+    return g.choose_oversample(str(tmp_path / "a.schx"), ["K"], combos, wav, {"K": "K"}, None, None, target,
+                               probe_s=2.0, n_windows=1, backend="acm", workers=2, rule=rule)
+
+
+_ERR_BY_OS = {1: 8e-2, 2: 2e-2, 3: 5e-3, 4: 2e-3, 6: 7e-4, 8: 2e-4, 16: 1e-5, 32: 0.0}
+
+
+def test_choose_oversample_judges_typical_settings_not_the_single_worst_corner(tmp_path, monkeypatch):
+    # the knob maximum is 10x harder than the interior (a stiff corner), as on the Hot Cat: the old rule needs 6x, the dataset needs 3x
+    def err(v, o):
+        e = _ERR_BY_OS[o] / 10.0
+        return e * 10.0 if v >= 0.99 else e
+    assert _choose_with_error_by_knob(tmp_path, monkeypatch, err, rule="worst") == 6
+    assert _choose_with_error_by_knob(tmp_path, monkeypatch, err, rule="typical") == 3   # median 5e-4, extreme 5e-3 <= 10 x target
+
+
+def test_choose_oversample_a_corner_far_beyond_the_target_still_forces_a_finer_rate(tmp_path, monkeypatch):
+    # the interior is fine at 3x (5e-4), but the knob maximum is 100x worse: 5e-2 at 3x and 2e-2 at 4x are past 10 x target, 7e-3 at 6x is not
+    def err(v, o):
+        e = _ERR_BY_OS[o] / 10.0
+        return e * 100.0 if v >= 0.99 else e
+    got = _choose_with_error_by_knob(tmp_path, monkeypatch, err, rule="typical")
+    assert got == 6
+
+
 # --- acm verdict derived from <stem>.acmod -------------------------------------------------
 
 def _v2_of(flat):
