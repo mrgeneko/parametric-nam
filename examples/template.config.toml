@@ -9,10 +9,11 @@
 
 schx       = "path/to/your-circuit.schx"   # a LiveSPICE circuit, yours or one you have the rights to use
 
-input      = "examples/T3K-sweep-v3.wav"   # NOT bundled -- download it first, see README
-                                       # sweep/DI. A good one covers the top of the band
-                                       # (real playing alone rarely does) and includes real
-                                       # transient attacks, not just steady tones.
+input      = "my_device_excitation.wav"   # an EXCITATION built by prepare_excitation.py (scaffold_config.py --all-in-one
+                                       # writes it). The pipeline refuses a raw sweep or DI with no .recipe.json beside
+                                       # it. The base signal it wraps defaults to make_training_signal.py's synthetic
+                                       # file (examples/synthetic-sweep.wav, written on first use); any sweep or DI
+                                       # that covers the top of the band and has real transient attacks works too.
 backend    = "livespice"
 
 # The training recipe: run_pipeline.RECIPES["2026-12"] fills every setting this file leaves out -- lr 1e-3 decaying to

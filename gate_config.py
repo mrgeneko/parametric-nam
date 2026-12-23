@@ -4,7 +4,7 @@ fingerprinted sidecar recording that the gate passed for THIS circuit, grid and 
 
 Run after scaffold_config.py and before run_pipeline.py / distribute_pull.py:
 
-    python gate_config.py --config device.config.toml [--sweep-file T3K-sweep-v3.wav]
+    python gate_config.py --config device.config.toml [--sweep-file examples/synthetic-sweep.wav]
 
 Design: docs/config-gate-proposal.md. This is a thin sequencer. It shells out to the four
 tools the same way run_pipeline.py does and adds only ordering, the sidecar, and the

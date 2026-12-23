@@ -36,12 +36,12 @@ hand-picked rather than measured at all.
 Usage:
   livespice: python prepare_excitation.py --backend livespice \\
       --config ~/work/parametric-nam-models/pedals/DEVICE/config.toml \\
-      --sweep-file examples/T3K-sweep-v3.wav --output ~/work/tmp/DEVICE_excitation.wav
+      --sweep-file examples/synthetic-sweep.wav --output ~/work/tmp/DEVICE_excitation.wav
 
   ngspice:   python prepare_excitation.py --backend ngspice-deck \\
       --pedal-dir ~/work/parametric-devices/pedals --module gen_ocd_ngspice \\
       --range "Gain=0.1,0.5,0.9" --range "Tone=0.2,0.5,0.8" --fixed-params "Volume=1.0" \\
-      --sweep-file ~/Downloads/T3K-sweep-v3.wav \\
+      --sweep-file examples/synthetic-sweep.wav \\
       --output ~/work/tmp/ocd_excitation.wav
 """
 import argparse

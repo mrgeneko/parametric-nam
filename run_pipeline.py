@@ -22,7 +22,7 @@ Example — full boutique dual-channel amp clean pipeline:
         --range clean_master=0.1,0.3,0.5,0.7,0.9 \\
         --fixed-params "Rock=0" \\
         --speaker S1 \\
-        --input examples/T3K-sweep-v3.wav \\
+        --input my_device_excitation.wav \\
         --mmap --epochs 200
 """
 

@@ -228,13 +228,13 @@ def main():
                          "attack does, across the whole spectrum at once, at a level the "
                          "chirp-tail alone doesn't guarantee (see check_transient_coverage.py's "
                          "docstring -- this is the same gap that under-covered the tweed-style "
-                         "amp originally). T3K-sweep-v3 has exactly this built in already (a "
-                         "3-step discrete noise staircase plus a continuous swell, found by "
-                         "scanning for high spectral-flatness windows) -- reusing it beats "
-                         "synthesizing a new one from scratch.")
+                         "amp originally). prepare_excitation.py now adds make_noise_staircase.py's "
+                         "14 s white-noise staircase by default; use this option to supply your "
+                         "own source (a recorded sweep with a noise section, e.g. 12.0,17.0 of one "
+                         "that has it).")
     ap.add_argument("--noise-burst-window", default=None, metavar="START,END",
-                    help="seconds into --noise-burst-src to extract (e.g. '12.0,17.0' for "
-                         "T3K-sweep-v3's own noise staircase). Required if --noise-burst-src "
+                    help="seconds into --noise-burst-src to extract (e.g. '0,14' for "
+                         "make_noise_staircase.py's file). Required if --noise-burst-src "
                          "or a --noise-burst-peak is given.")
     ap.add_argument("--noise-burst-peak", type=float, default=None,
                     help="peak (V) to rescale the extracted noise-burst window to -- scales the "
@@ -246,8 +246,7 @@ def main():
     ap.add_argument("--synth-burst-peaks", default=None,
                     help="comma list of synthesized transient-burst peak amplitudes (V) -- a "
                          "deterministic, license-free alternative to --noise-burst-* (which "
-                         "depends on a restricted third-party source, e.g. T3K-sweep-v3's own "
-                         "noise staircase, and only ever tests ONE level). Inserts one burst "
+                         "depends on a recorded source, and only ever tests ONE level). Inserts one burst "
                          "per level: broadband (20Hz-16kHz), instant "
                          "attack, exponential decay -- crest factor ~8.5 (see "
                          "--synth-burst-decay-tau), matching a real hard pick-attack -- so "
