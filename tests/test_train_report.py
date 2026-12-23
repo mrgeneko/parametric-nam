@@ -118,3 +118,22 @@ def test_only_the_last_run_in_an_appended_log_is_reported(tmp_path):
     assert label == "OK" and "FAIL" not in text
     log.write_text(GOOD.format(ckpt=tmp_path / "none") + "\n" + old)
     assert build(log)[1] == "HOLD"
+
+
+def test_a_scan_that_produced_no_result_is_a_review_not_ok(tmp_path):
+    log = tmp_path / "t.log"
+    log.write_text("\n".join([
+        "[10:00:00] CMD: /x/pnam-train --dataset /d --output /o",
+        "[10:00:01] Runaway scan at the training peak (0.3 V):",
+        "[10:00:02] Traceback (most recent call last):",
+        "[10:00:02] soundfile.LibsndfileError: Error opening 'reference.wav'",
+    ]))
+    r = parse_log(log.read_text())
+    label, why = verdict(r, expect_gate=False)
+    assert label == "REVIEW" and any("crashed" in w for w in why)
+
+
+def test_a_scan_still_running_is_reported_as_not_finished_not_as_a_crash():
+    r = parse_log("\n".join(["[10:00:01] Runaway scan at 1.5x the training peak (4.5 V):", "[10:00:09]     73/736 corner-batches done"]))
+    label, why = verdict(r, expect_gate=False)
+    assert label == "REVIEW" and any("still running" in w for w in why) and not any("crashed" in w for w in why)

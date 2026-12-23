@@ -98,9 +98,11 @@ def parse_log(text):
             r["checkpoint_dir"] = m.group(1)
         m = SCAN_HEAD.match(s)
         if m and "clean." not in s and "FLAGGED" not in s:
-            scan = {"where": m.group(1), "clean": None, "flagged": 0, "peaks": []}
+            scan = {"where": m.group(1), "clean": None, "flagged": 0, "peaks": [], "crashed": False}
             r["scans"].append(scan)
         elif scan is not None:
+            if "Traceback (most recent call last)" in s:
+                scan["crashed"] = True
             if "all tiers clean" in s:
                 scan["clean"] = True
             elif (m := SCAN_FLAGGED.search(s)):
@@ -127,6 +129,10 @@ def verdict(r, expect_gate=True):
         if sc["clean"] is False:
             worst = max((p for p, _ in sc["peaks"]), default=None)
             review.append(f"runaway scan {sc['where']}: {sc['flagged']} flagged window(s)" + (f", worst peak {worst:.4g}" if worst else ""))
+    for sc in r["scans"]:
+        if sc["clean"] is None and not sc["flagged"]:
+            review.append(f"runaway scan {sc['where']}: " + ("crashed before giving a result, so nothing was checked" if sc.get("crashed")
+                          else "no result yet (still running, or the log ends here), so nothing was checked"))
     if r["no_recipe_floor"]:
         review.append(f"the scans found no excitation recipe beside the .nam and assumed a {r['no_recipe_floor']} Hz sweep floor")
     if hold:
