@@ -842,6 +842,11 @@ else
     echo "    To publish regardless, re-run with --skip-stability." >&2
     exit 1
   fi
+  # PASS needs the scan's own clean line: a scan that crashed prints neither a flag count nor "clean", and that is "could not run".
+  if ! grep -q "all tiers clean" "$SCAN_OUT"; then
+    echo "==> STABILITY GATE could not run -- the scan ended without a verdict (see the output above)." >&2
+    exit 1
+  fi
   echo "==> stability gate PASSED -- clean on every trained combination"
   STABILITY_NOTE="scanned clean against $(basename "$STABILITY_REF") on every trained combination"
 fi
@@ -878,7 +883,11 @@ else
   case "$strict_rc" in
     0) echo "==> strict gate PASSED -- every trained corner, both clips, limiter off"
        STRICT_NOTE="strict gate passed (limiter off, both reference clips, every trained corner)" ;;
-    1) echo "==> STRICT GATE FAILED: raw output exceeds 1.0 at a trained combination with the" >&2
+    1) if ! grep -q "STRICT GATE: FAIL" "$STRICT_OUT"; then
+         echo "==> STRICT GATE could not run (exit 1, no verdict line) -- see the output above." >&2
+         exit 1
+       fi
+       echo "==> STRICT GATE FAILED: raw output exceeds 1.0 at a trained combination with the" >&2
        echo "    limiter off. A model that needs the limiter to pass has failed (release criterion)." >&2
        echo "    To publish regardless, re-run with --skip-stability." >&2
        exit 1 ;;
