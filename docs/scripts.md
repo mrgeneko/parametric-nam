@@ -1605,3 +1605,46 @@ off the saturation sweeps it already renders at every corner, so they cost no ex
 `gen_dataset_from_schx.py` adds a post-render check: any combination whose RMS is 25 dB or more below the median combination
 is listed with its knob values (the per-knob-value medians above it hide a lone quiet combination).
 
+
+## `job.py` — named background jobs you can wait for and stop as a whole tree
+
+```bash
+python job.py start joyo-train --cwd ~/work/pnam -- python run_pipeline.py --config c.toml ...
+python job.py status joyo-train      # running / exit 0 / exit 2 / lost, elapsed time, the last log lines
+python job.py wait joyo-train        # blocks; exits with the job's own exit code (124 on --timeout, 125 if lost or unknown)
+python job.py stop joyo-train        # SIGTERM to the process group, SIGKILL after --grace (10 s), then checks none are left
+python job.py list
+```
+
+State lives in `--dir` (default `$PNAM_JOB_DIR`, else `~/.cache/parametric-nam/jobs`): `<name>.log` (stdout and stderr),
+`<name>.json` (command, cwd, host, pids) and `<name>.done` (first line `exit N`, a signal death is 128+signal; a second
+line says it was stopped by `job.py stop`). The command runs in its own session under a small supervisor that is not in
+the job's process group, so stopping the group cannot stop the marker from being written, and the job's children (a
+generator's render workers) go with it. A job whose supervisor died without a marker (a reboot, `kill -9`) reports `lost`.
+`--on-done CMD` runs CMD in a shell at the end, with `JOB_NAME`, `JOB_EXIT` and `JOB_LOG` in its environment.
+
+It replaces the hand-written `go.sh` plus `X.done` plus `ps | grep` pattern. Over ssh, call it with `python3` directly
+(the remote shell may be zsh): `ssh HOST 'python3 ~/work/parametric-nam/job.py wait NAME'` is the whole of a Monitor loop.
+POSIX only.
+
+## `train_report.py` — read this before a training run is called done
+
+```bash
+python train_report.py RUN/train.log [--csv-dir RUN/checkpoints] [--top 10]   # exit 0 OK, 1 REVIEW, 2 HOLD
+```
+
+Summarises a finished `pnam-train` run from its log, **export gate first**: each scored best's per-combination median, max
+and the number of combinations beyond the gate; then the stop reason, the exported epoch, the guard summary, the
+per-combination ESR (median, p90, p99, max, and the worst settings grouped by knob values, from `per_combo_esr_*.csv`),
+the runaway scans after training and the parameter-sensitivity check. The verdict:
+
+- **HOLD**: no export-gate lines in the log, no best passes the gate, or a knob does nothing. The Orange FAC3 run
+  exported with three combinations beyond the gate (per-combination ESR 6196, 600, 386), was reported finished, passed the
+  scans and the level gate, and failed only at the release strict gate hours later.
+- **REVIEW**: a runaway scan flagged windows, or the scans found no excitation recipe beside the `.nam` and assumed a 40 Hz
+  sweep floor.
+- **OK**: none of those. It says only that the training result is sound enough to start the release gates.
+
+`run_pipeline.py` prints the report at the end of every training run, after the post-training scans, and writes it to
+`train_report.txt` next to the pipeline log. A `pipeline.log` is appended to, so only the log from its last `pnam-train`
+command is read.

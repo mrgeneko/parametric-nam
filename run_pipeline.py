@@ -1993,6 +1993,23 @@ def main():
                         log(f"FiLM-runaway scan {what}: clean.", fh)
 
         # ------------------------------------------------------------------
+        # Training report: the export gate, per-combination ESR and scan results, read BEFORE the run is called done
+        # (train_report.py's docstring has the Orange FAC3 story). Advisory: a failure to build it never stops the pipeline.
+        # ------------------------------------------------------------------
+        if not args.skip_train and log_path:
+            try:
+                import train_report
+                fh.flush()
+                _rep, _label = train_report.build(log_path)
+                section(f"Training report: {_label}", fh)
+                log(_rep, fh)
+                Path(log_path).with_name("train_report.txt").write_text(_rep + "\n")
+                if _label == "HOLD":
+                    log("TRAINING REPORT SAYS HOLD: do not start the release gates until the reasons above are understood.", fh)
+            except Exception as e:      # advisory
+                log(f"(training report not produced: {type(e).__name__}: {e})", fh)
+
+        # ------------------------------------------------------------------
         # Release folder (durable copy of models + provenance)
         # ------------------------------------------------------------------
         # Outside the `skip_train` gate so --stages release (or a plain re-run after training
