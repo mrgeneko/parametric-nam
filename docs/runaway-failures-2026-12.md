@@ -18,6 +18,11 @@ input is louder than anything it saw, or when a particular knob corner was under
 | AC30c (fine-tune of AC30b on a 3.0 V excitation, lr 1e-4) | unusable: loss 1e10-1e11 from epoch 1, 423 steps skipped, all 10 rollbacks gone by epoch 50, exported epoch-1 best with 33 combos beyond the export gate (max ESR 4.7e15) | the AC30b weights already explode on 3 V input |
 | Dumble retrain r2 (post-checks, added 2026-12-22) | level gate PASS (2.6 dB). At the 2.92 V training peak: 1 flagged window (3.99 V, vs 5 flagged up to 5.5e6 V for the original). At 4.38 V (1.5x): 10 flagged, worst 9.2e5 V, all Volume 0.55-1, Level 0.55-1, FETTrim 0.55-1 | above the training peak |
 | Orange (4 knobs, post-checks, added 2026-12-22) | **export gate FAILED at training time**: no recent best passed; epoch-796 best exported with 3 combinations beyond the gate (per-combination ESR 6196, 600 and 386, all at Treble ~1 with Bass/Volume low: Bass 0.1, Treble 1, Volume 0.1, Boost 0.1 and neighbours). Missed when the run was first reported, because the training log's gate lines were not read. Release: stability gate PASSED, strict gate FAILED (2 windows over 1.0 with the limiter off; worst 2.056 at Bass=Treble=Volume=Boost=1, where the real circuit's peak on the same clip is 0.63, so a fit error and not scaling). Level gate PASS (1.2 dB). At the 2.92 V training peak: clean (max 0.81 V). At 4.38 V (1.5x): 12 flagged, worst 1.3e5 V, mostly Treble=0.1, Volume=1 | above the training peak |
+| Orange retrain orangec (700 random, edge-fraction 0.2, attack bursts on, seed 66) | **clean**: export gate PASS (epoch 424, median 0.0141, max 0.0349); scans at 2.92 V and 4.38 V clean (max 0.79 / 0.81 vs median 0.61); release stability gate clean on all 713 trained combinations; level gate PASS. The old failing corner went from ESR 6196 to 0.029 | none |
+| Joyo (1860 rows, attack bursts on, no noise staircase) | export gate **FAILED**: 2 trained combinations at ESR 9.1e4 and 1.5e4 (Drive ~0.1, Voice ~0.7, Mids 0.1, Bass 0.1); median 0.0087 | a small interior pocket |
+| Joyo focused fine-tune ft1 (from the epoch-454 best, `--focus-combos` on the 2 rows + 6 neighbours, 10 %, lr 1e-4, 60 epochs) | export gate PASS (epoch 54, median 0.0087, max 0.10); the two rows went to 0.0115 and 0.0271. A watched combination flared to ESR 34 mid-run and recovered | none at export |
+| Dumble fine-tune with the noise staircase (from r2, 157 rows, lr 1e-4, 80 epochs) | export gate PASS; clip A fixed (peak 0.68), clip B still 5.4 at 2.92 V and runaway at 3.65 V; 78 steps skipped, mostly early | setting B at the top of the range |
+| Dumble r3, from scratch with the noise staircase (537 rows, r2's recipe, seed 67) | **clean**: export gate PASS (epoch 443, median 0.0248, max 0.0595), 0 rollbacks, 10 skips; clips A and B flat to 3.65 V (1.25x the training peak); guitar DI clean to +27.5 dB at all four worst corners (r2: +24 dB) | none found |
 | JCM900, 5150 | clean, or only small over-peaks (5150 full grid: 10-15x median, worst 9.6 V) | none serious |
 
 ## What the failures taught us
@@ -43,9 +48,31 @@ input is louder than anything it saw, or when a particular knob corner was under
    1.5x. Orange shows the same shape: clean at its peak, runaway at 1.5x. Treat 1.0x-peak-clean as the pass criterion
    and publish the usable input ceiling with the model.
 
+## What the 2026-12-22 retrains taught us
+
+8. **Put the failure mode in the excitation and train from scratch.** The Dumble r2 runaway was a steep broadband
+   edge (energy above 4 kHz) arriving at 1.5-2.2 V. The same recipe, trained from scratch with the 14 s white-noise
+   staircase in the excitation, produced a model that is clean on both failing clips at 1.25x the training peak, is
+   more accurate (median 0.025 vs 0.029), and never flagged a combination in training. The Orange retrain (attack
+   bursts, edge-fraction 0.2) shows the same thing: every check that failed on the first run passed. The staircase is
+   now on by default in `prepare_excitation.py`.
+9. **A fine-tune can teach a missing signal only partly.** The Dumble burst fine-tune fixed clip A and raised the DI
+   margin, but setting B still fails at the training peak. The starting model blew up on the new burst crops, the step
+   guard skipped those updates, and so it learned least from the crops it most needed.
+10. **A focused fine-tune does fix a small interior pocket.** The Joyo's two bad combinations (ESR 9e4 and 1.5e4) came
+    down to 0.01-0.03 in 60 epochs with `--focus-combos` at 10 %, with no loss elsewhere. Include the trained
+    neighbours in the focus list so the fix does not move the defect next door. The difference from 9: the Joyo had
+    already learned the signal; it misfitted two settings.
+11. **Bursts are necessary but not sufficient.** The Joyo trained with attack bursts and still grew a runaway pocket,
+    so the export gate remains the deciding check for every run, and a failing one is held.
+12. **Lesson 5 above is now qualified:** fine-tuning fails as a rescue for a missing excitation signal (AC30c, Dumble
+    ft1, the Dumble burst fine-tune) but works as a repair for a few misfitted settings (Joyo ft1).
+
 ## Process mistakes to avoid
 
 - Reporting the AC30b as ready to publish before the release gate had run.
+- Running `release_run.sh` on the ThinkCentre: `strict_gate.py` is single-threaded and took over 2 hours on the
+  Orange's 713 combinations. Run releases on the blackbox (faster cores) once its pipeline checkout is current.
 - Level-gate and scan configs without a `[knobs]` grid silently fall back to three settings or the min/max hypercube.
   Always pass a config with a `[knobs]` grid.
 - The Studio disk reached 100 % (101 MB free). A new job there failed with "No space left on device". Intermediate
