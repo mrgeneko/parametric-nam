@@ -67,6 +67,12 @@ input is louder than anything it saw, or when a particular knob corner was under
     so the export gate remains the deciding check for every run, and a failing one is held.
 12. **Lesson 5 above is now qualified:** fine-tuning fails as a rescue for a missing excitation signal (AC30c, Dumble
     ft1, the Dumble burst fine-tune) but works as a repair for a few misfitted settings (Joyo ft1).
+13. **A sustained low-frequency tone is its own signal (EVH 5150III Lead, 2026-12-23).** The 2026-12 recipe with no overrides
+    (bursts, noise staircase, 3 V cap) trained in 2 h and passed the export gate, yet the model oscillated at 14.65 V
+    (median 0.59 V) at 30-65 Hz at one Low=1.0, Mid=0.1, High=0.1 corner where the circuit gives 0.73 V for a 45 Hz tone at 3 V. The
+    chirps cross 30-80 Hz in milliseconds and the gated bursts start at 82.4 Hz, so nothing held a loud low tone. `prepare_excitation.py`
+    now adds sustained and gated 30-80 Hz tones at every chirp level by default (`--no-lf-tones` to omit). Whether that fixes the 5150
+    is being tested (retrain from scratch with a plateau floor: `plateau-arm-epoch`); do not read it as proven.
 
 ## Process mistakes to avoid
 

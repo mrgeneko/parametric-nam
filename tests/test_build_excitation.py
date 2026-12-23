@@ -11,7 +11,7 @@ See build_excitation.py.
 import numpy as np
 import pytest
 
-from build_excitation import SR, _fade, _log_sweep, _transient_burst
+from build_excitation import LF_TONE_FREQS, MID_TONE_FREQS, SR, _fade, _lf_tones, _log_sweep, _transient_burst
 
 
 class TestLogSweep:
@@ -106,3 +106,45 @@ def test_level_envelope_is_deterministic_bounded_and_visits_both_ends():
     assert not (be.level_envelope(n, -20.0, 3.5, 4.0, seed=8) == g1).all()
     # smooth: no step larger than a ramp sample
     assert np.abs(np.diff(db)).max() < 0.01
+
+
+class TestLfTones:
+    def test_one_sustained_tone_per_frequency_at_the_requested_peak(self):
+        y = _lf_tones(amp=2.0, freqs=LF_TONE_FREQS, dur_s=1.0, gap_s=0.05)
+        assert len(y) == len(LF_TONE_FREQS) * int(SR * 1.0) + len(LF_TONE_FREQS) * int(SR * 0.05)
+        assert np.abs(y).max() == pytest.approx(2.0, rel=2e-3)
+
+    def test_each_tone_sits_at_its_frequency(self):
+        n = int(SR * 1.0)
+        gap = int(SR * 0.05)
+        y = _lf_tones(1.0, (30.0, 65.0), 1.0, gap_s=0.05)
+        for i, f in enumerate((30.0, 65.0)):
+            seg = y[i * (n + gap): i * (n + gap) + n]
+            spec = np.abs(np.fft.rfft(seg * np.hanning(len(seg))))
+            peak_hz = np.fft.rfftfreq(len(seg), 1 / SR)[spec.argmax()]
+            assert peak_hz == pytest.approx(f, abs=1.5)
+
+    def test_tones_are_sustained_not_clicks(self):
+        # the middle 0.6 s of a 1.2 s tone is at full level, the edges fade
+        y = _lf_tones(1.0, (40.0,), 1.2, gap_s=0.0, fade_ms=30.0)
+        mid = y[int(SR * 0.3):int(SR * 0.9)]
+        assert np.abs(mid).max() == pytest.approx(1.0, rel=2e-3)
+        assert abs(y[0]) < 1e-6 and abs(y[-1]) < 0.05
+
+    def test_deterministic(self):
+        assert np.array_equal(_lf_tones(1.0, LF_TONE_FREQS, 0.5), _lf_tones(1.0, LF_TONE_FREQS, 0.5))
+
+
+class TestMidTones:
+    def test_mid_tones_avoid_the_gated_burst_frequencies(self):
+        gated = (82.4, 123.5, 185, 277, 330, 494, 660, 988, 1320, 1976, 2637, 3520)
+        assert all(min(abs(f - g) / g for g in gated) > 0.05 for f in MID_TONE_FREQS)
+
+    def test_mid_tones_sit_at_their_frequency_and_peak(self):
+        y = _lf_tones(2.5, MID_TONE_FREQS, 1.0, gap_s=0.05)
+        assert np.abs(y).max() == pytest.approx(2.5, rel=2e-3)
+        n, gap = int(SR * 1.0), int(SR * 0.05)
+        for i, f in enumerate(MID_TONE_FREQS):
+            seg = y[i * (n + gap): i * (n + gap) + n]
+            spec = np.abs(np.fft.rfft(seg * np.hanning(len(seg))))
+            assert np.fft.rfftfreq(len(seg), 1 / SR)[spec.argmax()] == pytest.approx(f, abs=2.0)

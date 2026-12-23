@@ -1,6 +1,6 @@
 # Plan: run the release gates' model inference on the GPU (Vulkan, MoltenVK, KosmicKrisp)
 
-Status: plan, nothing built. Written 2026-12-22.
+Status: plan, nothing built. Written 2026-12-22; reviewed and corrected 2026-12-23 (memory, sample count, positive controls, DC blocker, tiers, units).
 
 ## Scope
 
@@ -11,7 +11,7 @@ block costs more than the block's compute, and the network is sequential layer b
 ## Why
 
 A release runs the same grid through the model several times. Measured on the Dumble r3 bundle (477 corners x 2 clips x 44 s,
-1.8 billion samples):
+2.0 billion samples: 477 x 2 x 44 x 48,000. An earlier draft said 1.8 billion, which does not follow from these figures):
 
 | engine | per core | whole strict gate |
 |---|---|---|
@@ -19,8 +19,11 @@ A release runs the same grid through the model several times. Measured on the Du
 | NeuralAmpModelerCore `render_parametric` | 0.40 M samples/s | about the same, 1.2x better per core |
 
 Training throughput on the RX 9070 XT was about 3e7 samples/s through forward, backward and optimizer (Orange: 451 epochs x 210
-steps x 64 x 48000 samples in 9,590 s). A forward-only pass should be several times that. Estimate, not a measurement: 1e8 samples/s
-would put the Dumble strict gate under a minute.
+steps x 64 x 48000 samples in 9,590 s). A forward-only pass should be about 3-5 times that (backward is about twice the forward, and the training figure includes the loss and
+optimizer). Estimate, not a measurement: 6e7 to 1e8 samples/s would put the Dumble strict gate at 20 to 35 seconds of compute.
+On the Macs the Klon width-6 run gives about 2e7 samples/s for training (0.155 s per 3.07 M-sample step on the M3 Max), so
+the same estimate applies there. The CPU gates run at about 2e6 samples/s overall on the Studio, so the compute gain is about 30-50x.
+End to end the gain is smaller (expect 8-15x): clip loading, Python overhead and the confirmation renders do not shrink.
 
 ## What the trainer already has
 
@@ -31,16 +34,28 @@ would put the Dumble strict gate under a minute.
 
 ## Design
 
+0. **Inference-mode forward.** `gpuForward` is the training forward, which keeps every layer's activations for the backward pass.
+   `--scan` needs a forward that keeps none: two ping-pong buffers plus the skip accumulator. That cuts memory by about 10x, allows
+   much larger chunks, and lets a 4 GB card (the OptiPlex 7010's RX 6400, which fits only batch 16 for training) run gates.
+
 1. **`pnam-train --scan`** (forward only, no dataset, no optimizer):
    `pnam-train --scan MODEL.param.nam --clip CLIP.wav --corners CORNERS.csv --chunk-s 5 --context-samples N --out PEAKS.npy`.
    The clip arrives already high-passed and scaled (the Python side keeps `_preprocess`, so the level logic stays in one place).
    Examples are (corner, window) pairs. Output: per tier, a corners x windows matrix of raw output peaks, the same shape as
    `scan_film_runaway.py --peaks-out`. Non-finite output is written as infinity.
 2. **Context, so windows match a continuous render.** Each example is its window plus the preceding receptive field
-   (`RECEPTIVE_FIELD_SAMPLES`, about 6,300 samples, 131.9 ms); the context's output is discarded. The window then sees the state a
+   (`RECEPTIVE_FIELD_SAMPLES`, about 6,300 samples, 131.9 ms); the context's output is discarded (the network has no recurrence, so this is exact apart from the zero padding at the very start of a clip, which a continuous render has too). The window then sees the state a
    continuous render would carry, which the PyTorch gate's zero-state windows did not give.
 3. **Product-path differences**, measured in phase 0 and, if needed, applied after the forward pass: the core's ~20 Hz DC blocker
    (peak 0.719 against 0.745 for PyTorch on the Dumble's worst corner) and its knob smoothing (already absent after a lead-in).
+   The blocker matters most exactly where the failures live: low-frequency runaway (the 5150 case) is a 30-65 Hz oscillation. Its memory
+   is short (about 8 ms at 20 Hz), so the 132 ms of context covers it, but it must be run over context plus window, with the context's
+   output then discarded, not over the window alone.
+   **Units:** peaks are raw model output, before the exported loudness scaling, the same as `scan_film_runaway.py --peaks-out`. Check
+   `strict_gate.py`'s ceiling comparison against this before phase 2.
+   **Tiers:** a multi-tier container (`merge_tiers.py`) selects a tier from the knob values via its breakpoints. The scan writes one
+   matrix per tier; the Python side must apply the same selection per corner, or compare against the whole container's verdict, never
+   a single tier's.
 4. **Python side:** a `gpu` engine beside `core` and `torch` in `core_infer.py` / `--engine`. The peak-reuse fingerprint already
    records the engine, so a stability scan and a strict gate share peaks only when they ran on the same one.
 5. **Screen on the GPU, confirm on the core.** The core is what plays, the GPU is what is fast. Any window above a fraction of the
@@ -51,7 +66,7 @@ would put the Dumble strict gate under a minute.
 
 | # | Work | Done when |
 |---|---|---|
-| 0 | Parity study: GPU forward against PyTorch and `render_parametric` on Dumble r3, Orange and Joyo ft1 (window peaks, fp32 and fp16, with and without context) | max relative peak error known per bundle; choice of confirm threshold |
+| 0 | Parity study: GPU forward against PyTorch and `render_parametric` on Dumble r3, Orange and Joyo ft1 (window peaks, fp32 and fp16, with and without context). Add the 5150 arm A model (a known 14.65 V runaway at 30-65 Hz) and Joyo ft1 (one flagged window) as POSITIVE controls: the GPU must flag what the core flags, not only agree on clean models | max relative peak error known per bundle; choice of confirm threshold; every known runaway is flagged |
 | 1 | `--scan` in `pnam-train`, with ctest cases: parity with the CPU tier on the fixtures, a deliberately blown-up model gives infinity | ctest green on Linux Vulkan and on a Mac |
 | 2 | `gpu` engine in the pipeline, `--engine auto` order: gpu, core, torch; screen-and-confirm; tests with a stand-in binary as for the core | release gates agree with the core verdict on the three bundles |
 | 3 | Same engine for `level_gate.py` and `acm_stability.py`'s model scans | |
@@ -59,8 +74,11 @@ would put the Dumble strict gate under a minute.
 
 ## Risks and open decisions
 
-- **Memory:** an example of 5 s plus context at 8 channels and 23 layers is about 180 MB of activations; 16 per chunk is about
-  3 GB. Use shorter windows with context (1 s) if a Mac's budget is tight.
+- **Memory:** with the training forward, an example of 5 s plus context at 8 channels and 23 layers is about 180 MB of stored activations
+  (one tensor per layer; more with FiLM), 16 per chunk is about 3 GB or more. The inference-mode forward (design step 0) needs only a few
+  buffers of about 8 MB each per example. Use shorter windows with context (1 s) if a card's budget is tight.
+- **Chaotic corners:** a window where tiny numerical differences decide between clean and runaway can differ between the GPU and the
+  core. The screen threshold covers peaks near the ceiling, not a divergence like that, which is why the positive controls are in phase 0.
 - **fp16** is faster but its peaks differ more; allow it only if phase 0 shows the confirm threshold still covers the error.
 - **Machines without a Vulkan device** (the ThinkCentre, the OptiPlexes) keep the core engine. `--engine auto` falls back with a note.
 - **Decision:** may the GPU result alone pass a release, or only screen for the core? This plan assumes screen-only, because the

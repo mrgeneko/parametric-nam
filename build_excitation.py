@@ -161,6 +161,37 @@ def _gated_tone_bursts(amp, freqs, on_ms, gap_s=0.05):
     return np.concatenate(segs)
 
 
+LF_TONE_FREQS = (30.0, 40.0, 50.0, 65.0, 80.0)
+LF_TONE_DUR_S = 1.2
+LF_GATED_ON_MS = (150.0, 500.0)
+# Loud sustained mid-frequency tones (2026-12-23). Chosen away from the gated-burst frequencies
+# (82.4 ... 3520 Hz) so the two sets probe different points; a loud chord holds energy here for seconds.
+MID_TONE_FREQS = (110.0, 220.0, 440.0, 880.0, 1760.0)
+MID_TONE_DUR_S = 1.2
+
+
+def _lf_tones(amp, freqs, dur_s, gap_s=0.05, fade_ms=30.0):
+    """Sustained low-frequency tones, one per frequency, at one level.
+
+    WHY (2026-12-23). An EVH 5150III Lead model trained on bursts, a white-noise staircase and the 3 V cap
+    still ran away (14.65 V against a 0.59 V median, a sustained 30-65 Hz oscillation) at a high-Low, low-Mid,
+    low-High corner, where the circuit gives 0.73 V for a 45 Hz tone at 3 V. Nothing in the excitation held a
+    loud low-frequency tone for long enough to supervise it: the chirps sweep through 30-80 Hz in milliseconds,
+    and the gated tone bursts start at 82.4 Hz. These tones fill that gap; _gated_tone_bursts at the same
+    frequencies (see --lf-tone-peaks) adds the hard-attack version. Each tone fades in and out over `fade_ms`
+    so the sustained part, not a click, is what the model sees.
+    """
+    segs = []
+    gap = np.zeros(int(SR * gap_s), dtype=np.float32)
+    for f in freqs:
+        n = int(SR * dur_s)
+        t = np.arange(n) / SR
+        y = (amp * np.sin(2 * np.pi * f * t)).astype(np.float32)
+        y = _fade(y, fade_ms, fade_ms)
+        segs += [y, gap]
+    return np.concatenate(segs)
+
+
 def level_envelope(n: int, lo_db: float, hi_db: float, dwell_s: float, seed: int, sr: int = SR):
     """A slow, smooth, seeded gain curve (linear gain, length n) whose level wanders between
     lo_db and hi_db: a new random target every ~dwell_s seconds (jittered +-50%), joined by
@@ -255,6 +286,19 @@ def main():
                          "Default 0.03s gives crest factor ~8.5.")
     ap.add_argument("--synth-burst-dur", type=float, default=0.5,
                     help="duration (s) of each synthesized transient burst")
+    ap.add_argument("--lf-tone-peaks", default=None,
+                    help="comma list of peaks (V) for sustained low-frequency tones (--lf-tone-freqs, "
+                         f"{LF_TONE_DUR_S:g} s each) plus hard-gated bursts at the same frequencies. One set per level. "
+                         "Typically the same list as --chirp-levels. See _lf_tones for why.")
+    ap.add_argument("--lf-tone-freqs", default=",".join(f"{f:g}" for f in LF_TONE_FREQS),
+                    help="comma list of frequencies (Hz) for --lf-tone-peaks")
+    ap.add_argument("--mid-tone-peaks", default=None,
+                    help="comma list of peaks (V) for sustained mid-frequency tones (--mid-tone-freqs, "
+                         f"{MID_TONE_DUR_S:g} s each). Typically the chirp levels at or above 1 V. WHY: a band-by-amplitude "
+                         "analysis of the Joyo excitation (2026-12-23) found 0.2-0.7 s per third-octave band above 0.6 V "
+                         "from 250 Hz to 2 kHz, and none above 1.5 V; a loud chord holds that range for seconds.")
+    ap.add_argument("--mid-tone-freqs", default=",".join(f"{f:g}" for f in MID_TONE_FREQS),
+                    help="comma list of frequencies (Hz) for --mid-tone-peaks")
     ap.add_argument("--gated-burst-peaks", default=None,
                     help="comma list of peaks (V) for hard-gated tone bursts (see "
                          "_gated_tone_bursts). One set of bursts per level.")
@@ -340,6 +384,22 @@ def main():
             parts += [pad, gb]
             gated_secs += len(gb) / SR
 
+    lf_peaks, lf_freqs, lf_secs = [], [], 0.0
+    if args.lf_tone_peaks:
+        lf_peaks = [float(p) for p in args.lf_tone_peaks.split(",") if p.strip()]
+        lf_freqs = [float(p) for p in args.lf_tone_freqs.split(",") if p.strip()]
+        for a_ in lf_peaks:
+            for seg in (_lf_tones(a_, lf_freqs, LF_TONE_DUR_S), _gated_tone_bursts(a_, lf_freqs, list(LF_GATED_ON_MS))):
+                parts += [pad, seg]
+                lf_secs += len(seg) / SR
+
+    mid_peaks, mid_freqs = [], []
+    if args.mid_tone_peaks:
+        mid_peaks = [float(p) for p in args.mid_tone_peaks.split(",") if p.strip()]
+        mid_freqs = [float(p) for p in args.mid_tone_freqs.split(",") if p.strip()]
+        for a_ in mid_peaks:
+            parts += [pad, _lf_tones(a_, mid_freqs, MID_TONE_DUR_S)]
+
     comp = np.concatenate(parts)
     nf = int(SR * FADE_OUT_MS / 1000)
     if nf > 0: comp[-nf:] *= np.sin(np.linspace(np.pi / 2, 0, nf)) ** 2
@@ -360,6 +420,8 @@ def main():
 
     if gated_peaks:
         print(f"  gated tone bursts: {len(gated_freqs)} freqs x peaks {gated_peaks} = {gated_secs:.1f}s")
+    if lf_peaks:
+        print(f"  low-frequency tones: {len(lf_freqs)} freqs ({lf_freqs[0]:g}-{lf_freqs[-1]:g} Hz) x peaks {lf_peaks}, sustained and gated = {lf_secs:.1f}s")
 
     # Recipe sidecar: HOW this excitation was built, not just which bytes it is. Without this,
     # a derived excitation's provenance chain stops at "some file named *_src95.wav" -- the exact
@@ -388,6 +450,12 @@ def main():
             "gated_burst_peaks": gated_peaks or None,
             "gated_burst_freqs": gated_freqs or None,
             "gated_burst_on_ms": gated_on_ms or None,
+            "lf_tone_peaks": lf_peaks or None,
+            "lf_tone_freqs": lf_freqs or None,
+            "lf_tone_dur_s": LF_TONE_DUR_S if lf_peaks else None,
+            "mid_tone_peaks": mid_peaks or None,
+            "mid_tone_freqs": mid_freqs or None,
+            "mid_tone_dur_s": MID_TONE_DUR_S if mid_peaks else None,
             "fade_out_ms": FADE_OUT_MS,
             "level_envelope_db": env_range,
             "level_envelope_dwell_s": args.level_envelope_dwell_s if env_range else None,

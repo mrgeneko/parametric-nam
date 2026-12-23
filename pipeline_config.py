@@ -75,7 +75,7 @@ CONFIG_ONLY = frozenset({
     "best_gate_factor", "best_gate_scan_every", "best_gate_max_watch", "watch_combos",
     "best_gate_warmup", "best_gate_give_up", "best_gate_lr_relax", "gate_energy_floor",
     # the stop rule and the named defaults (run_pipeline.RECIPES)
-    "plateau_gain", "recipe", "allow_raw_input",
+    "plateau_gain", "plateau_arm_epoch", "recipe", "allow_raw_input",
 })
 
 # Command-line options that are settable only from the command line (not from a config).

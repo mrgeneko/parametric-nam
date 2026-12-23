@@ -84,6 +84,15 @@ def test_plateau_gain_is_forwarded_to_a_build_that_has_it(monkeypatch):
     assert cmd[cmd.index("--plateau-gain") + 1] == "0.025"
 
 
+def test_plateau_arm_epoch_is_the_minimum_epoch_floor_and_needs_plateau_gain(monkeypatch):
+    cmd = _cmd(monkeypatch, {"--plateau-gain"}, plateau_arm_epoch=600)
+    assert cmd[cmd.index("--plateau-arm-epoch") + 1] == "600"
+    assert "--plateau-arm-epoch" not in _cmd(monkeypatch, {"--plateau-gain"})  # unset: the trainer's own half-way default
+    monkeypatch.setattr(cpu_trainer, "supports_option", lambda b, f: True)
+    off = _base_args(trainer="cpu", pnam_train_bin="/x/pnam-train", plateau_gain=0, plateau_arm_epoch=600)
+    assert "--plateau-arm-epoch" not in [str(c) for c in rp.build_train_cmd(off, "ds", 800, 50)]
+
+
 def test_plateau_gain_is_not_forwarded_to_an_older_build(monkeypatch):
     assert "--plateau-gain" not in _cmd(monkeypatch, set())
 

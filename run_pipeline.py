@@ -1073,7 +1073,8 @@ def build_train_cmd(args, dataset_dir, epochs, steps_per_epoch_arg):
     _owner = {"stress_val_combos": "stress_val_windows", "stress_factor": "stress_val_windows",
               "learn_fraction": "learn_failures", "export_gate_keep": "export_gate_factor",
               "best_gate_scan_every": "best_gate_factor", "best_gate_max_watch": "best_gate_factor", "watch_combos": "best_gate_factor",
-              "best_gate_warmup": "best_gate_factor", "best_gate_give_up": "best_gate_factor", "best_gate_lr_relax": "best_gate_factor"}
+              "best_gate_warmup": "best_gate_factor", "best_gate_give_up": "best_gate_factor", "best_gate_lr_relax": "best_gate_factor",
+              "plateau_arm_epoch": "plateau_gain"}
     for key, flag in CPU_GUARD_EXTRAS:
         v = getattr(args, key, None)
         if v and (key not in _owner or getattr(args, _owner[key], None)):
@@ -1113,7 +1114,7 @@ CPU_GUARD_EXTRAS = (
     ("best_gate_scan_every", "--best-gate-scan-every"), ("best_gate_max_watch", "--best-gate-max-watch"),
     ("watch_combos", "--watch-combos"), ("best_gate_warmup", "--best-gate-warmup"),
     ("best_gate_give_up", "--best-gate-give-up"), ("best_gate_lr_relax", "--best-gate-lr-relax"),
-    ("gate_energy_floor", "--gate-energy-floor"),
+    ("gate_energy_floor", "--gate-energy-floor"), ("plateau_arm_epoch", "--plateau-arm-epoch"),
 )
 
 # Named training recipes: defaults that sit between the parser's own defaults and a config. A config, and then a
@@ -1155,7 +1156,7 @@ CONFIG_ONLY_DEFAULTS = {
     "rollback_spike_steps": 0, "snapshot_calm_epochs": 0, "snapshot_keep": 0, "learn_failures": 0,
     "learn_fraction": 0, "trace_weights": False, "rollback_reset_epochs": 0, "export_gate_factor": 0, "export_gate_keep": 0,
     "best_gate_factor": 0, "best_gate_scan_every": 0, "best_gate_max_watch": 0, "watch_combos": None,
-    "best_gate_warmup": 0, "best_gate_give_up": 0, "best_gate_lr_relax": 0, "gate_energy_floor": 0,
+    "best_gate_warmup": 0, "best_gate_give_up": 0, "best_gate_lr_relax": 0, "gate_energy_floor": 0, "plateau_arm_epoch": 0,
     "plateau_gain": 0, "recipe": None, "allow_raw_input": False,
     "repeats": 1, "restart_decay": 0.97, "restart_max_period": None, "restart_mult": 2,
     "stale_cycles": None, "stale_epochs": None, "speaker": None, "defaults": None, "knob_boost": None,

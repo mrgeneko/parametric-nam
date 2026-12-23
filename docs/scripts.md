@@ -303,8 +303,18 @@ choose one scalar. `scaffold_config.py` passes a knob-count-scaled budget (~1.5x
 count, capped at 64) so the default path measures the interior rather than assuming headroom
 covers it.
 
-- `--chirp-levels` max = `--margin × worst-case onset` (default margin **2.0x** — past the onset,
-  not just at it), staged as fractions of that (fixed at `0.25,0.5,0.75,1.0`).
+- `--chirp-levels` max = `--margin × worst-case onset`. The default `--margin auto` is the larger of **2.0x** the
+  onset (past it, not just at it) and the input ceiling (`--input-ceiling-v`, 3 V), so a high-gain circuit whose
+  onset is millivolts is still driven up to the ceiling the gates scan to. Until 2026-12-23 the default was a fixed 2.0,
+  and the Fuzz Face (onset 3 mV), the Hot Cat 30 (0.35 V) and the 5150 (0.22 V) each had their margin worked out by hand;
+  a circuit whose onset is already above half the ceiling is unchanged. A number forces that margin. With no ceiling
+  (`--no-input-ceiling`), auto is 2.0.
+- The levels are the fractions `0.25,0.5,0.75,1.0` of the top, unless the top is more than 10x the onset: then they are
+  spaced geometrically from the onset up to the top, at most 4x (12 dB) apart, 4 to 6 levels (the linear ladder would leave
+  everything between the onset and its lowest step, 0.75 V on a circuit that saturates at 5 mV, unexercised). The recipe
+  records `chirp_margin`, `chirp_margin_mode` (`auto` or `explicit`) and `chirp_ladder` (`linear` or `geometric`).
+- A top chirp under 10% of the ceiling is refused (`--allow-low-top` overrides): the gates scan to the ceiling, so the model
+  would never have seen input that loud. This is what an explicit small `--margin` on a high-gain circuit produces.
 - `--sweep-peak` = `--sweep-peak-frac × worst-case onset` (default frac **1.3**). Never
   go *below* 1.0: `check_transient_coverage.py`'s default margin requires the transient content
   to reach the worst corner's own onset, and the worst corner's onset *is* worst-case onset by
@@ -1325,6 +1335,7 @@ is in `docs/runaway-failures-2026-12.md`.
 |---|---|---|
 | `epochs`, `lr`, `lr-gamma` | 800, 1e-3, 0.99426 | 1e-3 decaying to 1e-5 over the run |
 | `plateau-gain` | 0.025 | stop when the best ESR gains under 2.5 % over 96 epochs, armed from half-way once the lr is under 20 % of its start; forwarded only to pnam-train builds that have it |
+| `plateau-arm-epoch` | unset (half of `epochs`) | the earliest epoch the plateau stop may fire; raise it as a minimum-epoch floor so a run cannot stop while the ESR is still falling. Only with `plateau-gain` |
 | `batch-size`, `crop-len` | 64, 48000 | the settings every December model trained with |
 | `edge-fraction` | 0.2 | a fifth of the random draws on the knob bounds; the Orange's bound-corner runaway went away with it |
 | `oversample` | `"auto"` | measured against a 32x reference; a fixed factor hid the Plexi's non-convergence |
@@ -1338,7 +1349,15 @@ that came from the recipe are dropped; set explicitly in a config, they are refu
 
 The excitation side is in `prepare_excitation.py`: the input is capped at 3.0 V by default (`--no-input-ceiling` to
 remove it), and under the cap it adds hard-attack synth and gated bursts and the 14 s white-noise staircase
-(`--no-attack-bursts`, `--no-noise-staircase`). `gen_dataset_from_schx.py --edge-fraction` defaults to 0.2 to match.
+(`--no-attack-bursts`, `--no-noise-staircase`). It also adds sustained and hard-gated 30-80 Hz tones (30, 40, 50, 65 and 80 Hz,
+1.2 s sustained and 150/500 ms gated, at every chirp level; `--no-lf-tones` to omit, `--lf-tone-peaks` to choose the levels),
+about 30 s of extra audio. They exist because an EVH 5150III Lead model trained on bursts and the staircase still ran away on a
+sustained 30-65 Hz tone that no segment of the excitation held (see [runaway-failures-2026-12.md](runaway-failures-2026-12.md)).
+It also adds loud sustained mid-frequency tones (110, 220, 440, 880 and 1760 Hz, 1.2 s each, at the chirp levels of 1 V and above;
+`--no-mid-tones` to omit, `--mid-tone-peaks` to choose the levels), about 19 s of extra audio. A band-by-amplitude analysis of the
+Joyo excitation (2026-12-23) found 0.2-0.7 s per third-octave band above 0.6 V between 250 Hz and 2 kHz, and none above 1.5 V; the
+tones fill that gap. They are placed away from the gated-burst frequencies so the two sets probe different points.
+`gen_dataset_from_schx.py --edge-fraction` defaults to 0.2 to match.
 
 The pipeline refuses to render an `input` that has no `<stem>.recipe.json` beside it: that file is written by
 `prepare_excitation.py` and `build_excitation.py`, so its absence means a raw sweep or DI with none of the above.

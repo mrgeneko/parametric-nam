@@ -198,6 +198,25 @@ def merge_onset_shards(paths):
 DEFAULT_PRUNE_ONSET_MARGIN = 0.5
 # the chirp ladder, as fractions of the margined max onset (passed as --chirp-levels)
 CHIRP_LEVEL_FRACS = (0.25, 0.5, 0.75, 1.0)
+# When the top chirp is more than this many times the worst onset, the linear ladder above leaves everything between the onset and
+# the lowest step unexercised (a 0.75 V first step on a circuit that saturates at 5 mV), so the levels are spaced geometrically from
+# the onset up to the top instead, at most LOG_LADDER_STEP apart (a factor, 4 = 12 dB), 4 to 6 levels.
+LOG_LADDER_RATIO = 10.0
+LOG_LADDER_STEP = 4.0
+LOG_LADDER_MAX_LEVELS = 6
+# A top chirp under this fraction of the input ceiling is refused unless --allow-low-top is given
+LOW_TOP_FRACTION = 0.1
+
+
+def chirp_ladder(chirp_max, worst):
+    """The chirp levels (volts, ascending): the linear 25/50/75/100% ladder, or a geometric one from the worst onset up to the top
+    when the top is more than LOG_LADDER_RATIO times the onset."""
+    if worst <= 0 or chirp_max / worst <= LOG_LADDER_RATIO:
+        return [round(chirp_max * f, 4) for f in CHIRP_LEVEL_FRACS]
+    import math
+    ratio = chirp_max / worst
+    n = min(LOG_LADDER_MAX_LEVELS, max(len(CHIRP_LEVEL_FRACS), math.ceil(math.log(ratio) / math.log(LOG_LADDER_STEP)) + 1))
+    return [round(chirp_max * ratio ** (-(n - 1 - i) / (n - 1)), 4) for i in range(n)]
 
 
 def knee_at_floor(sat):
@@ -837,11 +856,18 @@ def build_parser():
                          "excitation -- the only copy of its 104-corner sizing measurement -- "
                          "was written to /tmp on a worker and came within a cleanup of being "
                          "lost (2026-09-04). A run's excitation belongs with the run.")
-    ap.add_argument("--margin", type=float, default=2.0,
-                     help="chirp-levels max = margin x worst-case onset (default 2.0x -- past "
-                          "the onset, not just at it, matching this repo's own precedent, e.g. "
-                          "the non-midpoint-default pedal's excitation peak sized with headroom past where Gain's own "
-                          "effect saturates)")
+    ap.add_argument("--margin", default="auto", metavar="X|auto",
+                     help="chirp-levels max = margin x worst-case onset. 'auto' (default): the larger of 2.0x the worst onset "
+                          "(past the onset, not just at it, matching this repo's own precedent, e.g. the non-midpoint-default "
+                          "pedal's excitation peak sized with headroom past where Gain's own effect saturates) and the input "
+                          "ceiling (--input-ceiling-v), so a high-gain circuit whose onset is millivolts is still driven up to "
+                          "the ceiling the gates scan to. Before 2026-12-23 the default was a fixed 2.0, and Fuzz Face (onset "
+                          "3 mV), Hot Cat 30 (0.35 V) and the 5150 (0.22 V) each needed the margin worked out by hand. A "
+                          "number forces that margin.")
+    ap.add_argument("--allow-low-top", action="store_true",
+                     help="proceed even when the top chirp level is under 10%% of the input ceiling (about 20 dB below it). "
+                          "That almost always means a --margin that is too small for a high-gain circuit: the gates scan to "
+                          "the ceiling, and the model would never have seen input that loud.")
     ap.add_argument("--input-ceiling-v", type=float, default=3.0, metavar="V",
                      help="the highest input peak the excitation should reach (volts; default 3.0, the cap every December 2026 model was trained to, about +18 dB over a guitar DI; --no-input-ceiling removes it, and with it the default bursts and noise staircase). Sizing normally follows the "
                           "HIGHEST corner onset, so one corner that needs a very hot input (an amp's lowest-Volume corner "
@@ -932,6 +958,22 @@ def build_parser():
                     help="passed through with --level-envelope-db (build_excitation default 1)")
     ap.add_argument("--no-input-ceiling", action="store_true",
                     help="size the excitation from the worst onset alone, with no --input-ceiling-v cap. The default hard-attack bursts and white-noise staircase are tied to the cap, so they are omitted too.")
+    ap.add_argument("--lf-tone-peaks", default=None, metavar="V,V,..|auto",
+                    help="passed through to build_excitation.py: peaks (V) of sustained and gated 30-80 Hz tones. "
+                         "Added automatically (at the chirp levels) with the default attack bursts; see --no-lf-tones.")
+    ap.add_argument("--no-lf-tones", action="store_true",
+                    help="do NOT add the low-frequency tones. By default, when hard-attack bursts are added (see "
+                         "--no-attack-bursts), build_excitation.py's sustained and gated 30-80 Hz tones are added at "
+                         "every chirp level. They exist because a 5150 Lead model fit the bursts and the noise staircase "
+                         "yet ran away on a sustained 30-65 Hz tone no excitation segment held (2026-12-23).")
+    ap.add_argument("--mid-tone-peaks", default=None, metavar="V,V,..|auto",
+                    help="passed through to build_excitation.py: peaks (V) of sustained 110-1760 Hz tones. "
+                         "Added automatically (at the chirp levels of 1 V and above) with the default attack bursts; see --no-mid-tones.")
+    ap.add_argument("--no-mid-tones", action="store_true",
+                    help="do NOT add the loud mid-frequency tones. By default, when hard-attack bursts are added, "
+                         "sustained 110-1760 Hz tones (1.2 s each) are added at the chirp levels of 1 V and above. "
+                         "A band-by-amplitude analysis of the Joyo excitation (2026-12-23) found almost no loud "
+                         "narrowband energy between 250 Hz and 2 kHz.")
     ap.add_argument("--no-attack-bursts", action="store_true",
                     help="do NOT add hard-attack bursts. By default, when --input-ceiling-v is given and neither "
                          "--synth-burst-peaks nor --gated-burst-peaks is set, both are added at the derived chirp levels "
@@ -1046,6 +1088,19 @@ def main():
         except Exception as e:      # advisory: never stop a sizing run
             print(f"  lower-bound ramp skipped: {type(e).__name__}: {e}")
 
+    if str(args.margin).strip().lower() == "auto":
+        auto_margin = True
+        if args.input_ceiling_v is not None and args.input_ceiling_v > 0:
+            args.margin = max(2.0, args.input_ceiling_v / worst)
+        else:
+            args.margin = 2.0
+        args.margin = round(args.margin, 4)
+    else:
+        auto_margin = False
+        try:
+            args.margin = float(args.margin)
+        except ValueError:
+            raise SystemExit(f"--margin must be a number or 'auto' (got {args.margin!r})")
     chirp_max = worst * args.margin
     ceiling_scale = 1.0
     if args.input_ceiling_v is not None:
@@ -1073,12 +1128,19 @@ def main():
                   f"onset among the corners that DO clip: "
                   f"{max(clipping):.4g} V" if clipping else
                   f"linear to the {args.input_ceiling_v:g} V cap: all {len(rows)} corners")
-    chirp_levels = [round(chirp_max * f, 4) for f in CHIRP_LEVEL_FRACS]
+    if (args.input_ceiling_v is not None and chirp_max < LOW_TOP_FRACTION * args.input_ceiling_v and not args.allow_low_top):
+        raise SystemExit(
+            f"the top chirp level ({chirp_max:.4g} V) is {20 * __import__('math').log10(args.input_ceiling_v / chirp_max):.0f} dB below "
+            f"the {args.input_ceiling_v:g} V input ceiling (margin {args.margin:g}x on a worst onset of {worst:.4g} V). The gates "
+            f"scan to the ceiling, so the model would never have seen input that loud. Use --margin auto (the default), a larger "
+            f"--margin (about {args.input_ceiling_v / worst:.4g} reaches the ceiling), or --allow-low-top if this is intended.")
+    chirp_levels = chirp_ladder(chirp_max, worst)
     sweep_peak = round(worst * args.sweep_peak_frac * ceiling_scale, 4)
     # NOTE the default frac is 1.02, not 1.0 -- see --sweep-peak-frac's help for why sizing
     # EXACTLY at the measured worst is too tight to survive a re-measurement.
     print(f"derived: chirp_levels={chirp_levels}  sweep_peak={sweep_peak}  "
-          f"(margin={args.margin}x onset)")
+          f"(margin={args.margin}x onset{', auto' if auto_margin else ''}"
+          f"{'; geometric ladder' if worst > 0 and chirp_max / worst > LOG_LADDER_RATIO else ''})")
 
     if (args.input_ceiling_v is not None and not args.no_attack_bursts
             and not args.synth_burst_peaks and not args.gated_burst_peaks):
@@ -1091,6 +1153,14 @@ def main():
             _sf.write(str(src), make_noise_staircase.make(), make_noise_staircase.SR, subtype="FLOAT")
             args.noise_burst_src, args.noise_burst_window, args.noise_burst_peak = str(src), "0,14", "auto"
             print(f"white-noise staircase: {src.name} inserted at the top chirp level (--no-noise-staircase to omit)")
+
+    if args.synth_burst_peaks == args.gated_burst_peaks == "auto" and not args.no_lf_tones and not args.lf_tone_peaks:
+        args.lf_tone_peaks = "auto"
+        print("low-frequency tones: sustained and gated 30-80 Hz tones added at the chirp levels (--no-lf-tones to omit)")
+
+    if args.synth_burst_peaks == args.gated_burst_peaks == "auto" and not args.no_mid_tones and not args.mid_tone_peaks:
+        args.mid_tone_peaks = "auto"
+        print("mid-frequency tones: sustained 110-1760 Hz tones added at the chirp levels of 1 V and above (--no-mid-tones to omit)")
 
     build_script = HERE / "build_excitation.py"
     cmd = [sys.executable, str(build_script),
@@ -1114,6 +1184,15 @@ def main():
         cmd += ["--synth-burst-peaks", peaks]
         if args.synth_burst_dur is not None:
             cmd += ["--synth-burst-dur", str(args.synth_burst_dur)]
+    if args.lf_tone_peaks:
+        cmd += ["--lf-tone-peaks",
+                (",".join(str(p) for p in chirp_levels) if args.lf_tone_peaks == "auto" else args.lf_tone_peaks)]
+    if args.mid_tone_peaks:
+        if args.mid_tone_peaks == "auto":
+            loud = [p for p in chirp_levels if p >= 1.0] or [max(chirp_levels)]
+            cmd += ["--mid-tone-peaks", ",".join(str(p) for p in loud)]
+        else:
+            cmd += ["--mid-tone-peaks", args.mid_tone_peaks]
     if args.gated_burst_peaks:
         gpeaks = (",".join(str(p) for p in chirp_levels)
                   if args.gated_burst_peaks == "auto" else args.gated_burst_peaks)
@@ -1176,6 +1255,8 @@ def main():
                                if args.max_corners is not None else "full binary hypercube"),
                 "sweep_peak_frac": args.sweep_peak_frac,
                 "chirp_margin": args.margin,
+                "chirp_margin_mode": "auto" if auto_margin else "explicit",
+                "chirp_ladder": "geometric" if (worst > 0 and chirp_max / worst > LOG_LADDER_RATIO) else "linear",
                 "input_ceiling_v": args.input_ceiling_v,
                 "ceiling_scale": round(ceiling_scale, 6),
                 "linear_to_cap_corners": linear_to_cap,

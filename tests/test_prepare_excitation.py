@@ -151,6 +151,49 @@ class TestMainSweepPeakVsCheckTransientCoverage:
         assert max(self._chirps_from_cmd(cmd)) == pytest.approx(4.0, abs=1e-3)
         assert self._sweep_peak_from_cmd(cmd) == pytest.approx(2.6, abs=1e-2)
 
+    def test_auto_margin_lifts_a_high_gain_circuit_to_the_ceiling(self, tmp_path, monkeypatch):
+        # onset 0.35 V: the old fixed 2.0x gave 0.7 V; auto reaches the 3 V ceiling, sweep stays 1.3x the onset
+        cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=0.35)
+        chirps = self._chirps_from_cmd(cmd)
+        assert max(chirps) == pytest.approx(3.0, abs=1e-3)
+        assert chirps == pytest.approx([0.75, 1.5, 2.25, 3.0], abs=1e-3)   # ratio 8.6 <= 10: still the linear ladder
+        assert self._sweep_peak_from_cmd(cmd) == pytest.approx(0.455, abs=1e-3)
+
+    def test_auto_margin_does_not_change_a_circuit_that_needs_more_than_the_ceiling(self, tmp_path, monkeypatch):
+        cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=2.3416)
+        assert max(self._chirps_from_cmd(cmd)) == pytest.approx(3.0, abs=1e-3)
+        assert self._sweep_peak_from_cmd(cmd) == pytest.approx(2.3416 * 1.3 * 3.0 / (2 * 2.3416), abs=1e-2)
+
+    def test_a_very_high_gain_circuit_gets_a_geometric_ladder_from_its_onset_to_the_ceiling(self, tmp_path, monkeypatch):
+        cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=0.003)
+        chirps = self._chirps_from_cmd(cmd)
+        assert len(chirps) == 6 and chirps == sorted(chirps)
+        assert chirps[-1] == pytest.approx(3.0, abs=1e-3) and chirps[0] == pytest.approx(0.003, rel=0.05)
+        ratios = [b / a for a, b in zip(chirps, chirps[1:])]
+        assert max(ratios) <= 4.0 + 1e-2 and max(ratios) / min(ratios) < 1.02
+
+    def test_chirp_ladder_is_linear_up_to_ten_times_the_onset(self):
+        from prepare_excitation import chirp_ladder
+        assert chirp_ladder(3.0, 0.3) == pytest.approx([0.75, 1.5, 2.25, 3.0])      # ratio exactly 10
+        assert len(chirp_ladder(3.0, 0.29)) == 4                                      # 10.3x: geometric, still 4 levels
+        assert chirp_ladder(3.0, 0.29)[0] == pytest.approx(0.29, rel=1e-3)
+
+    def test_a_top_level_far_below_the_ceiling_is_refused_unless_allowed(self, tmp_path, monkeypatch):
+        with pytest.raises(SystemExit) as e:
+            self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=0.003, extra_argv=["--margin", "2"])
+        assert "below" in str(e.value) and "--allow-low-top" in str(e.value)
+        cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=0.003,
+                                             extra_argv=["--margin", "2", "--allow-low-top"])
+        assert max(self._chirps_from_cmd(cmd)) == pytest.approx(0.006, abs=1e-4)
+
+    def test_an_explicit_margin_is_honoured_and_recorded(self, tmp_path, monkeypatch):
+        cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=0.35, extra_argv=["--margin", "5"])
+        assert max(self._chirps_from_cmd(cmd)) == pytest.approx(1.75, abs=1e-3)
+
+    def test_without_a_ceiling_auto_is_the_old_2x(self, tmp_path, monkeypatch):
+        cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=0.35, extra_argv=["--no-input-ceiling"])
+        assert max(self._chirps_from_cmd(cmd)) == pytest.approx(0.7, abs=1e-3)
+
     def test_level_envelope_is_forwarded_only_when_asked(self, tmp_path, monkeypatch):
         off = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0)
         assert not any(c.startswith("--level-envelope-db") for c in off)
@@ -193,6 +236,42 @@ class TestMainSweepPeakVsCheckTransientCoverage:
             cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0, extra_argv=extra)
             assert "--noise-burst-src" not in cmd, extra
 
+    def test_lf_tones_are_added_by_default_at_the_chirp_levels(self, tmp_path, monkeypatch):
+        cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0,
+                                             extra_argv=["--input-ceiling-v", "2"])
+        assert cmd[cmd.index("--lf-tone-peaks") + 1] == cmd[cmd.index("--chirp-levels") + 1]
+
+    def test_lf_tones_are_omitted_when_asked_or_without_bursts(self, tmp_path, monkeypatch):
+        for extra in (["--input-ceiling-v", "2", "--no-lf-tones"],
+                      ["--input-ceiling-v", "2", "--no-attack-bursts"],
+                      ["--no-input-ceiling"]):
+            cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0, extra_argv=extra)
+            assert "--lf-tone-peaks" not in cmd, extra
+
+    def test_mid_tones_are_added_by_default_at_chirp_levels_of_1v_and_above(self, tmp_path, monkeypatch):
+        cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0,
+                                             extra_argv=["--input-ceiling-v", "2"])
+        levels = [float(v) for v in cmd[cmd.index("--chirp-levels") + 1].split(",")]
+        got = [float(v) for v in cmd[cmd.index("--mid-tone-peaks") + 1].split(",")]
+        assert got == [v for v in levels if v >= 1.0] and got
+
+    def test_mid_tones_are_omitted_when_asked_or_without_bursts(self, tmp_path, monkeypatch):
+        for extra in (["--input-ceiling-v", "2", "--no-mid-tones"],
+                      ["--input-ceiling-v", "2", "--no-attack-bursts"],
+                      ["--no-input-ceiling"]):
+            cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0, extra_argv=extra)
+            assert "--mid-tone-peaks" not in cmd, extra
+
+    def test_explicit_mid_tone_peaks_are_forwarded_verbatim(self, tmp_path, monkeypatch):
+        cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0,
+                                             extra_argv=["--input-ceiling-v", "2", "--mid-tone-peaks", "1.2,2.0"])
+        assert cmd[cmd.index("--mid-tone-peaks") + 1] == "1.2,2.0"
+
+    def test_explicit_lf_tone_peaks_are_forwarded_verbatim(self, tmp_path, monkeypatch):
+        cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0,
+                                             extra_argv=["--input-ceiling-v", "2", "--lf-tone-peaks", "0.5,1.5"])
+        assert cmd[cmd.index("--lf-tone-peaks") + 1] == "0.5,1.5"
+
     def test_an_explicit_noise_burst_source_wins_over_the_default(self, tmp_path, monkeypatch):
         cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0,
                                              extra_argv=["--input-ceiling-v", "2", "--noise-burst-src", "mine.wav",
@@ -207,9 +286,10 @@ class TestMainSweepPeakVsCheckTransientCoverage:
                                            extra_argv=["--noise-burst-src", "n.wav"])
 
     def test_input_ceiling_above_the_derived_peak_changes_nothing(self, tmp_path, monkeypatch):
-        base = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0)
+        # an EXPLICIT margin: with the default 'auto', a higher ceiling moves the top chirp up to it by design
+        base = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0, extra_argv=["--margin", "2"])
         capped = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0,
-                                                extra_argv=["--input-ceiling-v", "50"])
+                                                extra_argv=["--margin", "2", "--input-ceiling-v", "50", "--allow-low-top"])
         assert self._chirps_from_cmd(capped) == self._chirps_from_cmd(base)
         assert self._sweep_peak_from_cmd(capped) == self._sweep_peak_from_cmd(base)
 
