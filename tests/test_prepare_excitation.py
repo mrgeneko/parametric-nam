@@ -169,6 +169,32 @@ class TestMainSweepPeakVsCheckTransientCoverage:
         assert float(cmd[cmd.index("--noise-burst-peak") + 1]) == pytest.approx(2.0, abs=1e-3)
         assert cmd[cmd.index("--gated-burst-freqs") + 1] == "4500,8000"
 
+    def test_noise_staircase_is_added_by_default_with_the_attack_bursts(self, tmp_path, monkeypatch):
+        cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0,
+                                             extra_argv=["--input-ceiling-v", "2"])
+        src = cmd[cmd.index("--noise-burst-src") + 1]
+        assert src == str(tmp_path / "out.noise_staircase.wav")
+        import soundfile as sf
+        x, sr = sf.read(src)
+        assert sr == 48000 and len(x) == 14 * 48000 and abs(x).max() == pytest.approx(1.0, abs=1e-6)
+        assert cmd[cmd.index("--noise-burst-window") + 1] == "0,14"
+        assert float(cmd[cmd.index("--noise-burst-peak") + 1]) == pytest.approx(2.0, abs=1e-3)
+
+    def test_noise_staircase_is_omitted_when_asked_or_without_bursts(self, tmp_path, monkeypatch):
+        for extra in (["--input-ceiling-v", "2", "--no-noise-staircase"],
+                      ["--input-ceiling-v", "2", "--no-attack-bursts"],
+                      []):  # no ceiling: no default bursts, so no staircase either
+            cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0, extra_argv=extra)
+            assert "--noise-burst-src" not in cmd, extra
+
+    def test_an_explicit_noise_burst_source_wins_over_the_default(self, tmp_path, monkeypatch):
+        cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0,
+                                             extra_argv=["--input-ceiling-v", "2", "--noise-burst-src", "mine.wav",
+                                                         "--noise-burst-window", "2,6", "--noise-burst-peak", "1.5"])
+        assert cmd[cmd.index("--noise-burst-src") + 1] == "mine.wav"
+        assert cmd[cmd.index("--noise-burst-window") + 1] == "2,6"
+        assert not (tmp_path / "out.noise_staircase.wav").exists()
+
     def test_noise_burst_needs_all_three_options(self, tmp_path, monkeypatch):
         with pytest.raises(SystemExit):
             self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0,

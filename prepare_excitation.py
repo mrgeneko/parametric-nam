@@ -954,6 +954,13 @@ def build_parser():
                          "peak, and transient check refuses the corners whose onset is above it (Joyo American Sound "
                          "2026-12: 31/141). Models trained that way have run away on sharp attacks (JCM900 2026-11, AC30b "
                          "2026-12).")
+    ap.add_argument("--no-noise-staircase", action="store_true",
+                    help="do NOT add the white-noise staircase. By default, when hard-attack bursts are added (see "
+                         "--no-attack-bursts) and no --noise-burst-* option is given, make_noise_staircase.py's 14 s "
+                         "instant-onset white-noise staircase is written beside --output and inserted at the top chirp "
+                         "level. It is the energy above 4 kHz arriving as a steep edge: the Dumble 124 r2 model, trained "
+                         "without it, ran away on that at 1.5-2.2 V; r3, trained from scratch with it, stayed clean to "
+                         "3.65 V on the same clips (2026-12-22).")
     ap.add_argument("--excitation-lead-silence-s", type=float, default=3.0,
                      help="--lead-silence-s passed to build_excitation.py itself (distinct "
                           "from --lead-silence-s above, which is for the ngspice sweep probe)")
@@ -1092,6 +1099,13 @@ def main():
             and not args.synth_burst_peaks and not args.gated_burst_peaks):
         args.synth_burst_peaks = args.gated_burst_peaks = "auto"
         print("hard-attack bursts: synth and gated bursts added at the chirp levels (--no-attack-bursts to omit)")
+        if not (args.no_noise_staircase or args.noise_burst_src or args.noise_burst_peak or args.noise_burst_window):
+            import make_noise_staircase
+            import soundfile as _sf
+            src = Path(args.output).with_suffix(".noise_staircase.wav")
+            _sf.write(str(src), make_noise_staircase.make(), make_noise_staircase.SR, subtype="FLOAT")
+            args.noise_burst_src, args.noise_burst_window, args.noise_burst_peak = str(src), "0,14", "auto"
+            print(f"white-noise staircase: {src.name} inserted at the top chirp level (--no-noise-staircase to omit)")
 
     build_script = HERE / "build_excitation.py"
     cmd = [sys.executable, str(build_script),
