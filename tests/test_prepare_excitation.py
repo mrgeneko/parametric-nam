@@ -131,8 +131,14 @@ class TestMainSweepPeakVsCheckTransientCoverage:
         return float(cmd[cmd.index("--sweep-peak") + 1])
 
     def test_default_sweep_peak_meets_or_exceeds_worst_case_onset(self, tmp_path, monkeypatch):
-        cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=5.0)
+        # uncapped: the sizing rule itself (the default 3 V cap would scale it down)
+        cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=5.0, extra_argv=["--no-input-ceiling"])
         assert self._sweep_peak_from_cmd(cmd) >= 5.0
+
+    def test_the_default_input_ceiling_is_3_volts(self, tmp_path, monkeypatch):
+        cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=5.0)
+        assert max(self._chirps_from_cmd(cmd)) == pytest.approx(3.0, abs=1e-3)
+        assert "--synth-burst-peaks" in cmd and "--noise-burst-src" in cmd
 
     def _chirps_from_cmd(self, cmd):
         return [float(v) for v in cmd[cmd.index("--chirp-levels") + 1].split(",")]
@@ -183,7 +189,7 @@ class TestMainSweepPeakVsCheckTransientCoverage:
     def test_noise_staircase_is_omitted_when_asked_or_without_bursts(self, tmp_path, monkeypatch):
         for extra in (["--input-ceiling-v", "2", "--no-noise-staircase"],
                       ["--input-ceiling-v", "2", "--no-attack-bursts"],
-                      []):  # no ceiling: no default bursts, so no staircase either
+                      ["--no-input-ceiling"]):  # no cap: no default bursts, so no staircase either
             cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0, extra_argv=extra)
             assert "--noise-burst-src" not in cmd, extra
 
@@ -214,7 +220,7 @@ class TestMainSweepPeakVsCheckTransientCoverage:
 
     def test_sweep_peak_scales_with_the_explicit_frac(self, tmp_path, monkeypatch):
         cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=5.0,
-                                             extra_argv=["--sweep-peak-frac", "2.0"])
+                                             extra_argv=["--sweep-peak-frac", "2.0", "--no-input-ceiling"])
         assert self._sweep_peak_from_cmd(cmd) == pytest.approx(10.0)
 
 

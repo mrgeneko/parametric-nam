@@ -1314,6 +1314,38 @@ that `pnam-train` cannot do stops before anything starts, and the error says to 
 `per_combo_esr_*.csv` files, export round-trip check). The binary is `--pnam-train PATH` (config: `pnam_train`), else `$PNAM_TRAIN`, else
 `pnam-train` on `PATH`; the config key for the choice is `trainer = "torch"` (or `"cpu"`).
 
+### The training recipe (`recipe = "2026-12"`, the default)
+
+Every run starts from a named set of defaults, `run_pipeline.RECIPES`. A config value overrides a recipe value, and a
+command-line flag overrides both. `recipe = "2026-12"` is the default with or without a config; `recipe = "legacy"`
+restores the settings from before it (guards off, lr 3e-4, 100 epochs) for comparison runs. Where each value comes from
+is in `docs/runaway-failures-2026-12.md`.
+
+| Setting | 2026-12 | Why |
+|---|---|---|
+| `epochs`, `lr`, `lr-gamma` | 800, 1e-3, 0.99426 | 1e-3 decaying to 1e-5 over the run |
+| `plateau-gain` | 0.025 | stop when the best ESR gains under 2.5 % over 96 epochs, armed from half-way once the lr is under 20 % of its start; forwarded only to pnam-train builds that have it |
+| `batch-size`, `crop-len` | 64, 48000 | the settings every December model trained with |
+| `edge-fraction` | 0.2 | a fifth of the random draws on the knob bounds; the Orange's bound-corner runaway went away with it |
+| `oversample` | `"auto"` | measured against a 32x reference; a fixed factor hid the Plexi's non-convergence |
+| rollback | factor 5, every 5 epochs, at most 10 | recover from a diverged epoch |
+| stress validation, step skip | 8 windows of 32 combinations, factor 5; skip at 20x the running median | catch and skip loss spikes |
+| learn failures | 32 crops, 10 % of training | retrain on the crops that fail validation |
+| export and best gates | 20x the median, keep 8; scan every 25, warm-up 100, give-up 50, lr-relax 4; energy floor 0.01 | no exported model with a runaway trained combination |
+
+`steps-per-epoch` is not in the recipe: it is derived from the grid. With `--trainer torch`, the pnam-train-only values
+that came from the recipe are dropped; set explicitly in a config, they are refused as before.
+
+The excitation side is in `prepare_excitation.py`: the input is capped at 3.0 V by default (`--no-input-ceiling` to
+remove it), and under the cap it adds hard-attack synth and gated bursts and the 14 s white-noise staircase
+(`--no-attack-bursts`, `--no-noise-staircase`). `gen_dataset_from_schx.py --edge-fraction` defaults to 0.2 to match.
+
+The pipeline refuses to render an `input` that has no `<stem>.recipe.json` beside it: that file is written by
+`prepare_excitation.py` and `build_excitation.py`, so its absence means a raw sweep or DI with none of the above.
+`allow_raw_input = true` in the config overrides it. The default base signal stays `make_training_signal.py`'s synthetic
+file (seed 1, 190 s); every December model trained on a 100 s `shorten_sweep.py` cut of it, wrapped by
+`prepare_excitation.py`.
+
 ### Installing `pnam-train`
 
 It lives in its own repository, [`mrgeneko/nam-trainer`](https://github.com/mrgeneko/nam-trainer).

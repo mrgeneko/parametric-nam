@@ -842,6 +842,7 @@ def main() -> None:
                 cmd += ["--sweep-dur", f"{args.sweep_dur_cap:g}"]
             note = "  (edit the --range values to match your grid)" if args.backend == "ngspice-deck" else ""
             print(f"    2. size the excitation against YOUR grid{note}:\n       {shlex.join(cmd)}")
+            print(f"       (run_pipeline.py refuses to render {args.input} until then: it is a raw signal with no .recipe.json)")
             print(f"    optional, before 2: python grid_adequacy.py --config {output} --apply   # refine the grid")
         return
 

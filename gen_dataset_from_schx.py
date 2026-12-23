@@ -3328,10 +3328,10 @@ def main():
     ap.add_argument("--no-anchors", action="store_true",
                     help="under --random, skip the deterministic boundary/corner anchor "
                          "points (by default they are prepended so knob extremes are covered)")
-    ap.add_argument("--edge-fraction", type=float, default=0.0, metavar="F",
+    ap.add_argument("--edge-fraction", type=float, default=0.2, metavar="F",
                     help="under --random, spend this share (0..1) of the N points on the hypercube "
                          "edges: all 2^K corners, then points with 2-4 knobs snapped to a bound and "
-                         "the rest uniform. Default 0 (uniform only, plus the anchors). The total "
+                         "the rest uniform. Default 0.2 (run_pipeline's 2026-12 recipe; the Orange retrain's bound-corner runaway was fixed with 0.2); 0 = uniform only, plus the anchors. The total "
                          "stays N.")
     ap.add_argument("--max-crest", type=float, default=50.0,
                     help="fail (exclude) any combination whose output crest factor "

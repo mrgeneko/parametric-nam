@@ -15,6 +15,13 @@ input      = "examples/T3K-sweep-v3.wav"   # NOT bundled -- download it first, s
                                        # transient attacks, not just steady tones.
 backend    = "livespice"
 
+# The training recipe: run_pipeline.RECIPES["2026-12"] fills every setting this file leaves out -- lr 1e-3 decaying to
+# 1e-5 over 800 epochs with the plateau stop, batch 64, crop 48000, edge-fraction 0.2, oversample "auto", and the full
+# divergence guard and export/best gates (docs/runaway-failures-2026-12.md says where each value came from). A key set
+# here overrides its recipe value. "2026-12" is also the default when this key is absent; recipe = "legacy" restores the
+# pre-2026-12 defaults (guards off) for comparison runs.
+recipe     = "2026-12"
+
 # Written into the exported .nam's metadata. gear_type defaults to "amp" when left out, which
 # is wrong for a pedal -- set it ("pedal", "amp", "amp_cab", "preamp"). gear_make / gear_model
 # default to the circuit name.

@@ -857,8 +857,8 @@ def build_parser():
                           "the onset, not just at it, matching this repo's own precedent, e.g. "
                           "the non-midpoint-default pedal's excitation peak sized with headroom past where Gain's own "
                           "effect saturates)")
-    ap.add_argument("--input-ceiling-v", type=float, default=None, metavar="V",
-                     help="the highest input peak the excitation should reach (volts). Sizing normally follows the "
+    ap.add_argument("--input-ceiling-v", type=float, default=3.0, metavar="V",
+                     help="the highest input peak the excitation should reach (volts; default 3.0, the cap every December 2026 model was trained to, about +18 dB over a guitar DI; --no-input-ceiling removes it, and with it the default bursts and noise staircase). Sizing normally follows the "
                           "HIGHEST corner onset, so one corner that needs a very hot input (an amp's lowest-Volume corner "
                           "can clip only at 6-10 V) sets the chirps for every corner, driving the high-gain corners "
                           "hundreds of times past their own onset. With a ceiling the chirps and the sweep peak are scaled "
@@ -947,6 +947,8 @@ def build_parser():
                          "(build_excitation default 4)")
     ap.add_argument("--level-envelope-seed", type=int, default=None,
                     help="passed through with --level-envelope-db (build_excitation default 1)")
+    ap.add_argument("--no-input-ceiling", action="store_true",
+                    help="size the excitation from the worst onset alone, with no --input-ceiling-v cap. The default hard-attack bursts and white-noise staircase are tied to the cap, so they are omitted too.")
     ap.add_argument("--no-attack-bursts", action="store_true",
                     help="do NOT add hard-attack bursts. By default, when --input-ceiling-v is given and neither "
                          "--synth-burst-peaks nor --gated-burst-peaks is set, both are added at the derived chirp levels "
@@ -970,6 +972,8 @@ def build_parser():
 def main():
     ap = build_parser()
     args = ap.parse_args()
+    if args.no_input_ceiling:
+        args.input_ceiling_v = None
     if args.workspace and not args.output:
         d = args.workspace.expanduser() / "excitation"
         d.mkdir(parents=True, exist_ok=True)

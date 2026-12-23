@@ -608,6 +608,7 @@ def reproduce_command(args, repeats=None, have_config=False):
     if getattr(args, "acm_run", None): c.append(f'    --acm-run "{portable(args.acm_run)}" \\')
     if args.knobs:         c.append(f'    --knobs "{args.knobs}" \\')
     if args.random:        c.append(f'    --random {args.random} \\')
+    if args.random:        c.append(f'    --edge-fraction {getattr(args, "edge_fraction", 0.0) or 0.0:g} \\')
     for r in (args.ranges or []):  c.append(f'    --range "{r}" \\')
     for b in (args.bounds or []):  c.append(f'    --bounds "{b}" \\')
     for g in (args.gang or []):    c.append(f'    --gang "{g}" \\')
@@ -1077,6 +1078,15 @@ def build_train_cmd(args, dataset_dir, epochs, steps_per_epoch_arg):
         v = getattr(args, key, None)
         if v and (key not in _owner or getattr(args, _owner[key], None)):
             train_cmd += [flag] if v is True else [flag, str(v)]
+    # cpu trainer only: stop when the best ESR gains less than this fraction over the plateau window (pnam-train
+    # 7d05414 and later). An older binary has no such option: it is not forwarded and the run goes the full epochs.
+    _pg = getattr(args, "plateau_gain", 0) or 0
+    if cpu and _pg > 0:
+        _bin = getattr(args, "pnam_train_bin", None)
+        if _bin and cpu_trainer.supports_option(_bin, "--plateau-gain"):
+            train_cmd += ["--plateau-gain", str(_pg)]
+        else:
+            print(f"note: this pnam-train has no --plateau-gain; plateau_gain = {_pg} is not applied (the run goes the full epochs)")
     if args.spectral_norm:       train_cmd.append("--spectral-norm")
     if args.lora_rank:           train_cmd += ["--lora-rank", str(args.lora_rank)]
     # getattr: tests build args as a bare namespace; absent means off, same as 0.
@@ -1106,6 +1116,34 @@ CPU_GUARD_EXTRAS = (
     ("gate_energy_floor", "--gate-energy-floor"),
 )
 
+# Named training recipes: defaults that sit between the parser's own defaults and a config. A config, and then a
+# command-line flag, still override every value. "2026-12" is what the December retrains established
+# (docs/runaway-failures-2026-12.md) and is the default for every run, with or without a config. "legacy" is the
+# behaviour before it (every guard off, lr 3e-4, 100 epochs, edge-fraction 0, oversample 2), kept as an explicit
+# `recipe = "legacy"` for comparisons; older bundles' reproduce.sh now train with the new recipe unless their config says
+# so (decided 2026-12-22: exact re-training of old runs is not a goal). steps-per-epoch is not part of a
+# recipe: it is derived from the grid. The guard and gate values are pnam-train options; a --trainer torch run drops the
+# ones it does not have instead of refusing them, unless a config or flag set them explicitly.
+RECIPES = {
+    "legacy": {},
+    "2026-12": {
+        # schedule: 1e-3 decaying to 1e-5 over 800 epochs, ended early by the plateau stop
+        "epochs": 800, "lr": 1e-3, "lr_gamma": 0.99426, "batch_size": 64, "crop_len": 48000, "plateau_gain": 0.025,
+        # dataset: a fifth of the random draws on the knob bounds; the oversample measured against a 32x reference
+        "edge_fraction": 0.2, "oversample": "auto",
+        # divergence guard
+        "rollback_factor": 5.0, "rollback_every": 5, "max_rollbacks": 10,
+        "stress_val_windows": 8, "stress_val_combos": 32, "stress_factor": 5, "step_skip_factor": 20,
+        "snapshot_calm_epochs": 2, "snapshot_keep": 3, "learn_failures": 32, "learn_fraction": 0.1,
+        # gates: a best must keep watched combinations in bounds, and the export must pass the per-combination gate
+        "export_gate_factor": 20, "export_gate_keep": 8,
+        "best_gate_factor": 20, "best_gate_scan_every": 25, "best_gate_max_watch": 64, "best_gate_warmup": 100,
+        "best_gate_give_up": 50, "best_gate_lr_relax": 4, "gate_energy_floor": 0.01,
+    },
+}
+DEFAULT_RECIPE = "2026-12"   # used when the config has no `recipe` key, and when there is no config
+
+
 # Defaults for the settings that are config-only (their command-line flags were removed; see
 # docs/pipeline-flags-review.md). Each equals the default the flag had, so a run that sets nothing
 # behaves exactly as it did. A config value overrides these.
@@ -1118,6 +1156,7 @@ CONFIG_ONLY_DEFAULTS = {
     "learn_fraction": 0, "trace_weights": False, "rollback_reset_epochs": 0, "export_gate_factor": 0, "export_gate_keep": 0,
     "best_gate_factor": 0, "best_gate_scan_every": 0, "best_gate_max_watch": 0, "watch_combos": None,
     "best_gate_warmup": 0, "best_gate_give_up": 0, "best_gate_lr_relax": 0, "gate_energy_floor": 0,
+    "plateau_gain": 0, "recipe": None, "allow_raw_input": False,
     "repeats": 1, "restart_decay": 0.97, "restart_max_period": None, "restart_mult": 2,
     "stale_cycles": None, "stale_epochs": None, "speaker": None, "defaults": None, "knob_boost": None,
     "nfb_comp": None, "ot_damp": "47k", "ot_snub": "10n", "koren": False, "newton_check": "fail",
@@ -1139,6 +1178,23 @@ def reject_removed_flags(argv):
         flag = tok.split("=", 1)[0]
         if flag in pipeline_config.REMOVED_FLAGS:
             sys.exit(f"run_pipeline.py: {flag} was removed: {pipeline_config.REMOVED_FLAGS[flag]}")
+
+
+def raw_input_problem(args):
+    """Why this run's `input` must not be rendered as it is, or None. The training input must be an excitation built by
+    prepare_excitation.py or build_excitation.py (they write <stem>.recipe.json beside it): a raw sweep or DI has no
+    measured sizing, no input cap, and none of the hard-attack bursts or white-noise staircase, which is how the
+    December 2026 runaways got into models (docs/runaway-failures-2026-12.md). `allow_raw_input = true` overrides."""
+    inp = getattr(args, "input", None)
+    if not inp or getattr(args, "allow_raw_input", False):
+        return None
+    sidecar = Path(inp).with_suffix(".recipe.json")
+    if sidecar.exists():
+        return None
+    return (f"input {inp} has no {sidecar.name} beside it, so it is a raw signal, not a training excitation. Build one "
+            f"first: python prepare_excitation.py --backend <backend> --config <config.toml> --sweep-file {inp} "
+            f"--output <device>_excitation.wav (or scaffold_config.py --all-in-one), and set `input` to it. "
+            f"To render the raw file anyway, set allow_raw_input = true in the config.")
 
 
 def build_parser():
@@ -1373,12 +1429,18 @@ def build_parser():
     ap._config_keys = set()   # the keys the config file set (main() uses them to tell explicit values)
     _pre.add_argument("--config", type=Path)
     _cfg_ns, _ = _pre.parse_known_args()
+    flat = {}
     if _cfg_ns.config is not None:
         if not _cfg_ns.config.exists():
             ap.error(f"--config not found: {_cfg_ns.config}")
         flat = load_config(_cfg_ns.config)
-        ap.set_defaults(**flat)
-        ap._config_keys = set(flat)
+    recipe = flat.get("recipe") or DEFAULT_RECIPE
+    if recipe not in RECIPES:
+        ap.error(f"recipe {recipe!r} is not one of {', '.join(sorted(RECIPES))}")
+    ap.set_defaults(**RECIPES[recipe], recipe=recipe)
+    ap._recipe_keys = set(RECIPES[recipe])
+    ap.set_defaults(**flat)
+    ap._config_keys = set(flat)
 
     return ap
 
@@ -1448,6 +1510,10 @@ def main():
     args.skip_combine = "combine" not in stages
     args.skip_train = "train" not in stages
     args.no_release = "release" not in stages
+    if not args.skip_generate:
+        _raw = raw_input_problem(args)
+        if _raw:
+            ap.error(_raw)
 
     # Did the USER pass --epochs / --repeats on the command line, or did they merely come from the
     # config's defaults? target-steps derives both, but an explicit flag must always win over a
@@ -1461,7 +1527,13 @@ def main():
     if args.trainer not in ("torch", "cpu"):   # argparse does not check a value that came from the config
         ap.error(f"trainer must be torch or cpu, not {args.trainer!r}")
     if args.trainer == "torch":
+        # cpu-only values that came from the recipe (not from the config or a flag) are dropped, not refused
+        for k in ({k for k, _f in CPU_GUARD_EXTRAS} | {"plateau_gain"}) & getattr(ap, "_recipe_keys", set()):
+            if k not in ap._config_keys:
+                setattr(args, k, CONFIG_ONLY_DEFAULTS.get(k, 0))
         _cpu_only = [k for k, _f in CPU_GUARD_EXTRAS if getattr(args, k, None)]
+        if getattr(args, "plateau_gain", 0):
+            _cpu_only.append("plateau_gain")
         if _cpu_only:
             ap.error("these config keys exist only for the cpu trainer (pnam-train), and param_train.py (--trainer torch) "
                      "does not have them: " + ", ".join(_cpu_only))
@@ -1651,7 +1723,8 @@ def main():
                 if getattr(args, "acm_emitted_lib", None): gen_cmd += ["--acm-emitted-lib", args.acm_emitted_lib]
                 if args.random:        gen_cmd += ["--random",       args.random]
                 if args.no_anchors:    gen_cmd += ["--no-anchors"]
-                if getattr(args, "edge_fraction", 0.0): gen_cmd += ["--edge-fraction", f"{args.edge_fraction:g}"]
+                # always forwarded: the generator's own default (0.2) is the 2026-12 recipe's, so a legacy 0 must be explicit
+                gen_cmd += ["--edge-fraction", f"{getattr(args, 'edge_fraction', 0.0) or 0.0:g}"]
                 if args.max_crest != 50.0: gen_cmd += ["--max-crest", args.max_crest]
                 if args.start_rung:    gen_cmd += ["--start-rung",   args.start_rung]
                 # Forward the capture chain EXPLICITLY. run_pipeline reads config.toml via
