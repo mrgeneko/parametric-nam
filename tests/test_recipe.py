@@ -100,8 +100,9 @@ def test_plateau_gain_is_not_forwarded_to_an_older_build(monkeypatch):
 def test_the_recipe_guards_reach_the_trainer(monkeypatch):
     over = {k: v for k, v in rp.RECIPES["2026-12"].items()
             if k not in ("epochs", "lr", "lr_gamma", "batch_size", "crop_len", "plateau_gain", "edge_fraction", "oversample")}
-    cmd = _cmd(monkeypatch, set(), rollback_lr_scale=0.5, rollback_patience=1, **over)
+    cmd = _cmd(monkeypatch, set(), rollback_lr_scale=0.5, **over)
     for flag, val in (("--export-gate-factor", "20"), ("--best-gate-factor", "20"), ("--rollback-factor", "5.0"),
+                      ("--rollback-patience", "3"), ("--rollback-lr-recover", "10"),
                       ("--step-skip-factor", "20"), ("--learn-failures", "32"), ("--gate-energy-floor", "0.01")):
         assert cmd[cmd.index(flag) + 1] == val, flag
 

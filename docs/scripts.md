@@ -1339,7 +1339,7 @@ is in `docs/runaway-failures-2026-12.md`.
 | `batch-size`, `crop-len` | 64, 48000 | the settings every December model trained with |
 | `edge-fraction` | 0.2 | a fifth of the random draws on the knob bounds; the Orange's bound-corner runaway went away with it |
 | `oversample` | `"auto"` | measured against a 32x reference; a fixed factor hid the Plexi's non-convergence |
-| rollback | factor 5, every 5 epochs, at most 10 | recover from a diverged epoch |
+| rollback | factor 5, every 5 epochs, at most 10; **patience 3, learning-rate cut undone after 10 calm epochs** (changed 2026-12-23) | recover from a diverged epoch. Before this, patience was 1 and a cut was permanent: two one-epoch validation spikes left the Joyo retrain at 27 % of its learning-rate schedule (6.9e-5 against 2.6e-4 at epoch 234). Not yet shown to help: the controlled comparison (a rollback epoch re-run with the guard off, using the weights `pnam-train` now dumps at each rollback, read with `rollback_diff.py`) is open |
 | stress validation, step skip | 8 windows of 32 combinations, factor 5; skip at 20x the running median | catch and skip loss spikes |
 | learn failures | 32 crops, 10 % of training | retrain on the crops that fail validation |
 | export and best gates | 20x the median, keep 8; scan every 25, warm-up 100, give-up 50, lr-relax 4; energy floor 0.01 | no exported model with a runaway trained combination |
@@ -1560,7 +1560,10 @@ and keep each 5 s window's raw output peak.
 
 - `--engine auto|core|torch` (both): `core` runs NeuralAmpModelerCore's `render_parametric`, the product's own path, one continuous
   render per corner (`core_infer.py`); `torch` runs the PyTorch model. `auto` (default) uses the core when its binary is found
-  (`--render-parametric PATH`, `$RENDER_PARAMETRIC`, `PATH`, or a core build beside this repo) and says so when it falls back.
+  (`--render-parametric PATH`, `$RENDER_PARAMETRIC`, `PATH`, or a core build beside this repo; of several, the newest wins) and says
+  so when it falls back. The PyTorch path ends every model in the product's 20 Hz DC blocker (`core_infer.dc_block`), as the core does.
+  `release_run.sh` refuses to run these gates without the core binary unless `ALLOW_TORCH_GATES=1`. Build the core with
+  `-DNAM_NATIVE_ARCH=ON` for speed: the strict gate on 700 corners x 2 clips took 137 s at 12 workers native, 576 s on the old core.
 - `strict_gate.py --workers N`: corners in N processes (default the CPU count, at most 16). The output does not depend on N.
 - `scan_film_runaway.py --peaks-out FILE.npz` and `strict_gate.py --peaks-from FILE.npz`: the strict gate reuses the stability
   scan's peaks for the clip they share, only when the model file, clip, level, high-pass, window length, corner list and engine all

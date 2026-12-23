@@ -1134,6 +1134,9 @@ RECIPES = {
         "edge_fraction": 0.2, "oversample": "auto",
         # divergence guard
         "rollback_factor": 5.0, "rollback_every": 5, "max_rollbacks": 10,
+        # a single bad validation epoch does not trigger a rollback (3 in a row do), and each learning-rate cut is undone after
+        # 10 calm epochs: before 2026-12-23 one-epoch spikes cost a permanent x0.5 each (Joyo ran at 27% of its schedule)
+        "rollback_patience": 3, "rollback_lr_recover": 10,
         "stress_val_windows": 8, "stress_val_combos": 32, "stress_factor": 5, "step_skip_factor": 20,
         "snapshot_calm_epochs": 2, "snapshot_keep": 3, "learn_failures": 32, "learn_fraction": 0.1,
         # gates: a best must keep watched combinations in bounds, and the export must pass the per-combination gate
