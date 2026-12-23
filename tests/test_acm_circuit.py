@@ -64,3 +64,16 @@ def test_other_backends_refuse_a_circuit_without_a_schx(tmp_path):
 
     with pytest.raises(SystemExit, match="only --backend acm"):
         gen.check_backend(src, "livespice", Parser())
+
+
+def test_a_version_3_file_gives_the_same_controls_and_takes_ids_or_aliases(tmp_path):
+    """Version 3 names controls by id in a list of their own; the earlier name is the last alias."""
+    import acm_knobs
+    acm = tmp_path / "amp.acmod"
+    acm.write_text(json.dumps({"version": 3,
+        "circuit": {"devices": [{"type": "switch", "name": "S", "nodes": ["a", "b", "c", "d"]}], "input": {"node": "in", "v0dbfs": 0.5}},
+        "controls": {"list": [{"id": "gain", "title": "Gain", "pots": ["G1", "G2"], "aliases": ["Drive", "Gain"]},
+                              {"id": "bright_switch", "title": "Bright", "switches": ["S"]}]}}))
+    assert acm_circuit.controls(acm) == {"gain": "Gain", "bright_switch": "bright_switch"}
+    assert acm_knobs.acm_circuit_controls(acm) == {"gain": 0, "Drive": 0, "Gain": 0, "bright_switch": 3}
+    assert acm_circuit.input_v0dbfs(acm) == 0.5

@@ -29,11 +29,19 @@ def read_circuit(path) -> dict:
     acm = acmod_path(path)
     try:
         doc = json.loads(acm.read_text(encoding="utf-8"))
-        return doc.get("circuit", doc)
+        circuit = doc.get("circuit", doc)
+        if doc.get("version") == 3:   # controls are a list of their own there, named by id
+            circuit = dict(circuit, parameters=[{"name": control_name(c)} for c in (doc.get("controls") or {}).get("list", [])])
+        return circuit
     except FileNotFoundError:
         raise SystemExit(f"{acm.name} not found: import the circuit first (acm_import {Path(path).name} {acm.name})")
     except (OSError, ValueError, AttributeError) as e:
         raise SystemExit(f"{acm.name} cannot be read: {e}")
+
+
+def control_name(c: dict) -> str:
+    """The name of a version 3 control: the one it had before its file was converted (the last alias), else its id."""
+    return (c.get("aliases") or [c["id"]])[-1]
 
 
 def controls(path) -> dict:

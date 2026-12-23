@@ -37,11 +37,15 @@ def acm_circuit_controls(circuit) -> dict:
                 doc = json.load(f)
             c = doc.get("circuit", doc)
             devices = {d.get("name"): d for d in c.get("devices", [])}
+            if doc.get("version") == 3:   # a control answers to its id and to each alias (acm_run takes either)
+                named = [(n, p) for p in (doc.get("controls") or {}).get("list", []) for n in [p["id"], *p.get("aliases", [])]]
+            else:
+                named = [(p["name"], p) for p in c.get("parameters", [])]
             out = {}
-            for p in c.get("parameters", []):
+            for name, p in named:
                 sw = p.get("switches") or []
                 nodes = devices.get(sw[0], {}).get("nodes", []) if sw else []
-                out[p["name"]] = len(nodes) - 1 if len(nodes) >= 3 else 0
+                out[name] = len(nodes) - 1 if len(nodes) >= 3 else 0
             _acm_controls_cache[key] = out
         return _acm_controls_cache[key]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
