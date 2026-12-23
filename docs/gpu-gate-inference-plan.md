@@ -72,6 +72,36 @@ End to end the gain is smaller (expect 8-15x): clip loading, Python overhead and
 | 3 | Same engine for `level_gate.py` and `acm_stability.py`'s model scans | |
 | 4 | Benchmarks recorded in `docs/performance-comparison.md`: strict gate time per bundle on blackbox, Studio, MacBook Pro | target: under 2 minutes each |
 
+### Phase 0 results (2026-12-23, blackbox RX 9070 XT, `pnam-render --device vulkan`, fp32)
+
+Harness: `pnam-render` with `--device cpu|vulkan` (uncommitted change to the trainer's `tools/render.cpp`) on the 44 s
+`reference/film_runaway_reference.wav`, against `render_parametric` (the NAM core).
+
+| Comparison | Result |
+|---|---|
+| Vulkan against the trainer's CPU engine, Klon w6 and Dumble | ESR 2e-13 and 5e-13, largest sample difference 3e-6 |
+| Vulkan against CPU on the Joyo fine-tune runaway corner (Drive/Voice/Level 1, Mids/Bass/Treble 0.1) at 3, 4.5 and 6 V input | peaks 7.36, 4,813 and 70,890 V, identical on both; ESR 7e-12, 7e-10, 6e-11 |
+| Vulkan against CPU on 5150 arm A, 30/45/65 Hz tones at 6 V, several corners | ESR 1e-13 to 5e-11; peaks identical to 6 digits (a 14.65 V runaway corner was not reproduced, the exact knob setting is unrecorded, but the 2.9 V growth at 45 Hz matched) |
+| The trainer's CPU engine against `render_parametric`, Klon w6 and Dumble | ESR 0.04-0.06 raw, but **1.6e-6 once the CPU output goes through a 20 Hz DC blocker**. The core's output has zero mean and zero in its first 0.5 s; nothing else differs |
+| Same, Joyo at 4.5 and 6 V | ESR 2e-3 and 1e-3 raw (DC blocker; peaks within 1.5%) |
+
+So the GPU forward is the CPU forward to float32 rounding, and the core's difference is the 20 Hz DC blocker. A confirm threshold
+of 1% on the peak is far looser than the observed difference (peaks equal to 6 digits); the screen does not need a margin below the ceiling for GPU error.
+Not yet done: fp16, Dumble/Orange runaway corners, PyTorch as a fourth reference.
+
+Throughput on 42.2 million samples (20 copies of the reference), Joyo ft1 width 8, whole clip, one corner:
+
+| Engine | Time | Samples/s |
+|---|---|---|
+| `render_parametric`, one process | 63.2 s | 0.67 M |
+| `pnam-render` CPU, 12 threads | 6.4 s | 6.6 M |
+| `pnam-render` Vulkan (includes 0.3 s start-up) | 2.1 s | 20 M (24 M without start-up) |
+
+That is 30x one core-engine process and about 3x the whole 12-core machine running the trainer's own CPU engine. The gate runs
+`render_parametric` a few corners at a time, so against 4 workers expect roughly 7x, against 12 workers about 2.5x; a forward-only
+kernel without the training layout's activation storage, and several corners per dispatch, should raise the GPU figure, but that is not measured.
+The earlier "30-50x compute" estimate holds only against a single core process; the end-to-end gain stays near the 8-15x estimate at best.
+
 ## Risks and open decisions
 
 - **Memory:** with the training forward, an example of 5 s plus context at 8 channels and 23 layers is about 180 MB of stored activations
