@@ -543,19 +543,6 @@ def _write_sized_record(config_path: Path, excitation_wav: Path, backend: str, n
     return path
 
 
-def _grid_report(config: Path) -> None:
-    """Print grid_adequacy.py's report for the placeholder grid. Advisory only: its over-target
-    cells do not stop the scaffold (grid_adequacy's own exit status is 0 for them), and a
-    failed probe is reported but does not abort the scaffold either."""
-    print("\n  grid report (grid_adequacy.py; advisory -- over-target cells do not stop anything):")
-    cmd = [sys.executable, str(Path(__file__).resolve().parent / "grid_adequacy.py"),
-           "--config", str(config), "--suggest"]
-    r = subprocess.run(cmd)
-    if r.returncode != 0:
-        print(f"  WARNING: grid report did not finish (exit {r.returncode}); no grid verdict for this "
-              f"placeholder grid. Re-run: python grid_adequacy.py --config {config} --suggest")
-
-
 DEFAULT_SYNTHETIC_SWEEP = Path(__file__).resolve().parent / "examples" / "synthetic-sweep.wav"
 
 
@@ -664,23 +651,12 @@ def main() -> None:
                          "after any grid change. Default: write the config only, render nothing.")
     ap.add_argument("--force", action="store_true",
                     help="overwrite an existing --output config (it is refused otherwise, as it may hold your edits)")
-    ap.add_argument("--grid-report", action="store_true",
-                    help="also run grid_adequacy.py on the placeholder [knobs] grid before sizing, and print "
-                         "which knob axes it cannot interpolate (advisory only: it never stops the scaffold). "
-                         "Off by default; run grid_adequacy.py yourself when you want it.")
     ap.add_argument("--skip-prepare-excitation", action="store_true",
                     help="leave `input` pointed at the raw --input clip, and do not size the excitation. "
                          "By default the excitation is sized now via prepare_excitation.py (this measures the "
                          "circuit's real saturation onset across the knob grid, and renders for minutes to hours). "
                          "The raw clip this flag keeps is what made check_transient_coverage.py hard-refuse to run "
                          "against an unsized scaffold: only skip sizing if you want that, or to defer the render.")
-    ap.add_argument("--sweep-dur-cap", type=float, default=DEFAULT_SWEEP_DUR_CAP,
-                    help=f"cap (seconds) on the excitation's sweep-file-derived portion "
-                         f"when --input exceeds it (default {DEFAULT_SWEEP_DUR_CAP:.0f}s) "
-                         f"-- build_excitation.py's own default is the WHOLE --sweep-file, "
-                         f"uncapped, which that segment doesn't need (it only "
-                         f"samples dynamics/perceptual variety; the chirps provide "
-                         f"saturation coverage). No effect if --skip-prepare-excitation.")
     args = ap.parse_args()
     if args.input is None:
         args.input = str(ensure_synthetic_sweep())
@@ -816,8 +792,6 @@ def main() -> None:
         print(f"\n  WARNING {_dim}")
 
     _excitation_backends = ("livespice", "acm", "ngspice-deck")
-    if args.grid_report and args.backend in _excitation_backends:
-        _grid_report(output)
     _onset_args = []
     if args.onset_floor_v is not None:
         _onset_args += ["--min-start-v", f"{args.onset_floor_v:g}"]
@@ -838,8 +812,8 @@ def main() -> None:
                     cmd += ["--range", f"{name}=" + ",".join(str(v) for v in _grid_for_kind(classify(name)[0], args.grid_points))]
             cmd += ["--config", str(output), "--sweep-file", str(args.input),
                     "--output", str(output.with_name(f"{output.stem}_excitation.wav"))] + _onset_args
-            if Path(args.input).exists() and sf.info(str(args.input)).duration > args.sweep_dur_cap:
-                cmd += ["--sweep-dur", f"{args.sweep_dur_cap:g}"]
+            if Path(args.input).exists() and sf.info(str(args.input)).duration > DEFAULT_SWEEP_DUR_CAP:
+                cmd += ["--sweep-dur", f"{DEFAULT_SWEEP_DUR_CAP:g}"]
             note = "  (edit the --range values to match your grid)" if args.backend == "ngspice-deck" else ""
             print(f"    2. size the excitation against YOUR grid{note}:\n       {shlex.join(cmd)}")
             print(f"       (run_pipeline.py refuses to render {args.input} until then: it is a raw signal with no .recipe.json)")
@@ -859,12 +833,12 @@ def main() -> None:
             deck_args = {"pedal_dir": args.pedal_dir, "module": args.module,
                          "probe_node": args.probe_node, "maxstep": args.maxstep}
             ok = _prepare_excitation(output, Path(args.input), excitation_wav,
-                                     args.sweep_dur_cap, n_knobs=len(names), workers=args.workers,
+                                     DEFAULT_SWEEP_DUR_CAP, n_knobs=len(names), workers=args.workers,
                                      backend="ngspice-deck", deck_args=deck_args,
                                      knob_ranges=knob_ranges, chain=_chain)
         else:
             ok = _prepare_excitation(output, Path(args.input), excitation_wav,
-                                     args.sweep_dur_cap, n_knobs=len(names), workers=args.workers,
+                                     DEFAULT_SWEEP_DUR_CAP, n_knobs=len(names), workers=args.workers,
                                      backend=("acm" if args.backend == "acm" else "livespice"),
                                      extra_args=_onset_args)
         if ok and excitation_wav.exists():

@@ -1,0 +1,68 @@
+# Plan: run the release gates' model inference on the GPU (Vulkan, MoltenVK, KosmicKrisp)
+
+Status: plan, nothing built. Written 2026-12-22.
+
+## Scope
+
+Offline batch inference only: the stability scan, the strict gate and the other scans that push thousands of knob corners through a
+model and keep each window's peak. Real-time playback stays on NeuralAmpModelerCore's CPU kernels: a GPU dispatch per 64-512 sample
+block costs more than the block's compute, and the network is sequential layer by layer.
+
+## Why
+
+A release runs the same grid through the model several times. Measured on the Dumble r3 bundle (477 corners x 2 clips x 44 s,
+1.8 billion samples):
+
+| engine | per core | whole strict gate |
+|---|---|---|
+| PyTorch (CPU) | 0.34 M samples/s | 15 min on the Studio, 90 core-minutes on the ThinkCentre |
+| NeuralAmpModelerCore `render_parametric` | 0.40 M samples/s | about the same, 1.2x better per core |
+
+Training throughput on the RX 9070 XT was about 3e7 samples/s through forward, backward and optimizer (Orange: 451 epochs x 210
+steps x 64 x 48000 samples in 9,590 s). A forward-only pass should be several times that. Estimate, not a measurement: 1e8 samples/s
+would put the Dumble strict gate under a minute.
+
+## What the trainer already has
+
+- `Engine::gpuForward` / `gpuForwardAll` (`src/engine.h`): forward of B examples of N samples, each with its own knob vector, in
+  chunks of 16 examples; `gpuForwardAll` does every tier in one submission.
+- `readNam` (`src/export.h`): loads a published `.param.nam`, so a gate can scan the exact file that ships.
+- The Vulkan tier runs on the RX 9070 XT (RADV) and on the Macs through MoltenVK or KosmicKrisp (`PNAM_GPU_SHADERS`).
+
+## Design
+
+1. **`pnam-train --scan`** (forward only, no dataset, no optimizer):
+   `pnam-train --scan MODEL.param.nam --clip CLIP.wav --corners CORNERS.csv --chunk-s 5 --context-samples N --out PEAKS.npy`.
+   The clip arrives already high-passed and scaled (the Python side keeps `_preprocess`, so the level logic stays in one place).
+   Examples are (corner, window) pairs. Output: per tier, a corners x windows matrix of raw output peaks, the same shape as
+   `scan_film_runaway.py --peaks-out`. Non-finite output is written as infinity.
+2. **Context, so windows match a continuous render.** Each example is its window plus the preceding receptive field
+   (`RECEPTIVE_FIELD_SAMPLES`, about 6,300 samples, 131.9 ms); the context's output is discarded. The window then sees the state a
+   continuous render would carry, which the PyTorch gate's zero-state windows did not give.
+3. **Product-path differences**, measured in phase 0 and, if needed, applied after the forward pass: the core's ~20 Hz DC blocker
+   (peak 0.719 against 0.745 for PyTorch on the Dumble's worst corner) and its knob smoothing (already absent after a lead-in).
+4. **Python side:** a `gpu` engine beside `core` and `torch` in `core_infer.py` / `--engine`. The peak-reuse fingerprint already
+   records the engine, so a stability scan and a strict gate share peaks only when they ran on the same one.
+5. **Screen on the GPU, confirm on the core.** The core is what plays, the GPU is what is fast. Any window above a fraction of the
+   ceiling (set from the phase 0 parity error, e.g. 0.8 x ceiling) is re-rendered with `render_parametric`, continuously, and the
+   verdict comes from that. A clean release then costs one GPU pass; a marginal one costs a few core renders.
+
+## Phases
+
+| # | Work | Done when |
+|---|---|---|
+| 0 | Parity study: GPU forward against PyTorch and `render_parametric` on Dumble r3, Orange and Joyo ft1 (window peaks, fp32 and fp16, with and without context) | max relative peak error known per bundle; choice of confirm threshold |
+| 1 | `--scan` in `pnam-train`, with ctest cases: parity with the CPU tier on the fixtures, a deliberately blown-up model gives infinity | ctest green on Linux Vulkan and on a Mac |
+| 2 | `gpu` engine in the pipeline, `--engine auto` order: gpu, core, torch; screen-and-confirm; tests with a stand-in binary as for the core | release gates agree with the core verdict on the three bundles |
+| 3 | Same engine for `level_gate.py` and `acm_stability.py`'s model scans | |
+| 4 | Benchmarks recorded in `docs/performance-comparison.md`: strict gate time per bundle on blackbox, Studio, MacBook Pro | target: under 2 minutes each |
+
+## Risks and open decisions
+
+- **Memory:** an example of 5 s plus context at 8 channels and 23 layers is about 180 MB of activations; 16 per chunk is about
+  3 GB. Use shorter windows with context (1 s) if a Mac's budget is tight.
+- **fp16** is faster but its peaks differ more; allow it only if phase 0 shows the confirm threshold still covers the error.
+- **Machines without a Vulkan device** (the ThinkCentre, the OptiPlexes) keep the core engine. `--engine auto` falls back with a note.
+- **Decision:** may the GPU result alone pass a release, or only screen for the core? This plan assumes screen-only, because the
+  core is the product.
+- **Shaders:** `PNAM_GPU_SHADERS` must be found on every machine that runs gates; `setup.sh` already locates `pnam-train`.

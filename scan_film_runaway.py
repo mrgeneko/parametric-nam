@@ -378,6 +378,52 @@ def frequency_probe(model, vals, level, flag_abs, dur=0.4):
     return rows, verdict
 
 
+def _file_sha256(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def peaks_fingerprint(nam, reference, x, floor, chunk_s, labels, engine):
+    """What a saved peak matrix is valid for: the model file, the reference clip, the level and high-pass the clip was
+    scaled to, the window length and the corner list. A reader recomputes this and refuses the file on any difference."""
+    import hashlib
+    return {"nam_sha256": _file_sha256(nam), "reference_sha256": _file_sha256(reference),
+            "peak": round(float(np.abs(x).max()), 6), "floor_hz": float(floor or 0.0), "chunk_s": float(chunk_s),
+            "n_samples": int(len(x)), "engine": engine, "labels_sha256": hashlib.sha256("\n".join(labels).encode()).hexdigest()}
+
+
+def peaks_matrix(results, labels, n_chunks):
+    """results: (peak, label, chunk) rows of one tier -> [corners, chunks]. A label that occurs twice fills both rows."""
+    where = {}
+    for i, lb in enumerate(labels):
+        where.setdefault(lb, []).append(i)
+    mat = np.full((len(labels), n_chunks), np.nan, dtype=np.float64)
+    for pk, lb, c in results:
+        for i in where[lb]:
+            mat[i, c] = pk
+    return mat
+
+
+def save_peaks(path, mats, nam, reference, x, floor, chunk_s, labels, engine):
+    import json
+    meta = peaks_fingerprint(nam, reference, x, floor, chunk_s, labels, engine)
+    meta["n_tiers"] = len(mats)
+    np.savez(path, meta=np.array(json.dumps(meta)), labels=np.array(labels),
+             **{f"tier{i}": m for i, m in enumerate(mats)})
+
+
+def load_peaks(path):
+    """(meta dict, labels list, [matrix per tier]) from a --peaks-out file."""
+    import json
+    z = np.load(path, allow_pickle=False)
+    meta = json.loads(str(z["meta"]))
+    return meta, [str(v) for v in z["labels"]], [z[f"tier{i}"] for i in range(meta["n_tiers"])]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--nam", required=True)
@@ -462,6 +508,15 @@ def main():
                          "frequencies start at 20 Hz -- below the ~7.58 Hz receptive-field floor "
                          "the model cannot represent the input at all, so anything there measures "
                          "undefined behavior rather than instability.")
+    ap.add_argument("--engine", choices=["auto", "core", "torch"], default="auto",
+                    help="what runs the model: NeuralAmpModelerCore's render_parametric (the product's own path; faster per core), "
+                         "or PyTorch. auto (default): the core when its binary is found ($RENDER_PARAMETRIC, PATH, or a "
+                         "NeuralAmpModelerCore build beside this repo), else PyTorch")
+    ap.add_argument("--render-parametric", default=None, metavar="PATH", help="the render_parametric binary for --engine core")
+    ap.add_argument("--peaks-out", default=None, metavar="FILE.npz",
+                    help="also save every window's raw peak (per tier: corners x chunks) with a fingerprint of the model, clip, "
+                         "level and corner list. strict_gate.py --peaks-from reads it to skip recomputing the same windows "
+                         "(the release runs both gates on the same clip and corners).")
     ap.add_argument("--workers", type=int, default=None,
                     help="concurrent (chunk, corner-batch) forward calls (default: cpu_count). "
                          "This model is too narrow (few channels) for PyTorch's own intra-op "
@@ -583,6 +638,10 @@ def main():
     corner_vals = {label: vals for label, vals in corners}   # for --freq-probe
     chunk_n = int(args.chunk_s * SR)
     n_chunks = len(x) // chunk_n
+    import core_infer
+    engine, core_bin = core_infer.resolve_engine(args.engine, args.render_parametric)
+    core_sizes = core_infer.tier_sizes(core_bin, args.nam, len(submodels), len(param_names)) if engine == "core" else None
+    print(f"  engine: {engine}" + (f" ({core_bin})" if core_bin else ""))
     n_batches = -(-len(corners) // args.batch_size)  # ceil
     print(f"  {len(corners)} corners x {n_chunks} chunks each "
           f"({n_batches} corner-batches/chunk, batch-size={args.batch_size}, workers={workers})"
@@ -633,18 +692,27 @@ def main():
 
     total_flagged = 0
     tier_summaries = []
+    peak_mats = []
     for tier_i, (model, _, channels) in enumerate(submodels):
         tag = f"w{channels}"
         print(f"  -- tier {tier_i + 1}/{len(submodels)} ({tag}) --")
         results = []
         done = 0
-        with ThreadPoolExecutor(max_workers=workers) as ex:
-            for batch_results in ex.map(make_score(model), jobs):
-                results.extend(batch_results)
-                done += 1
-                if len(jobs) > 10 and done % max(1, len(jobs) // 10) == 0:
-                    print(f"    {done}/{len(jobs)} corner-batches done")
+        if engine == "core":
+            mat = core_infer.window_peaks(core_bin, args.nam, x, [vals for _, vals in corners], args.chunk_s,
+                                          size=core_sizes[tier_i], workers=workers,
+                                          progress=lambda d, n: print(f"    {d}/{n} corners done"))
+            results = [(float(mat[i, c]), label, c) for i, (label, _) in enumerate(corners) for c in range(n_chunks)]
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                for batch_results in ex.map(make_score(model), jobs):
+                    results.extend(batch_results)
+                    done += 1
+                    if len(jobs) > 10 and done % max(1, len(jobs) // 10) == 0:
+                        print(f"    {done}/{len(jobs)} corner-batches done")
 
+        if args.peaks_out:
+            peak_mats.append(peaks_matrix(results, [lb for lb, _ in corners], n_chunks))
         peaks = np.array([r[0] for r in results])
         median = float(np.median(peaks))
         results.sort(key=lambda r: -r[0])
@@ -685,6 +753,10 @@ def main():
                 for f, sus, gat in rows:
                     mark = " **" if max(sus, gat) > args.flag_abs else ""
                     print(f"      {f:7d} {sus:11.3f} {gat:10.3f}{mark}")
+
+    if args.peaks_out:
+        save_peaks(args.peaks_out, peak_mats, args.nam, args.reference, x, floor, args.chunk_s, [lb for lb, _ in corners], engine)
+        print(f"  window peaks saved to {args.peaks_out}")
 
     print(f"\n  summary ({len(submodels)} tier(s)):")
     for tag, n_flagged, median, pk_max, pk_min in tier_summaries:

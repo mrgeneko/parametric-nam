@@ -194,9 +194,10 @@ def merge_onset_shards(paths):
 # replay of 437 floor-limited corners from 13 cached sizing batches (other amps) would have
 # skipped the downward extension for 385 of them (88%). The Powerball E645 is the known
 # exception -- every one of its corners is floor-limited, so nothing prunes and it costs one
-# extra no-extension pass; use --min-start-v (or --sweep-start-v) for that case. Opt out with
-# --no-prune-onset.
+# extra no-extension pass; use --min-start-v (or --sweep-start-v) for that case.
 DEFAULT_PRUNE_ONSET_MARGIN = 0.5
+# the chirp ladder, as fractions of the margined max onset (passed as --chirp-levels)
+CHIRP_LEVEL_FRACS = (0.25, 0.5, 0.75, 1.0)
 
 
 def knee_at_floor(sat):
@@ -798,22 +799,6 @@ def build_parser():
                          "missing or duplicated corner index, a solver-build mismatch, or a "
                          "corner-count disagreement -- each of which would otherwise yield a "
                          "silently mis-sized excitation.")
-    ap.add_argument("--prune-onset-margin", type=float, default=DEFAULT_PRUNE_ONSET_MARGIN,
-                    metavar="F",
-                    help="two-pass onset sizing (default: %(default)s): measure every corner with "
-                         "NO downward extension first, then extend only floor-limited corners "
-                         "whose pass-1 onset is >= F x the highest onset among corners whose knee "
-                         "was found in range. The excitation is sized from the MAX onset, so a "
-                         "corner far below it cannot matter; extending it down is pure cost. "
-                         "Replay on 13 cached amp batches: 88%% of floor-limited corners skipped. "
-                         "Not useful (but harmless: one extra pass) when EVERY corner is "
-                         "floor-limited, e.g. the ENGL Powerball E645. Ignored under --shard. "
-                         "Pruned corners keep their pass-1 onset, marked pruned_unrefined.")
-    ap.add_argument("--no-knob-ramp", action="store_true",
-                    help="skip the lower-bound ramp check (scaffold_checks.knob_ramp: ~12 short renders per knob)")
-    ap.add_argument("--no-prune-onset", action="store_true",
-                    help="opt out of onset pruning: extend every floor-limited corner downward, "
-                         "as before 2026-10-04. Use to reproduce an older sizing exactly.")
     ap.add_argument("--corner-workers", type=int, default=None, metavar="N",
                     help="measure this many knob corners concurrently (default: auto, "
                          "physical_cpu_count()//4 capped at 6). Corners are independent, so this is the "
@@ -867,8 +852,6 @@ def build_parser():
                           "Recorded in the recipe, and read by check_transient_coverage.py, which then does not require "
                           "those corners to be reached. Pick it from the loudest signal a player can realistically "
                           "deliver (a hot pickup peaks around 1-2 V). Default: none (size from the worst onset)")
-    ap.add_argument("--chirp-level-fracs", default="0.25,0.5,0.75,1.0",
-                     help="comma list of fractions of the margined max, passed as --chirp-levels")
     ap.add_argument("--sweep-peak-frac", type=float, default=1.3,
                      help="fraction of worst-case onset used for --sweep-peak. Never go BELOW "
                           "1.0: check_transient_coverage.py's own default "
@@ -1004,8 +987,7 @@ def main():
         worst, rows = worst_case_onset(backend, identity, cache_extra, knob_ranges, fixed, tmp,
                                         peak_max_v=args.peak_max_v, no_cache=args.no_cache,
                                         min_start_v=args.min_start_v, start_v=args.sweep_start_v,
-                                        prune_onset_margin=(None if args.no_prune_onset
-                                                            else args.prune_onset_margin),
+                                        prune_onset_margin=DEFAULT_PRUNE_ONSET_MARGIN,
                                         capture=_capture,
                                         corner_workers=(args.corner_workers if args.corner_workers
                                                         else max(1, min(6, physical_cpu_count() // 4))),
@@ -1028,7 +1010,7 @@ def main():
     check_lines, check_record = scaffold_checks.format_report(rows, knob_ranges, _combos)
     for line in check_lines:
         print(line)
-    if not args.no_knob_ramp and args.backend != "ngspice-deck":
+    if args.backend != "ngspice-deck":
         try:
             import numpy as _np
             from find_saturation_point import SR as _SR
@@ -1091,8 +1073,7 @@ def main():
                   f"onset among the corners that DO clip: "
                   f"{max(clipping):.4g} V" if clipping else
                   f"linear to the {args.input_ceiling_v:g} V cap: all {len(rows)} corners")
-    fracs = [float(f) for f in args.chirp_level_fracs.split(",") if f.strip()]
-    chirp_levels = [round(chirp_max * f, 4) for f in fracs]
+    chirp_levels = [round(chirp_max * f, 4) for f in CHIRP_LEVEL_FRACS]
     sweep_peak = round(worst * args.sweep_peak_frac * ceiling_scale, 4)
     # NOTE the default frac is 1.02, not 1.0 -- see --sweep-peak-frac's help for why sizing
     # EXACTLY at the measured worst is too tight to survive a re-measurement.
@@ -1184,10 +1165,9 @@ def main():
                 "worst_case_onset_v": round(float(worst), 4),
                 "corner_count": len(rows),
                 # Whether downward extension was skipped for corners that could not be the
-                # worst case. None = every corner fully extended (old behaviour / --no-prune-onset
-                # / merged shards, which cannot prune).
-                "onset_pruning": (None if (args.no_prune_onset or args.merge_onsets)
-                                  else {"margin": args.prune_onset_margin,
+                # worst case. None = every corner fully extended (merged shards, which cannot prune).
+                "onset_pruning": (None if args.merge_onsets
+                                  else {"margin": DEFAULT_PRUNE_ONSET_MARGIN,
                                         "corners_pruned": sum(1 for r in rows
                                                               if r.get("pruned_unrefined"))}),
                 "corner_set": ("structural-only (DEPRECATED --no-full-hypercube: cannot represent "

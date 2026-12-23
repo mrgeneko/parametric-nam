@@ -304,7 +304,7 @@ count, capped at 64) so the default path measures the interior rather than assum
 covers it.
 
 - `--chirp-levels` max = `--margin × worst-case onset` (default margin **2.0x** — past the onset,
-  not just at it), staged as fractions of that (`--chirp-level-fracs`, default `0.25,0.5,0.75,1.0`).
+  not just at it), staged as fractions of that (fixed at `0.25,0.5,0.75,1.0`).
 - `--sweep-peak` = `--sweep-peak-frac × worst-case onset` (default frac **1.3**). Never
   go *below* 1.0: `check_transient_coverage.py`'s default margin requires the transient content
   to reach the worst corner's own onset, and the worst corner's onset *is* worst-case onset by
@@ -487,7 +487,7 @@ a single shared definition, so **the gate is never weaker than the sizing that p
 excitation it is checking**. It probed corners only until 2026-09-04, which meant an excitation
 sized against 104 points was re-checked against 40 — a verifier weaker than its own input reads
 as confirmation while checking less. `gen_dataset_from_schx.py` runs this same gate before
-generating (`--transient-sample-grid` overrides the budget, `0` restores corners-only).
+generating, with the same knob-count-scaled interior budget.
 
 ```bash
 python check_transient_coverage.py --config ~/work/parametric-nam-models/pedals/DEVICE/config.toml \
@@ -1533,6 +1533,20 @@ bundle somewhere (e.g. your own model archive) is a separate, optional step; the
 prints the command for that at the end rather than running it.
 
 ---
+
+## `scan_film_runaway.py`, `strict_gate.py`, `core_infer.py` — the gates' model inference
+
+The stability scan and the strict gate (docs/release-criterion.md) run every trained corner of a bundle over the reference clips
+and keep each 5 s window's raw output peak.
+
+- `--engine auto|core|torch` (both): `core` runs NeuralAmpModelerCore's `render_parametric`, the product's own path, one continuous
+  render per corner (`core_infer.py`); `torch` runs the PyTorch model. `auto` (default) uses the core when its binary is found
+  (`--render-parametric PATH`, `$RENDER_PARAMETRIC`, `PATH`, or a core build beside this repo) and says so when it falls back.
+- `strict_gate.py --workers N`: corners in N processes (default the CPU count, at most 16). The output does not depend on N.
+- `scan_film_runaway.py --peaks-out FILE.npz` and `strict_gate.py --peaks-from FILE.npz`: the strict gate reuses the stability
+  scan's peaks for the clip they share, only when the model file, clip, level, high-pass, window length, corner list and engine all
+  match; otherwise it prints what differs and recomputes. `release_run.sh` passes the file between them.
+- Planned: running the same inference on the GPU (docs/gpu-gate-inference-plan.md).
 
 ## `tools/compare_grid.py` + `tools/aggregate_grid.py` — equal-window ESR comparison
 

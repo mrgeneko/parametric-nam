@@ -808,6 +808,9 @@ chmod +x "$STAGE/reproduce.sh"
 # as instability -- that produced three false alarms in one afternoon's fleet scan.
 # ---------------------------------------------------------------------------
 STABILITY_REF="${STABILITY_REF:-$HERE/reference/film_runaway_reference.wav}"
+# The stability scan saves every window's peak so the strict gate below does not recompute the first clip over the same corners
+# (strict_gate.py --peaks-from reuses the file only if the model, clip, level and corners match, and says so when it does not).
+PEAKS_FILE="$TMPD/stability_peaks.npz"
 if [ "$stability" -eq 0 ]; then
   echo "==> STABILITY GATE SKIPPED (--skip-stability) -- this bundle is NOT known to be stable"
   STABILITY_NOTE="not run (--skip-stability)"
@@ -820,7 +823,7 @@ else
   echo "==> stability gate: scanning the staged bundle against $(basename "$STABILITY_REF") ..."
   SCAN_OUT="$TMPD/stability.txt"
   if ! "$PY_BIN" "$HERE/scan_film_runaway.py" --nam "$STAGE/${PREFIX}_optimal.param.nam" \
-        --reference "$STABILITY_REF" --freq-probe 1 > "$SCAN_OUT" 2>&1; then
+        --reference "$STABILITY_REF" --freq-probe 1 --peaks-out "$PEAKS_FILE" > "$SCAN_OUT" 2>&1; then
     : # non-zero exit just means flagged windows; the parse below decides
   fi
   sed 's/^/    /' "$SCAN_OUT" | tail -25
@@ -867,8 +870,10 @@ else
   echo "==> strict gate: limiter off, $(basename "${STRICT_REFS[0]}") + $(basename "${STRICT_REFS[1]}"), every trained corner ..."
   STRICT_OUT="$TMPD/strict.txt"
   strict_rc=0
+  STRICT_PEAKS=()
+  [ -f "$PEAKS_FILE" ] && STRICT_PEAKS=(--peaks-from "$PEAKS_FILE")
   "$PY_BIN" "$HERE/strict_gate.py" --nam "$STAGE/${PREFIX}_optimal.param.nam" \
-      --reference "${STRICT_REFS[0]}" --reference "${STRICT_REFS[1]}" > "$STRICT_OUT" 2>&1 || strict_rc=$?
+      --reference "${STRICT_REFS[0]}" --reference "${STRICT_REFS[1]}" ${STRICT_PEAKS[@]+"${STRICT_PEAKS[@]}"} > "$STRICT_OUT" 2>&1 || strict_rc=$?
   sed 's/^/    /' "$STRICT_OUT" | tail -40
   case "$strict_rc" in
     0) echo "==> strict gate PASSED -- every trained corner, both clips, limiter off"

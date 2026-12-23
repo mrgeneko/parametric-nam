@@ -20,6 +20,15 @@ A model is releasable only if **both** of these pass.
 - Both reference clips: `film_runaway_reference.wav` (clip A) and `film_runaway_reference_v2.wav` (clip B).
 - Every tier, every trained corner, every 5 s window of both clips must have a raw output peak at or below 1.0.
 - A run that cannot give a verdict (no trained grid, unreadable bundle) exits 2 and counts as a refusal, not a pass.
+- **Engine:** by default (`--engine auto`) both gates run the model through NeuralAmpModelerCore's `render_parametric`, the
+  product's own signal path (knob smoothing and DC blocker included; a 0.5 s silent lead-in lets the smoothing settle), one
+  continuous render per corner. Without that binary (`$RENDER_PARAMETRIC`, `PATH`, or a core build beside this repo; `setup.sh`
+  finds it) they fall back to PyTorch with a note. A non-finite output sample counts as an infinite peak. The engine is printed at
+  the top of each gate's output.
+- **Speed:** `strict_gate.py --workers N` runs corners in N processes (default: the CPU count, at most 16); the verdict does not
+  depend on N. `scan_film_runaway.py --peaks-out` saves every window's peak and `strict_gate.py --peaks-from` reuses them for the
+  clip both gates share, when the model, clip, level, high-pass, window length, corner list and engine all match (otherwise it says
+  why and recomputes). `release_run.sh` does this, so the first clip is computed once.
 
 ## Rules
 

@@ -87,6 +87,9 @@ class GateError(Exception):
 # ---------------------------------------------------------------------------
 # fingerprint
 # ---------------------------------------------------------------------------
+# the interpolation ESR the grid check must meet
+GRID_TARGET = 0.03
+
 def _sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -515,17 +518,17 @@ def run_gate(args, config: Path, cfg: dict, prior: "dict | None") -> dict:
                                              f"failed to dispatch/render; see its own log above")
             merge_cmd = _merge_verdict_command("grid_adequacy.py", "--merge", "shard_*.json",
                                                collect_dir, config,
-                                               extra=["--target", str(args.grid_target)])
+                                               extra=["--target", str(GRID_TARGET)])
             if merge_cmd is None:
                 return fail("grid", "fleet dispatch produced no shard_*.json to merge -- "
                                     "nothing was actually probed")
             cmd = merge_cmd
         else:
-            cmd = grid_command(config, args.grid_target)
+            cmd = grid_command(config, GRID_TARGET)
         rc, secs = timed("grid", cmd)
         record("grid", "pass" if rc == 0 else "fail", rc, secs, cmd=cmd)
         if rc != 0:
-            return fail("grid", f"grid_adequacy.py exit {rc} (a cell is over target {args.grid_target}); "
+            return fail("grid", f"grid_adequacy.py exit {rc} (a cell is over target {GRID_TARGET}); "
                                     f"regrid with grid_adequacy.py --apply, then re-run the gate")
 
     # -- excitation ---------------------------------------------------------
@@ -533,7 +536,7 @@ def run_gate(args, config: Path, cfg: dict, prior: "dict | None") -> dict:
     resize, why, recipe = plan_excitation(args.resize, cfg, prior, fp0["sizing_fingerprint"])
     if resize:
         sweep = resolve_sweep_file(args.sweep_file, cfg)
-        cmd = prepare_command(cfg, config, sweep, shlex.split(args.prepare_args or ""))
+        cmd = prepare_command(cfg, config, sweep, [])
         rc, secs = timed("excitation", cmd)
         record("excitation", "pass" if rc == 0 else "fail", rc, secs, why, cmd, recipe_inputs=recipe)
         if rc != 0:
@@ -610,12 +613,8 @@ def build_parser() -> argparse.ArgumentParser:
                     "when a re-size happens and the existing recipe.json's source is gone.")
     ap.add_argument("--resize", choices=["auto", "always", "never"], default="auto",
                     help="when to re-size the excitation (default auto; see the module docstring)")
-    ap.add_argument("--prepare-args", default="", help="extra args for prepare_excitation.py, one "
-                    "quoted string (e.g. '--corner-workers 4')")
     ap.add_argument("--check-grid", action="store_true",
                     help="also run grid_adequacy.py, check-only, before sizing (opt-in)")
-    ap.add_argument("--grid-target", type=float, default=0.03,
-                    help="interpolation ESR --check-grid must meet (default 0.03)")
     ap.add_argument("--workers", metavar="host1,host2,...",
                     help="fleet mode (docs/implementation-roadmap.md item 8): shard grid "
                         "(--check-grid) and transient-coverage probing across these hosts via "
@@ -675,7 +674,7 @@ def main(argv=None) -> int:
                                                 inventory=fleet["inventory"])
                     print(f"grid:        {shlex.join(map(str, cmd))}  (then merge locally)")
                 else:
-                    print(f"grid:        {shlex.join(map(str, grid_command(config, args.grid_target)))}")
+                    print(f"grid:        {shlex.join(map(str, grid_command(config, GRID_TARGET)))}")
             if fleet:
                 print(f"fleet-wav-sync: rsync excitation to {', '.join(fleet['hosts'])}")
                 cmd, _ = transient_command_fleet(config, fleet["hosts"], fleet["repo_dirs"],

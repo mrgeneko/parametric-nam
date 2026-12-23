@@ -1398,6 +1398,10 @@ def _capture_cfg(args):
     return resolve(args)   # no --config here; run_pipeline forwards the flags
 
 
+# seconds of DC-solver startup transient excluded from the rms/peak/crest divergence-detection stats (it can
+# otherwise false-positive --max-crest on quiet, low-gain combinations). The saved .npy is NOT trimmed.
+DEFAULT_WARMUP_S = 1.0
+
 def process_one(idx: int, params: dict, out_dir: Path, input_wav: Path,
                 backend: str, circuit: str = None, schx: str = None,
                 param_map: dict = None, fixed_params: str = None,
@@ -3243,13 +3247,6 @@ def main():
                          "(the fuzz pedal's RMS 1738 where correct is 0.03) passes every one of "
                          "them. Skip only if your .schx declares rails that are not the output "
                          "stage's supply.")
-    ap.add_argument("--transient-sample-grid", type=int, default=None, metavar="N",
-                    help="interior grid points the transient gate probes ON TOP of the corner "
-                         "set. Default: the same knob-count-scaled budget scaffold_config.py "
-                         "hands prepare_excitation, so the gate is never weaker than the sizing "
-                         "that produced the excitation it is checking. 0 disables (corners only "
-                         "-- the pre-2026-09-04 behaviour, which could pass an excitation the "
-                         "sizing step would have rejected).")
     ap.add_argument("--transient-margin", type=float, default=1.0,
                     help="transient check: require transient-peak >= per-corner onset * this "
                          "(default 1.0 = must just reach onset)")
@@ -3353,13 +3350,6 @@ def main():
     ap.add_argument("--capture-order", type=int, default=None,
                     help="Virtual capture chain filter order (default: "
                          "capture_chain.DEFAULT_ORDER).")
-    ap.add_argument("--skip-warmup-s", type=float, default=1.0,
-                    help="seconds of DC-solver startup transient to exclude from the "
-                         "rms/peak/crest divergence-detection stats (the transient can "
-                         "otherwise false-positive --max-crest, especially on quiet/"
-                         "low-gain combinations). The saved .npy is NOT trimmed — sample "
-                         "position must stay aligned with sweep.wav. 0 disables. "
-                         "(default: %(default)s)")
     ap.add_argument("--seed",    type=int,  default=0)
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
@@ -3702,8 +3692,7 @@ def main():
         # the sizer that fed it -- an excitation sized against 104 points was re-checked against
         # 40, so the gate could pass something the sizing step would have caught. A gate weaker
         # than its own input is worse than no gate, because it reads as confirmation.
-        sample_grid = (args.transient_sample_grid if args.transient_sample_grid is not None
-                       else _interior_budget(len(knobs)))
+        sample_grid = _interior_budget(len(knobs))
         # SAME capture chain the render below will use: this gate compares each corner's
         # saturation onset against the excitation's transient peak, and an onset measured on
         # the raw node is not the onset of the signal that actually becomes the target.
@@ -4011,7 +4000,7 @@ def main():
                         args.backend, args.circuit, schx, param_map,
                         args.fixed_params, args.speaker, audio_frames, timeout_s,
                         args.oversample, args.max_crest, ng,
-                        warmup_s=args.skip_warmup_s, no_retry=args.no_retry,
+                        warmup_s=DEFAULT_WARMUP_S, no_retry=args.no_retry,
                         rail_rms=(None if args.skip_rail_check else rail_bound(schx)),
                         start_rung=max(args.start_rung, prev_rungs.get(i, 0)),
                         capture=_capture_cfg(args), iterations=args.iterations): i

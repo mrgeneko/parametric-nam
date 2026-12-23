@@ -182,3 +182,17 @@ Follow-ups after step 3:
 | `--values` | config key `values` |
 
 Stages: `--stages generate,combine,train,release` (default: all four). `--skip-generate`, `--skip-combine`, `--skip-train` and `--release-only` are `--stages` values, and `--no-release` leaves `release` out.
+
+## Removed 2026-12-22
+
+The first cleanup pass removed options that nothing in the configs, commands or other scripts used. Each keeps its old default as a named constant, so behaviour is unchanged.
+
+| Script | Removed | Now |
+|---|---|---|
+| `prepare_excitation.py` | `--prune-onset-margin`, `--no-prune-onset`, `--no-knob-ramp`, `--chirp-level-fracs` | `DEFAULT_PRUNE_ONSET_MARGIN`, `CHIRP_LEVEL_FRACS = (0.25, 0.5, 0.75, 1.0)` |
+| `build_excitation.py` | `--chirp-dur`, `--fade-out-ms`, `--loud-excerpt-windows`, `--loud-excerpt-peaks` (and the loud-excerpt feature) | `CHIRP_DUR_S = 6.0`, `FADE_OUT_MS = 150.0` |
+| `gen_dataset_from_schx.py` | `--skip-warmup-s`, `--transient-sample-grid` | `DEFAULT_WARMUP_S = 1.0`; the interior budget is always derived from the knob count |
+| `scaffold_config.py` | `--grid-report`, `--sweep-dur-cap` | `DEFAULT_SWEEP_DUR_CAP` |
+| `gate_config.py` | `--prepare-args`, `--grid-target` | `GRID_TARGET = 0.03` |
+
+Kept on purpose: fleet mode, multi-tier models and the G list. Still to do: retire the LiveSPICE/ngspice/LTspice backends (users import to acmod first) and the torch trainer.

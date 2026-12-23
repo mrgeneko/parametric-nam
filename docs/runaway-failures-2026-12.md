@@ -71,8 +71,10 @@ input is louder than anything it saw, or when a particular knob corner was under
 ## Process mistakes to avoid
 
 - Reporting the AC30b as ready to publish before the release gate had run.
-- Running `release_run.sh` on the ThinkCentre: `strict_gate.py` is single-threaded and took over 2 hours on the
-  Orange's 713 combinations. Run releases on the blackbox (faster cores) once its pipeline checkout is current.
+- Running `release_run.sh` on the ThinkCentre: `strict_gate.py` was single-threaded and took over 2 hours on the
+  Orange's 713 combinations. It is parallel now (`--workers`), and the gates reuse the stability scan's peaks and run on
+  NeuralAmpModelerCore's `render_parametric` when it is available (docs/release-criterion.md). Run releases on the Studio: the
+  Dumble r3 and Orange gates took 15 to 40 minutes there. The ThinkCentre is shared with other jobs and a core is about 3x slower.
 - Level-gate and scan configs without a `[knobs]` grid silently fall back to three settings or the min/max hypercube.
   Always pass a config with a `[knobs]` grid.
 - The Studio disk reached 100 % (101 MB free). A new job there failed with "No space left on device". Intermediate

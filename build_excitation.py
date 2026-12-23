@@ -9,7 +9,7 @@ capture sweep (frequency sweep + noise-staircase + calibration blips), not music
 its high crest factor comes from that structure. A genuine real-playing recording works
 equally well here and is not required to be this specific file. Separately, this tool ALSO
 generates its own internal amplitude-stepped log sine tones -- those are called "chirps"
-(--chirp-levels/--chirp-f0/--chirp-f1/--chirp-dur) specifically so the name does not collide
+(--chirp-levels/--chirp-f0/--chirp-f1) specifically so the name does not collide
 with --sweep-file, which is an unrelated, externally-supplied concept.
 
 A high-crest --sweep-file clip samples its own loud region essentially never (<0.1% of time
@@ -55,6 +55,11 @@ import numpy as np
 import soundfile as sf
 
 SR = 48000
+# seconds per amplitude step of the chirp ladder. Was 3, raised to 6 (2026-09-16) alongside the --chirp-f0 floor drop so time per
+# octave does not shrink: a log sweep spends time per OCTAVE, not per Hz, so widening 40-12000 Hz (8.23 octaves) to 15-12000 Hz
+# (9.64 octaves) at 3 s would have cut density from 0.365 to 0.311 s/octave; 6 s raises it to 0.622.
+CHIRP_DUR_S = 6.0
+FADE_OUT_MS = 150.0   # tail fade on the whole composite
 
 
 def _audio_provenance(path, x=None):
@@ -212,14 +217,6 @@ def main():
                          "caught (see scan_film_runaway.py). Sizing is unaffected by this knob "
                          "-- it comes from a separate onset probe, not the chirp itself.")
     ap.add_argument("--chirp-f1", type=float, default=12000.0)
-    ap.add_argument("--chirp-dur", type=float, default=6.0,
-                    help="seconds per amplitude step. Was 3 -- raised to 6 (2026-09-16) "
-                         "alongside the --chirp-f0 floor drop so time-per-octave doesn't "
-                         "shrink: a log sweep spends time per OCTAVE, not per Hz, so widening "
-                         "the sweep (40-12000 Hz, 8.23 octaves) to (15-12000 Hz, 9.64 octaves) "
-                         "at the old 3s would have cut density from 0.365 to 0.311 s/octave "
-                         "fleet-wide, not just at the new low end. 6s instead raises it to "
-                         "0.622 s/octave -- denser than before, not just not-worse.")
     ap.add_argument("--noise-burst-src", default=None,
                     help="source WAV to pull a broadband white-noise burst staircase from -- "
                          "default: same file as --sweep-file. A sine chirp only tests ONE "
@@ -258,14 +255,6 @@ def main():
                          "Default 0.03s gives crest factor ~8.5.")
     ap.add_argument("--synth-burst-dur", type=float, default=0.5,
                     help="duration (s) of each synthesized transient burst")
-    ap.add_argument("--loud-excerpt-windows", default=None, metavar="START,END;START,END",
-                    help="windows (seconds into --sweep-file) to repeat at higher level. Each "
-                         "window is normalized by ITS OWN peak to every --loud-excerpt-peaks "
-                         "value, so the file's real hard attacks (which sit far below the file "
-                         "peak) are also supervised at boosted-input levels. Read from the "
-                         "untruncated file.")
-    ap.add_argument("--loud-excerpt-peaks", default=None,
-                    help="comma list of peaks (V) for --loud-excerpt-windows")
     ap.add_argument("--gated-burst-peaks", default=None,
                     help="comma list of peaks (V) for hard-gated tone bursts (see "
                          "_gated_tone_bursts). One set of bursts per level.")
@@ -276,7 +265,6 @@ def main():
                          "test of the same kind of sound (default: %(default)s)")
     ap.add_argument("--gated-burst-on-ms", default="30,60,120,250",
                     help="on-times cycled across the bursts, ms (default: %(default)s)")
-    ap.add_argument("--fade-out-ms", type=float, default=150.0)
     ap.add_argument("--level-envelope-db", default=None, metavar="LO,HI",
                     help="vary the sweep's level over time: a slow seeded random gain wandering "
                          "between LO and HI dB relative to --sweep-peak (e.g. -20,3.5). The "
@@ -311,7 +299,7 @@ def main():
     pad = np.zeros(int(SR * 0.1), dtype=np.float32)
     lead_silence = np.zeros(int(SR * args.lead_silence_s), dtype=np.float32)
     parts = ([lead_silence] if args.lead_silence_s > 0 else []) + [sweep_seg, pad] + \
-            [_fade(_log_sweep(args.chirp_f0, args.chirp_f1, args.chirp_dur, a), 8, 8)
+            [_fade(_log_sweep(args.chirp_f0, args.chirp_f1, CHIRP_DUR_S, a), 8, 8)
              for a in chirp_levels]
 
     noise_burst = None
@@ -342,23 +330,6 @@ def main():
             synth_bursts.append(burst)
             parts += [pad, burst]
 
-    loud_windows, loud_peaks, loud_secs = [], [], 0.0
-    if args.loud_excerpt_windows:
-        if not args.loud_excerpt_peaks:
-            raise SystemExit("--loud-excerpt-windows needs --loud-excerpt-peaks")
-        fx, fsr = sf.read(args.sweep_file, dtype="float32")
-        if fx.ndim > 1: fx = fx[:, 0]
-        loud_windows = [tuple(float(v) for v in w.split(",")) for w in args.loud_excerpt_windows.split(";") if w.strip()]
-        loud_peaks = [float(p) for p in args.loud_excerpt_peaks.split(",") if p.strip()]
-        for a in loud_peaks:
-            for w0, w1 in loud_windows:
-                win = fx[int(SR * w0):int(SR * w1)]
-                if len(win) == 0:
-                    raise SystemExit(f"--loud-excerpt-windows {w0},{w1} is empty against {args.sweep_file}")
-                ex = _fade((win / max(np.abs(win).max(), 1e-9) * a).astype(np.float32), 10, 10)
-                parts += [pad, ex]
-                loud_secs += len(ex) / SR
-
     gated_peaks, gated_freqs, gated_on_ms, gated_secs = [], [], [], 0.0
     if args.gated_burst_peaks:
         gated_peaks = [float(p) for p in args.gated_burst_peaks.split(",") if p.strip()]
@@ -370,7 +341,7 @@ def main():
             gated_secs += len(gb) / SR
 
     comp = np.concatenate(parts)
-    nf = int(SR * args.fade_out_ms / 1000)
+    nf = int(SR * FADE_OUT_MS / 1000)
     if nf > 0: comp[-nf:] *= np.sin(np.linspace(np.pi / 2, 0, nf)) ** 2
 
     sf.write(args.output, comp, SR, subtype="FLOAT")
@@ -387,8 +358,6 @@ def main():
         print(f"  synth burst: {len(burst)/SR:.2f}s  peak={b_peak:.3f}  "
               f"crest={b_peak/(b_rms+1e-12):.2f}  (target level {peak:.3f})")
 
-    if loud_windows:
-        print(f"  loud excerpts: {len(loud_windows)} windows x peaks {loud_peaks} = {loud_secs:.1f}s")
     if gated_peaks:
         print(f"  gated tone bursts: {len(gated_freqs)} freqs x peaks {gated_peaks} = {gated_secs:.1f}s")
 
@@ -409,19 +378,17 @@ def main():
             "chirp_levels": chirp_levels,
             "chirp_f0": args.chirp_f0,
             "chirp_f1": args.chirp_f1,
-            "chirp_dur": args.chirp_dur,
+            "chirp_dur": CHIRP_DUR_S,
             "noise_burst_src": args.noise_burst_src or (args.sweep_file if noise_burst is not None else None),
             "noise_burst_window": args.noise_burst_window if noise_burst is not None else None,
             "noise_burst_peak": args.noise_burst_peak,
             "synth_burst_peaks": synth_peaks or None,
             "synth_burst_decay_tau": args.synth_burst_decay_tau if synth_peaks else None,
             "synth_burst_dur": args.synth_burst_dur if synth_peaks else None,
-            "loud_excerpt_windows": [list(w) for w in loud_windows] or None,
-            "loud_excerpt_peaks": loud_peaks or None,
             "gated_burst_peaks": gated_peaks or None,
             "gated_burst_freqs": gated_freqs or None,
             "gated_burst_on_ms": gated_on_ms or None,
-            "fade_out_ms": args.fade_out_ms,
+            "fade_out_ms": FADE_OUT_MS,
             "level_envelope_db": env_range,
             "level_envelope_dwell_s": args.level_envelope_dwell_s if env_range else None,
             "level_envelope_seed": args.level_envelope_seed if env_range else None,
