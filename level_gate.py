@@ -26,6 +26,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from scan_film_runaway import SR, load_all_submodels, bundle_grid_corners, full_grid_corners
+import core_infer
 
 FREQ_HZ = 1000.5          # the analysis' bin-aligned test tone
 STEADY = 2048             # samples measured at the end of each tone
@@ -57,7 +58,7 @@ def sweep(model, knob_sets, level_list, batch=8):
             ks = knob_sets[k0:k0 + batch]
             cond = torch.tensor(ks, dtype=torch.float32)
             with torch.no_grad():
-                y = model(tone.repeat(len(ks), 1, 1), cond)[:, 0].numpy()
+                y = core_infer.dc_block(model(tone.repeat(len(ks), 1, 1), cond))[:, 0].numpy()   # the product's DC blocker
             for i in range(len(ks)):
                 out_db[k0 + i, li] = _rms_db(y[i, -STEADY:])
                 peak[k0 + i, li] = float(np.abs(y[i, -STEADY:]).max())

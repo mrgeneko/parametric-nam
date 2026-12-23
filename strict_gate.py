@@ -112,7 +112,7 @@ def _scan_slice(task):
             inp = seg.view(1, 1, -1).repeat(len(batch), 1, 1)
             cond = torch.tensor([vals for _, vals in batch], dtype=torch.float32)
             with torch.no_grad():
-                pk = model(inp, cond).abs().amax(dim=(1, 2))
+                pk = core_infer.dc_block(model(inp, cond)).abs().amax(dim=(1, 2))   # the product's DC blocker
             for i, (label, _) in enumerate(batch):
                 p = float(pk[i])
                 entry = (p, c, b0 + i, label)

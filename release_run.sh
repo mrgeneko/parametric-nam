@@ -807,6 +807,26 @@ chmod +x "$STAGE/reproduce.sh"
 # probes knob values and amplitudes the model was never trained on and reports EXTRAPOLATION
 # as instability -- that produced three false alarms in one afternoon's fleet scan.
 # ---------------------------------------------------------------------------
+# THE GATES MUST RUN THE PRODUCT'S ENGINE. Their ceiling is a statement about what plays, and what plays is NeuralAmpModelerCore
+# (render_parametric), which ends every model in a 20 Hz DC blocker. The PyTorch fallback now applies the same blocker
+# (core_infer.dc_block), but a release that quietly fell back to it on a machine with no core is not what was checked: the
+# 5150 Lead passed the Studio's gates on PyTorch at 0.937 and read 1.022 (over the 1.0 ceiling) on the core. So a stability,
+# strict or level gate with no render_parametric stops here; ALLOW_TORCH_GATES=1 is the deliberate override and is recorded.
+CORE_BIN=$("$PY_BIN" -c "import sys; sys.path.insert(0, sys.argv[1]); import core_infer; print(core_infer.find_binary() or '')" "$HERE" 2>/dev/null || true)
+if [ "$stability" -eq 1 ] && [ -z "$CORE_BIN" ]; then
+  if [ "${ALLOW_TORCH_GATES:-0}" = "1" ]; then
+    echo "==> GATES ON PYTORCH (ALLOW_TORCH_GATES=1): no render_parametric found -- the verdict is NOT the product's engine"
+    ENGINE_NOTE="PyTorch with the DC blocker (no render_parametric; ALLOW_TORCH_GATES=1)"
+  else
+    echo "==> no render_parametric binary (set RENDER_PARAMETRIC=, put it on PATH, or build NeuralAmpModelerCore with" >&2
+    echo "    -DNAM_NATIVE_ARCH=ON beside this repo). The gates judge the product's engine and will not fall back to PyTorch" >&2
+    echo "    silently. To run them on PyTorch anyway, deliberately: ALLOW_TORCH_GATES=1" >&2
+    exit 1
+  fi
+else
+  echo "==> gates run on the core: ${CORE_BIN:-n/a}"
+  ENGINE_NOTE="NeuralAmpModelerCore render_parametric"
+fi
 STABILITY_REF="${STABILITY_REF:-$HERE/reference/film_runaway_reference.wav}"
 # The stability scan saves every window's peak so the strict gate below does not recompute the first clip over the same corners
 # (strict_gate.py --peaks-from reuses the file only if the model, clip, level and corners match, and says so when it does not).
@@ -882,7 +902,7 @@ else
   sed 's/^/    /' "$STRICT_OUT" | tail -40
   case "$strict_rc" in
     0) echo "==> strict gate PASSED -- every trained corner, both clips, limiter off"
-       STRICT_NOTE="strict gate passed (limiter off, both reference clips, every trained corner)" ;;
+       STRICT_NOTE="strict gate passed (limiter off, both reference clips, every trained corner; engine: ${ENGINE_NOTE:-unknown})" ;;
     1) if ! grep -q "STRICT GATE: FAIL" "$STRICT_OUT"; then
          echo "==> STRICT GATE could not run (exit 1, no verdict line) -- see the output above." >&2
          exit 1

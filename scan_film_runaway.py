@@ -55,6 +55,7 @@ import torch
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from param_train import ParametricA2, parametric_ctor_kwargs
+import core_infer
 from run_pipeline import load_config
 from gen_dataset_from_schx import grid_combinations
 
@@ -349,7 +350,7 @@ def frequency_probe(model, vals, level, flag_abs, dur=0.4):
         for shape in (env, gate):
             sig = (sine * shape * level).astype(np.float32)
             with torch.no_grad():
-                o = model(torch.from_numpy(sig).unsqueeze(0).unsqueeze(0), cond)
+                o = core_infer.dc_block(model(torch.from_numpy(sig).unsqueeze(0).unsqueeze(0), cond))
             pk.append(float(o.abs().max()))
         rows.append((f, pk[0], pk[1]))
     over = [r for r in rows if max(r[1], r[2]) > flag_abs]
@@ -655,7 +656,7 @@ def main():
             inp = torch.from_numpy(seg).float().unsqueeze(0).unsqueeze(0).repeat(B, 1, 1)  # [B,1,T]
             cond = torch.tensor([vals for _, vals in batch], dtype=torch.float32)          # [B,num_params]
             with torch.no_grad():
-                pred = model(inp, cond)                                                    # [B,1,T]
+                pred = core_infer.dc_block(model(inp, cond))                               # [B,1,T], with the product's DC blocker
             pk = pred.abs().amax(dim=(1, 2))                                                # [B]
             return [(float(pk[i]), label, c) for i, (label, _) in enumerate(batch)]
         return score

@@ -28,10 +28,34 @@ BLOCK = 512      # frames per process() call, as a host would use
 HERE = Path(__file__).resolve().parent
 
 
+DC_BLOCKER_HZ = 20.0
+
+
+def dc_block(y, sr=SR):
+    """What the product does to every model's output: NeuralAmpModelerCore runs a one-pole DC blocker,
+    y[n] = x[n] - x[n-1] + a*y[n-1] with a = 1 - 2*pi*20/sr, state starting at zero (parametric_wavenet.cpp, a2 fast path).
+    The models carry a small DC offset (about 0.0025 on the 5150 Lead); removing it moves peaks, and sub-bass windows by up
+    to ~9 %: the 5150 Lead's worst window read 0.937 without the blocker and 1.022 with it. Every PyTorch peak that is judged
+    against the product's ceiling goes through this. y: numpy array or torch tensor, time on the last axis; returns the same type."""
+    import scipy.signal
+    a = 1.0 - 2.0 * np.pi * DC_BLOCKER_HZ / sr
+    try:
+        import torch
+        if isinstance(y, torch.Tensor):
+            out = scipy.signal.lfilter([1.0, -1.0], [1.0, -a], y.detach().cpu().numpy().astype(np.float64), axis=-1)
+            return torch.from_numpy(out.astype(np.float32))
+    except ImportError:
+        pass
+    return scipy.signal.lfilter([1.0, -1.0], [1.0, -a], np.asarray(y, dtype=np.float64), axis=-1).astype(np.float32)
+
+
 def _candidates():
-    for base in (HERE.parent / "NeuralAmpModelerCore", Path.home() / "work" / "NeuralAmpModelerCore"):
-        for sub in ("build/tools", "build_release/tools", "build-release/tools"):
-            yield base / sub / BINARY
+    # Both the plain checkout and a "-main" one beside it (a fresh build kept apart from an old checkout whose binary is
+    # stale: the Studio's 2026-10-08 build refuses every schema-3 model). find_binary takes the NEWEST that exists.
+    for name in ("NeuralAmpModelerCore", "NeuralAmpModelerCore-main"):
+        for base in (HERE.parent / name, Path.home() / "work" / name):
+            for sub in ("build/tools", "build_release/tools", "build-release/tools"):
+                yield base / sub / BINARY
 
 
 def find_binary(explicit=None):
@@ -46,9 +70,9 @@ def find_binary(explicit=None):
     path = shutil.which(BINARY)
     if path:
         return str(Path(path).resolve())
-    for c in _candidates():
-        if c.is_file() and os.access(c, os.X_OK):
-            return str(c.resolve())
+    found = [c for c in _candidates() if c.is_file() and os.access(c, os.X_OK)]
+    if found:
+        return str(max(found, key=lambda c: c.stat().st_mtime).resolve())
     return None
 
 

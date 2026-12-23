@@ -23,8 +23,12 @@ A model is releasable only if **both** of these pass.
 - **Engine:** by default (`--engine auto`) both gates run the model through NeuralAmpModelerCore's `render_parametric`, the
   product's own signal path (knob smoothing and DC blocker included; a 0.5 s silent lead-in lets the smoothing settle), one
   continuous render per corner. Without that binary (`$RENDER_PARAMETRIC`, `PATH`, or a core build beside this repo; `setup.sh`
-  finds it) they fall back to PyTorch with a note. A non-finite output sample counts as an infinite peak. The engine is printed at
-  the top of each gate's output.
+  finds it) they fall back to PyTorch with a note, and the PyTorch path applies the same 20 Hz DC blocker (`core_infer.dc_block`)
+  so its peaks are the product's. Until 2026-12-23 it did not: the 5150 Lead's worst window read 0.937 on PyTorch and 1.022 on
+  the core (over the 1.0 ceiling), and the older Joyo bundle passed on PyTorch yet peaked at 5.3 and 30.2 on the core.
+  `release_run.sh` therefore refuses to run the stability, strict and level gates with no `render_parametric` binary
+  (`ALLOW_TORCH_GATES=1` overrides it and the bundle records "PyTorch"). A non-finite output sample counts as an infinite peak.
+  The engine is printed at the top of each gate's output.
 - **Speed:** `strict_gate.py --workers N` runs corners in N processes (default: the CPU count, at most 16); the verdict does not
   depend on N. `scan_film_runaway.py --peaks-out` saves every window's peak and `strict_gate.py --peaks-from` reuses them for the
   clip both gates share, when the model, clip, level, high-pass, window length, corner list and engine all match (otherwise it says
