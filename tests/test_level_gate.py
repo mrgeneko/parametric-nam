@@ -86,3 +86,18 @@ def test_level_gate_refuses_gpu_without_pnam_train(tmp_path, monkeypatch, capsys
     monkeypatch.delenv("PNAM_TRAIN", raising=False)
     monkeypatch.setattr(lg.core_infer.shutil, "which", lambda n: None)
     assert lg.main(["--nam", str(tmp_path / "x.nam"), "--engine", "gpu"]) == 2
+
+
+def test_knob_sets_are_the_raw_values_inside_the_trained_range(tmp_path):
+    """A model trained on 0.1..1.0 takes knob values 0.1..1.0, not 0..1: the gate must not hand it 0.0 for its lowest edge."""
+    import json
+    nam = tmp_path / "m_optimal.param.nam"
+    params = [{"name": "Dist", "min": 0.1, "max": 1.0, "default": 0.55}, {"name": "Tone", "min": 0.2, "max": 0.9, "default": 0.5}]
+    nam.write_text(json.dumps({"config": {"submodels": [{"model": {"config": {"parametric": {"parameters": params}}}}]}}))
+    (tmp_path / "dataset_params.csv").write_text("idx,Dist,Tone\n0,0.1,0.2\n1,0.55,0.5\n2,1.0,0.9\n")
+    sets, src = lg.knob_sets_for(str(nam), ["Dist", "Tone"], 64)
+    got = {label: vals for label, vals in sets}
+    assert got["all min"] == [0.1, 0.2] and got["all max"] == [1.0, 0.9] and got["default knobs"] == [0.55, 0.5]
+    trained = [vals for label, vals in sets if label not in ("default knobs", "all min", "all max")]
+    assert trained == [[0.1, 0.2], [0.55, 0.5], [1.0, 0.9]]
+    assert min(min(v) for v in trained) >= 0.1

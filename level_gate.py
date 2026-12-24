@@ -110,8 +110,17 @@ def judge(level_list, out_db, peak, labels, max_expansion, ceiling):
 
 
 def knob_sets_for(nam_path, param_names, max_combos, config=None):
+    """Knob settings to probe, as the RAW knob values the model takes (the core's --knobs, pnam-train --scan corners and the
+    network's conditioning input are all the same numbers). Until 2026-12-24 the trained combinations were rescaled to 0..1 by the
+    parameters' min and max, and "all min"/"all max" were 0 and 1: for a model trained on 0.1..1.0 that fed knob values BELOW the
+    trained range (a combination at the 0.1 edge went in as 0.0), which the DS-2 model turned into 231 V while the core, given the
+    real values, gave 0.2 V."""
     P = len(param_names)
-    sets = [("default (all 0.5)", [0.5] * P), ("all min", [0.0] * P), ("all max", [1.0] * P)]
+    meta = json.loads(Path(nam_path).read_text())["config"]["submodels"][-1]["model"]["config"]["parametric"]["parameters"]
+    lo = [float(m["min"]) for m in meta]
+    hi = [float(m["max"]) for m in meta]
+    mid = [float(m.get("default", (m["min"] + m["max"]) / 2)) for m in meta]
+    sets = [("default knobs", mid), ("all min", lo), ("all max", hi)]
     src = "no trained grid found; default and extreme knobs only"
     corners = None
     if config:
@@ -123,14 +132,10 @@ def knob_sets_for(nam_path, param_names, max_combos, config=None):
         elif (Path(nam_path).parent / "config.toml").exists():
             corners, src = full_grid_corners(str(Path(nam_path).parent / "config.toml"), param_names), "config.toml beside the .nam"
     if corners:
-        meta = json.loads(Path(nam_path).read_text())["config"]["submodels"][-1]["model"]["config"]["parametric"]["parameters"]
-        lo = np.array([m["min"] for m in meta], dtype=float)
-        hi = np.array([m["max"] for m in meta], dtype=float)
         idx = np.unique(np.linspace(0, len(corners) - 1, min(max_combos, len(corners))).round().astype(int))
         for i in idx:
             label, vals = corners[i]
-            norm = np.clip((np.asarray(vals, dtype=float) - lo) / np.where(hi > lo, hi - lo, 1.0), 0.0, 1.0)
-            sets.append((label, [float(v) for v in norm]))
+            sets.append((label, [float(v) for v in vals]))
         src = f"{len(idx)} of {len(corners)} trained combinations from {src}"
     return sets, src
 

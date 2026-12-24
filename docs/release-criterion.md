@@ -66,6 +66,11 @@ every tier at the default knobs, the knob extremes and up to 64 trained combinat
 15 dB faster than its input between any two levels, or its raw peak exceeds 2.0. Reported, not failed: default-knob dynamic range, the
 Chainsmith-style `gainDB`, and missing `input_level_dbu` / placeholder `loudness`.
 
+The knob settings are the model's raw knob values (its parameters' min, default and max, and the trained combinations as rendered),
+the same numbers the core's `--knobs` takes. Until 2026-12-24 they were rescaled by min and max to 0..1, so a model trained on 0.1..1.0
+was probed at knob values below its trained range (the lowest edge went in as 0.0); the Boss DS-2 read 231 V there and failed, while at its
+real values the gate passes it (worst peak 0.38 V).
+
 Why: Chainsmith's analysis averages the gain at -12/-6/0 dBFS into `gainDB` and normalizes by it, overriding the file's `loudness`. The
 Mark V is clean at its trained 0.53 V peak but gives +143 dB RMS at -1 dBFS, so it read `gainDB` 41.6, a 148.7 dB dynamic range (the next
 highest loaded model: 50.7) and played about 40 dB too quiet. No metadata change can fix that; the model has to behave at 1 V.
