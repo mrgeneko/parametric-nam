@@ -1357,6 +1357,12 @@ It also adds loud sustained mid-frequency tones (110, 220, 440, 880 and 1760 Hz,
 `--no-mid-tones` to omit, `--mid-tone-peaks` to choose the levels), about 19 s of extra audio. A band-by-amplitude analysis of the
 Joyo excitation (2026-12-23) found 0.2-0.7 s per third-octave band above 0.6 V between 250 Hz and 2 kHz, and none above 1.5 V; the
 tones fill that gap. They are placed away from the gated-burst frequencies so the two sets probe different points.
+It also adds dense hard-gated bursts: 30 ms at every 1/12 octave from 80 to 6000 Hz (75 frequencies), at the top two chirp levels,
+about 12 s of extra audio (`--no-dense-bursts` to omit, `--dense-burst-peaks` to choose the levels). The start phase alternates sine/cosine
+between neighbours and flips at the second level, so every frequency gets both attacks. They exist because the Dartford 30 (Vox AC30) ran
+away on gated 2.7-2.9 kHz bursts (46-147 V where the circuit gives 0.4 V) from 1.4 V up while passing every other gate: the 12-frequency
+gated set, a third of an octave apart, has bursts at 2637 and 3520 Hz, so a band a tenth of an octave wide fell between them. A 20 ms
+burst gave the same peak as 250 ms. `burst_probe.py` is the matching gate.
 `gen_dataset_from_schx.py --edge-fraction` defaults to 0.2 to match.
 
 The pipeline refuses to render an `input` that has no `<stem>.recipe.json` beside it: that file is written by
@@ -1552,6 +1558,20 @@ bundle somewhere (e.g. your own model archive) is a separate, optional step; the
 prints the command for that at the end rather than running it.
 
 ---
+
+## `burst_probe.py` — hard-gated burst gate (added 2026-12-23)
+
+`python burst_probe.py --nam PATH/model.param.nam [--levels 1.0,1.25] [--ceiling 2.0] [--f-lo 80 --f-hi 6000] [--config config.toml] [--workers N]`
+
+At every trained corner (the bundle's `dataset_params.csv`), one continuous core render of hard-gated 120 ms tone bursts at every 1/12
+octave, each in a 0.5 s slot, once starting at zero and once with a full-height step, at each fraction of the device's trained input peak
+(`dataset_config.json` `input.peak`). FAIL (exit 1) if a burst at a fraction of 1.0 or below leaves the raw output above `--ceiling`;
+fractions above 1.0 are printed as notes (they show how close the edge is). Exit 2 = could not run. Needs the core (`render_parametric`);
+`release_run.sh` step 5.8 runs it as a hard gate (`--skip-stability` overrides; with no core binary the step is refused unless
+`ALLOW_TORCH_GATES=1`, which records it as not run). About 2 min at 12 native workers for 700 corners.
+
+First run (2026-12-23, trained peak): Dartford 30 FAIL (60 V at 2874 Hz), Orange FAIL (4.3 V at 1613 Hz), older Joyo FAIL (94 V at
+959 Hz); Dumble, Joyo r3 and the 5150 arm C pass. At 1.25x the trained peak Dumble (5241 V) and Joyo r3 (1394 V) blow up.
 
 ## `scan_film_runaway.py`, `strict_gate.py`, `core_infer.py` — the gates' model inference
 

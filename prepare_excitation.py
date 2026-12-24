@@ -974,6 +974,14 @@ def build_parser():
                          "sustained 110-1760 Hz tones (1.2 s each) are added at the chirp levels of 1 V and above. "
                          "A band-by-amplitude analysis of the Joyo excitation (2026-12-23) found almost no loud "
                          "narrowband energy between 250 Hz and 2 kHz.")
+    ap.add_argument("--dense-burst-peaks", default=None, metavar="V,V,..|auto",
+                    help="passed through to build_excitation.py: peaks (V) of dense hard-gated 80-6000 Hz bursts at 1/12-octave "
+                         "steps. Added automatically at the top two chirp levels with the default attack bursts; see --no-dense-bursts.")
+    ap.add_argument("--no-dense-bursts", action="store_true",
+                    help="do NOT add the dense gated bursts. By default, when hard-attack bursts are added, a 30 ms hard-gated "
+                         "burst at every 1/12 octave from 80 to 6000 Hz is added at the top two chirp levels (about 12 s). The "
+                         "12-frequency gated set is a third of an octave apart; the Dartford 30 (Vox AC30, 2026-12-23) ran away "
+                         "on 2.7-2.9 kHz bursts that fell between its 2637 and 3520 Hz bursts, and passed every other gate.")
     ap.add_argument("--no-attack-bursts", action="store_true",
                     help="do NOT add hard-attack bursts. By default, when --input-ceiling-v is given and neither "
                          "--synth-burst-peaks nor --gated-burst-peaks is set, both are added at the derived chirp levels "
@@ -1162,6 +1170,10 @@ def main():
         args.mid_tone_peaks = "auto"
         print("mid-frequency tones: sustained 110-1760 Hz tones added at the chirp levels of 1 V and above (--no-mid-tones to omit)")
 
+    if args.synth_burst_peaks == args.gated_burst_peaks == "auto" and not args.no_dense_bursts and not args.dense_burst_peaks:
+        args.dense_burst_peaks = "auto"
+        print("dense gated bursts: 30 ms bursts at every 1/12 octave, 80-6000 Hz, added at the top two chirp levels (--no-dense-bursts to omit)")
+
     build_script = HERE / "build_excitation.py"
     cmd = [sys.executable, str(build_script),
            "--sweep-file", args.sweep_file, "--output", args.output,
@@ -1193,6 +1205,11 @@ def main():
             cmd += ["--mid-tone-peaks", ",".join(str(p) for p in loud)]
         else:
             cmd += ["--mid-tone-peaks", args.mid_tone_peaks]
+    if args.dense_burst_peaks:
+        if args.dense_burst_peaks == "auto":
+            cmd += ["--dense-burst-peaks", ",".join(str(p) for p in sorted(chirp_levels)[-2:])]
+        else:
+            cmd += ["--dense-burst-peaks", args.dense_burst_peaks]
     if args.gated_burst_peaks:
         gpeaks = (",".join(str(p) for p in chirp_levels)
                   if args.gated_burst_peaks == "auto" else args.gated_burst_peaks)

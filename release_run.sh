@@ -946,6 +946,42 @@ else
   esac
 fi
 
+# ---------------------------------------------------------------------------
+# 5.8 BURST PROBE (burst_probe.py). Hard-gated tone bursts at every 1/12 octave from 80 to 6000 Hz, at every trained corner,
+# at the device's trained input peak, through the core. FAILS a model whose raw output exceeds 2.0 on any of them. Added
+# 2026-12-23: the Dartford 30 (Vox AC30) passed the strict and level gates and every scan, and gave 46-147 V on gated
+# 2.7-2.9 kHz bursts (the circuit gives 0.4 V); the Orange gives 4.3 V at 1.6 kHz. Needs the core: it is 150 renders of 6 s per
+# corner, hours on PyTorch, so with no render_parametric it is refused unless ALLOW_TORCH_GATES=1 (then recorded as not run).
+# Exit status 2 means it could not run; that is a refusal, not a pass. Same --skip-stability override.
+# ---------------------------------------------------------------------------
+if [ "$stability" -eq 0 ]; then
+  echo "==> BURST PROBE SKIPPED (--skip-stability) -- this bundle is NOT known to survive hard-gated bursts"
+  BURST_NOTE="not run (--skip-stability)"
+elif [ -z "$CORE_BIN" ]; then
+  echo "==> BURST PROBE NOT RUN (ALLOW_TORCH_GATES=1, no render_parametric): this bundle is NOT known to survive hard-gated bursts"
+  BURST_NOTE="not run (no render_parametric; ALLOW_TORCH_GATES=1)"
+else
+  echo "==> burst probe: hard-gated 80-6000 Hz bursts at 1/12 octave, trained input peak, every trained corner ..."
+  BURST_OUT="$TMPD/burst.txt"
+  burst_rc=0
+  "$PY_BIN" "$HERE/burst_probe.py" --nam "$STAGE/${PREFIX}_optimal.param.nam" --render-parametric "$CORE_BIN" > "$BURST_OUT" 2>&1 || burst_rc=$?
+  sed 's/^/    /' "$BURST_OUT" | tail -30
+  case "$burst_rc" in
+    0) echo "==> burst probe PASSED -- no gated burst up to the trained input level exceeds 2.0"
+       BURST_NOTE="burst probe passed (hard-gated 80-6000 Hz bursts, 1/12 octave, trained input peak, every trained corner; engine: ${ENGINE_NOTE:-unknown})" ;;
+    1) if ! grep -q "BURST PROBE: FAIL" "$BURST_OUT"; then
+         echo "==> BURST PROBE could not run (exit 1, no verdict line) -- see the output above." >&2
+         exit 1
+       fi
+       echo "==> BURST PROBE FAILED: a hard-gated tone burst at or below the trained input level drives the raw output" >&2
+       echo "    above 2.0 at a trained combination. Remedy: retrain with the dense gated bursts in the excitation" >&2
+       echo "    (prepare_excitation.py adds them by default). To publish regardless, re-run with --skip-stability." >&2
+       exit 1 ;;
+    *) echo "==> BURST PROBE could not run (exit $burst_rc) -- see the output above." >&2
+       exit 1 ;;
+  esac
+fi
+
 echo "==> bundle ready at $STAGE:"
 ls -1 "$STAGE" | sed 's/^/      /'
 
