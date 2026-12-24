@@ -207,15 +207,15 @@ def test_a_second_repair_is_refused_and_force_never_clobbers_the_original(tmp_pa
     run(ds, pa, pb)
     with pytest.raises(SystemExit, match="already repaired"):
         run(ds, pa, pb)
-    # Re-introduce a glitch so --force has something to patch: it gets past the flag, but the
-    # pre-repair copy is the only original and must never be overwritten.
+    # Re-introduce a glitch so --force has something to patch: the pre-repair copy is the only original and must never be
+    # overwritten, so the second repair's backup gets its own number (before 2026-12-24 --force could never succeed at all).
     orig = np.load(ds / "outputs.pre_repair.npy").copy()
     arr = np.load(ds / "outputs.npy")
     arr[2] = spike(arr[2].astype(np.float64), 5000).astype(np.float32)
     np.save(ds / "outputs.npy", arr)
-    with pytest.raises(SystemExit, match="refusing to overwrite"):
-        run(ds, pa, pb, force=True)
+    run(ds, pa, pb, force=True)
     assert np.array_equal(np.load(ds / "outputs.pre_repair.npy"), orig)
+    assert (ds / "outputs.pre_repair.2.npy").exists()
 
 
 def test_clean_dataset_is_left_alone(tmp_path):
@@ -255,3 +255,27 @@ def test_cli_dry_run(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "combo   1" in out and "dry run" in out
     assert not (ds / "outputs.pre_repair.npy").exists()
+
+
+def test_a_row_that_is_mostly_a_different_render_is_refused_not_patched(tmp_path):
+    ds, raws, pa, pb = build_dataset(tmp_path, glitch_rows=())
+    out = np.load(ds / "outputs.npy")
+    out[1] = out[1] + 0.2                                  # the whole row is off by far more than tol: a coarser render, not a glitch
+    np.save(ds / "outputs.npy", out)
+    with pytest.raises(SystemExit, match="not a glitch"):
+        run(ds, pa, pb)
+    assert not (ds / "outputs.pre_repair.npy").exists()   # nothing was written
+
+
+def test_force_repairs_again_and_keeps_the_first_backup(tmp_path):
+    ds, raws, pa, pb = build_dataset(tmp_path)
+    run(ds, pa, pb)
+    first = np.load(ds / "outputs.pre_repair.npy").copy()
+    out = np.load(ds / "outputs.npy")
+    out[0] = spike(out[0], 30000)                          # a new glitch after the first repair
+    np.save(ds / "outputs.npy", out)
+    with pytest.raises(SystemExit, match="already repaired"):
+        run(ds, pa, pb)
+    run(ds, pa, pb, force=True)
+    assert np.array_equal(np.load(ds / "outputs.pre_repair.npy"), first)        # the original is untouched
+    assert (ds / "outputs.pre_repair.2.npy").exists()

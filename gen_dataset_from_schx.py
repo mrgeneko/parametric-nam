@@ -738,7 +738,10 @@ def random_combinations(knobs: List[str], n: int, seed: int = 0,
         import itertools
         target = len(combos) + n_edge
         if len(knobs) <= 8:                                # every corner of the hypercube
-            for bits in itertools.product((0, 1), repeat=len(knobs)):
+            corners = list(itertools.product((0, 1), repeat=len(knobs)))
+            if len(corners) > target - len(combos):        # a budget smaller than 2^K: a spread of corners, not the first few in
+                rng.shuffle(corners)                       # product order (every one with the first knobs low; 2026-12-24 review)
+            for bits in corners:
                 if len(combos) >= target:
                     break
                 c = {k: (hi[k] if b else lo[k]) for k, b in zip(knobs, bits)}
@@ -821,6 +824,17 @@ SPIKE_ABS_FLOOR = 2.0
 
 def sig_path(out_dir: Path, idx: int) -> Path:
     return out_dir / "sig" / f"{idx // 100:02d}" / f"{idx:06d}.npy"
+
+
+def sig_files(out_dir: Path) -> "list[Path]":
+    """Every finished render under sig/, in index order. Not sorted(rglob): that is lexicographic on the PATH, so with 10,000 or more
+    combinations `sig/100/...` sorts before `sig/11/...` and row i of outputs.npy stops being combination i (the directory is
+    `idx // 100:02d`). And not every *.npy: a renderer killed inside np.save leaves `000001.tmp123_456.npy`, whose stem is not an
+    integer, which crashed the resume and the collect (2026-12-24 review)."""
+    sig = Path(out_dir) / "sig"
+    if not sig.exists():
+        return []
+    return sorted((p for p in sig.rglob("*.npy") if p.stem.isdigit()), key=lambda p: int(p.stem))
 
 
 def rail_bound(schx_path: str) -> "float | None":
@@ -1886,7 +1900,7 @@ def combine(out_dir: Path, output_peak: float = DEFAULT_OUTPUT_PEAK, normalize: 
         print("params.csv not found", file=sys.stderr)
         sys.exit(1)
 
-    npy_paths = sorted((out_dir / "sig").rglob("*.npy"))
+    npy_paths = sig_files(out_dir)
     if not npy_paths:
         print("No .npy files found under sig/", file=sys.stderr)
         sys.exit(1)
@@ -1921,6 +1935,16 @@ def combine(out_dir: Path, output_peak: float = DEFAULT_OUTPUT_PEAK, normalize: 
     # means the dataset is silently incomplete. This used to warn and write
     # outputs.npy anyway -- a hole in the grid that only surfaces much later, if at
     # all, as an unexplained gap in per-combo ESR results.
+    _cfg_path = out_dir / "config.json"
+    if _cfg_path.is_file():
+        try:
+            _want = json.loads(_cfg_path.read_text()).get("combination_count")
+        except ValueError:
+            _want = None
+        if _want and int(_want) != n_combos:
+            sys.exit(f"FATAL: config.json says {int(_want)} combinations, but {n_combos} were rendered under sig/ ({total_rows} rows in "
+                     f"params.csv). The dataset is short: a worker that was quarantined or never ran leaves its chunks unrendered, "
+                     f"and nothing else counts them. Render the missing combinations, then combine.")
     if failed or total_rows != n_combos or ok_rows != n_combos:
         for idx, err in failed:
             print(f"FAILED combination idx={idx}: {err}", file=sys.stderr)
@@ -3928,7 +3952,7 @@ def main():
         if changed:
             print(f"WARNING: {out_dir} was rendered by another renderer build.", file=sys.stderr)
         sys.exit(0)
-    rendered = (out_dir / "sig").exists() and any((out_dir / "sig").rglob("*.npy"))
+    rendered = bool(sig_files(out_dir))
     if rendered and old is None:
         print(f"WARNING: {out_dir} holds renders but no readable config.json: they are kept, and nothing can check what made them.",
               file=sys.stderr)
@@ -3985,7 +4009,7 @@ def main():
         # person needs and would otherwise have to rediscover.
         csv_w.writerow(_params_header(knobs))
 
-    existing = {int(p.stem) for p in (out_dir / "sig").rglob("*.npy")} if (out_dir / "sig").exists() else set()
+    existing = {int(p.stem) for p in sig_files(out_dir)}
     to_run = [(i, p) for i, p in enumerate(combos) if i not in existing]
     print(f"Resume: {len(existing)} done, {len(to_run)} remaining")
 
@@ -4096,7 +4120,7 @@ def main():
     if aborted:
         sys.exit(1)
     total = time.time() - t0
-    ok = len(list((out_dir / "sig").rglob("*.npy"))) if (out_dir / "sig").exists() else 0
+    ok = len(sig_files(out_dir))
     print(f"\nDone: {ok}/{len(combos)} files in {total:.0f}s "
           f"({total / max(len(combos), 1) * 1000:.0f} ms/combo)")
 
@@ -4124,6 +4148,12 @@ def main():
 
     _report_oracle_warnings(out_dir)
 
+    if fail_errors:
+        # exit 0 here made a chunk with failed combinations look finished: distribute_pull counted it OK and never requeued it, and the
+        # run reported success while --combine later refused the dataset (2026-12-24 review)
+        print(f"\nFAILED: {len(fail_errors)} of {len(to_run)} combination(s) did not render (first error: {fail_errors[0]}). "
+              f"Exiting non-zero; a re-run renders only the missing ones.", file=sys.stderr)
+        sys.exit(1)
     print(f"\nPost-process with:  python gen_dataset_from_schx.py --combine {out_dir}")
 
 

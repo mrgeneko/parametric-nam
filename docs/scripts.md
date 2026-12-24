@@ -517,6 +517,28 @@ For a hand-written ngspice deck with no `.schx` at all, `--backend ngspice-deck`
 `[knobs]`/`[fixed]`/pedal-dir/module/probe-node TOML convention as `preflight.py`/
 `prepare_excitation.py`.
 
+### Dataset generation fixes (2026-12-24 review)
+
+- **Index order.** `combine` and the resume listed renders with `sorted(rglob)`, which is lexicographic on the path: from 10,000
+  combinations `sig/100/...` sorted before `sig/11/...` and row i of `outputs.npy` was no longer combination i. Both now go through
+  `gen_dataset_from_schx.sig_files`, which sorts by index and ignores a killed renderer's `NNNNNN.tmpPID_TID.npy` (it crashed every
+  resume and collect with a `ValueError`).
+- **Short datasets.** `combine` refuses a dataset with fewer renders than the `combination_count` in its `config.json`. `distribute_pull.py`
+  counts chunks still queued when every worker is quarantined as failed (they were neither completed nor failed, and the run exited 0),
+  exits non-zero when the collected dataset is inconsistent, and a generator run with any failed combination exits 1 so the chunk is
+  requeued instead of counted OK.
+- **Collect.** A requeued chunk can leave an `ok=0` row on one worker and the `ok=1` row on another; `merge_params` keeps the success
+  whatever the file order. `--repair-missing` sets an orphan render (no `params.csv` row) aside as `NNNNNN.npy.orphan` first, because the
+  renderer skips an index whose `.npy` exists, so the repair used to render nothing. The chunk-aliasing warning fires on a shared factor
+  (6 chunks against a 4-value axis), not only on exact divisibility.
+- **Edge corners.** With an edge budget smaller than the 2^K hypercube corners, they are drawn at random rather than the first few in
+  product order (which all had the first knobs low).
+- **Captures.** `gen_dataset_from_captures.py` refuses a wet capture that covers under 98% of the sweep after alignment (it was padded with
+  silence and trained as the target), and resamples a `.nam` model's output back to the dataset's rate.
+- **`repair_dataset_glitches.py`** stops when more than `--max-patch-frac` (2%) of a row would be patched (that is a different render, not a
+  glitch), and `--force` now works: the second backup is `outputs.pre_repair.2.npy`.
+- **`shard_ctl.py status`** counts renders in `sig/NN/` (it globbed `sig/*.npy` and always said 0).
+
 ### Config consistency (2026-12-24 review)
 
 - **`random = N` draws from `bounds`, not `[knobs]`.** The generator samples from `--bounds` (default 0..1 per knob) and never reads

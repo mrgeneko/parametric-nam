@@ -895,10 +895,11 @@ def _warn_chunk_aliasing(gen_args, chunks):
     axes = [(n, c) for n, c in _parse_range_axes(gen_args) if c >= 2]
     if not axes:
         return
-    frozen = [(n, c) for n, c in axes if chunks % c == 0]
+    import math
+    frozen = [(n, c) for n, c in axes if math.gcd(chunks, c) > 1]   # a shared factor, not only divisibility, shrinks the axis in a shard
     if not frozen:
         return
-    log("WARNING chunk-count aliasing: --chunks %d is divisible by %s"
+    log("WARNING chunk-count aliasing: --chunks %d shares a factor with %s"
         % (chunks, ", ".join(f"{n}'s {c} values" for n, c in frozen)))
     log("        Those knobs are CONSTANT inside every shard, so each shard's own "
         "knob-sensitivity check goes blind and reports them as 0.00% / 'may have no effect'.")
@@ -907,7 +908,7 @@ def _warn_chunk_aliasing(gen_args, chunks):
     for _, c in axes:
         total_grid *= c
     for cand in range(chunks, chunks + 24):
-        if all(cand % c for _, c in axes):
+        if all(math.gcd(cand, c) == 1 for _, c in axes):
             log(f"        Use --chunks {cand} instead (coprime with every axis; "
                 f"~{total_grid / cand:.1f} combinations per chunk).")
             break
@@ -931,7 +932,12 @@ def merge_params(shard_csvs, out_path):
             if rdr.fieldnames:
                 hdr = hdr or rdr.fieldnames
             for r in rdr:
-                rows[int(r["idx"])] = r
+                i = int(r["idx"])
+                # a chunk requeued after a failure leaves an ok=0 row on one worker and the ok=1 row on another; the file order
+                # must not decide which one survives (2026-12-24 review): a success is never replaced by a failure
+                if i in rows and rows[i].get("ok") == "1" and r.get("ok") != "1":
+                    continue
+                rows[i] = r
     if not hdr:
         return 0, []
     with open(out_path, "w", newline="") as fh:
@@ -973,6 +979,11 @@ def _repair_missing(local_dir: Path, config_path, extra_args, missing_npy, repo_
     base_args = gen_args_from_config(config_path, repo_root) + list(extra_args)
     ok = []
     for idx in missing_npy:
+        # the renderer skips an index whose .npy exists, so an orphan (no params.csv row) was never regenerated: the repair rendered
+        # nothing, appended no row, and the dataset stayed inconsistent. Set the unverifiable file aside first (kept, not deleted).
+        for f in local_dir.glob(f"sig/**/{idx:06d}.npy"):
+            f.rename(f.with_name(f.name + ".orphan"))
+            log(f"  repair: set aside {f.name} (a render with no params.csv row) as {f.name}.orphan")
         log(f"  repair: regenerating index {idx} (--shard {idx}-{idx}/{total}) ...")
         cmd = [sys.executable, str(repo_root / "gen_dataset_from_schx.py"), *base_args,
                "--output", str(local_dir), "--shard", f"{idx}-{idx}/{total}"]
@@ -1080,7 +1091,7 @@ def _collect(workers, remote_out, local_dir, config_path=None, extra_args=(), re
     if n_rows == 0:
         log("  collect: no params.csv found on any worker -- nothing merged")
         return False   # explicit: a bare `return` gave None, which is only ACCIDENTALLY falsy
-    npy_idx = sorted(int(p.stem) for p in local_dir.glob("sig/**/*.npy"))
+    npy_idx = sorted(int(p.stem) for p in local_dir.glob("sig/**/*.npy") if p.stem.isdigit())
     log(f"  collect: {len(csv_idx)} params rows, {len(npy_idx)} .npy files -> {local_dir}")
     csv_set, npy_set = set(csv_idx), set(npy_idx)
     orphan_npy = sorted(npy_set - csv_set)     # .npy exists, no params.csv row for it
@@ -1104,7 +1115,7 @@ def _collect(workers, remote_out, local_dir, config_path=None, extra_args=(), re
                 # orphan_npy happens in the first place).
                 with open(local_dir / "params.csv", newline="") as fh:
                     csv_idx = sorted(int(r["idx"]) for r in csv.DictReader(fh))
-                npy_idx = sorted(int(p.stem) for p in local_dir.glob("sig/**/*.npy"))
+                npy_idx = sorted(int(p.stem) for p in local_dir.glob("sig/**/*.npy") if p.stem.isdigit())
                 csv_set, npy_set = set(csv_idx), set(npy_idx)
                 consistent = csv_set == npy_set
                 log(f"  collect: after repair -- {len(csv_idx)} params rows, "
@@ -1119,7 +1130,7 @@ def _collect(workers, remote_out, local_dir, config_path=None, extra_args=(), re
     # anywhere. Only enforced when the caller knows N (per-item mode always does; the legacy
     # --chunks path does not always have one, so this stays opt-in).
     if expected_count is not None:
-        sizes = {p.stat().st_size for p in local_dir.glob("sig/**/*.npy")}
+        sizes = {p.stat().st_size for p in local_dir.glob("sig/**/*.npy") if p.stem.isdigit()}
         if not _check_expected(csv_idx, npy_idx, sizes, expected_count):
             consistent = False
     for f in scratch.glob("*.csv"):
@@ -1663,20 +1674,20 @@ def run_collect(job, workers, output, collect_dest, *, per_item, item_count, con
             collect_remote_out.append(f"{resolved[w.host]}/slot-{k}")
             collect_labels.append(f"{w.host}-slot{k}")
         if sink:
-            _collect_to_sink(collect_workers, collect_remote_out, sink, no_combine,
-                             labels=collect_labels, expected_count=item_count,
-                             direct=not no_direct_sink)
+            return _collect_to_sink(collect_workers, collect_remote_out, sink, no_combine,
+                                    labels=collect_labels, expected_count=item_count,
+                                    direct=not no_direct_sink)
         else:
-            job.collect(collect_workers, collect_remote_out, collect_dest, config, extra_args,
-                        no_combine, repair_missing, labels=collect_labels,
-                        expected_count=item_count)
+            return job.collect(collect_workers, collect_remote_out, collect_dest, config, extra_args,
+                               no_combine, repair_missing, labels=collect_labels,
+                               expected_count=item_count)
     else:
         remote_out = [resolved[w.host] for w in workers]
         if sink:
-            _collect_to_sink(workers, remote_out, sink, no_combine, direct=not no_direct_sink)
+            return _collect_to_sink(workers, remote_out, sink, no_combine, direct=not no_direct_sink)
         else:
-            job.collect(workers, remote_out, collect_dest, config, extra_args, no_combine,
-                        repair_missing)
+            return job.collect(workers, remote_out, collect_dest, config, extra_args, no_combine,
+                               repair_missing)
 
 
 def main():
@@ -2039,12 +2050,19 @@ def main():
                                     daemon=True) for w in workers]
     for t in threads: t.start()
     for t in threads: t.join()
+    if queue:
+        # every worker was quarantined (or stopped) with chunks still waiting: they were never rendered, and without this they were
+        # neither "completed" nor "failed", so the run exited 0 and the collect merged a short dataset (2026-12-24 review)
+        failed_final += len(queue)
+        log(f"{len(queue)} chunk(s) were never rendered ({', '.join(str(c) for c in list(queue)[:8])}{' ...' if len(queue) > 8 else ''}): "
+            f"no worker was left to take them (all quarantined or stopped)")
 
     elapsed = (time.time() - t_start) / 3600
     log(f"done in {elapsed:.2f} h -- {completed} chunk(s) ok, {failed_final} failed")
 
+    collected = None
     if args.collect:
-        run_collect(job, workers, args.output, args.collect, per_item=per_item,
+        collected = run_collect(job, workers, args.output, args.collect, per_item=per_item,
                     item_count=item_count, config=args.config, extra_args=extra_args,
                     # after a failed chunk, files in a worker's output dir may be left from an earlier run with other
                     # settings (it refused to resume them), and they merge cleanly: never build outputs.npy from that
@@ -2064,7 +2082,9 @@ def main():
     for w in sorted(workers, key=lambda x: -x.rate):
         log(f"  {w.host:<12} {w.done:3d} chunks  {w.rate:6.2f} chunks/h"
             + (f"  ({w.failed} failure(s))" if w.failed else ""))
-    return 1 if failed_final else 0
+    if collected is False:
+        log("collect: the merged dataset is NOT consistent (see the warnings above); exiting non-zero")
+    return 1 if failed_final or collected is False else 0
 
 
 if __name__ == "__main__":

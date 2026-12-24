@@ -174,7 +174,7 @@ def cmd_status(args, _passthrough):
     info = json.loads(rf.read_text())
     pid = info.get("pid")
     running = _is_ours(pid, info.get("marker", "gen_dataset_from_schx"))
-    n = len(list((out_dir / "sig").glob("*.npy"))) if (out_dir / "sig").is_dir() else 0
+    n = len([p for p in (out_dir / "sig").rglob("*.npy") if p.stem.isdigit()]) if (out_dir / "sig").is_dir() else 0
     print(f"{'RUNNING' if running else 'not running'}  pid={pid} pgid={info.get('pgid')} "
           f"host={info.get('host')} started={info.get('started')}")
     print(f"  output   {out_dir}  ({n} combination(s) rendered)")

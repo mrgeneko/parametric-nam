@@ -220,7 +220,10 @@ def detect_delay(dry_wav: Path, wet_wav: Path) -> tuple:
     return int(delay), source
 
 
-def _align_wet(y: np.ndarray, delay: int, target_len: int) -> np.ndarray:
+MIN_WET_COVERAGE = 0.98
+
+
+def _align_wet(y: np.ndarray, delay: int, target_len: int, min_coverage: float = MIN_WET_COVERAGE) -> np.ndarray:
     """Shift a wet capture so index i lines up with the shared dry sweep.wav's index i, using
     NAM's own delay-sign convention (positive = wet lags dry; see nam.data.Data's docstring:
     "we get rid of the start of x, end of y"). Unlike NAM's own _apply_delay_int (which
@@ -232,6 +235,12 @@ def _align_wet(y: np.ndarray, delay: int, target_len: int) -> np.ndarray:
     elif delay < 0:
         y = np.concatenate([np.zeros(-delay, dtype=y.dtype), y])
     if len(y) < target_len:
+        # a capture that stops early used to be padded with digital silence and trained as the target for the rest of the sweep
+        # (expected_frames was len(sig), so the length check could not see it; 2026-12-24 review). A rounding-sized shortfall is padded;
+        # anything more is a bad capture.
+        if len(y) < min_coverage * target_len:
+            raise ValueError(f"the wet capture covers only {100 * len(y) / target_len:.0f}% of the sweep after alignment "
+                             f"({len(y)} of {target_len} samples); padding it with silence would train that silence as the output")
         y = np.concatenate([y, np.zeros(target_len - len(y), dtype=y.dtype)])
     else:
         y = y[:target_len]
@@ -407,7 +416,13 @@ def main():
                 g = gcd(sr_model, sr_in)
                 x = resample_poly(x, sr_model // g, sr_in // g).astype(np.float32)
             sig = _run_model(model, x)
-            sig_sr, tag, rung = sr_model, "nam-capture", 0
+            if sr_model != sr_in:      # the dataset is at sr_in: bring the model's output back, or it is stored at the wrong rate
+                from scipy.signal import resample_poly
+                from math import gcd
+                g = gcd(sr_model, sr_in)
+                sig = resample_poly(sig, sr_in // g, sr_model // g).astype(np.float32)
+                sig = np.concatenate([sig, np.zeros(max(0, len(inp) - len(sig)), dtype=np.float32)])[:len(inp)]
+            sig_sr, tag, rung = sr_in, "nam-capture", 0
             if not meta0:
                 meta0 = json.loads(f.read_text()).get("metadata", {}) or {}
         proc_t = time.time() - t0

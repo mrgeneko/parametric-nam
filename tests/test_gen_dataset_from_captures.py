@@ -27,7 +27,7 @@ import gen_dataset_from_captures as gdc
 def test_align_wet_positive_delay_drops_leading_samples_and_pads():
     # wet lags dry by 3 samples: the first 3 are "dead time" before the response starts.
     y = np.array([9, 9, 9, 1, 2, 3, 4], dtype=np.float32)
-    out = gdc._align_wet(y, delay=3, target_len=7)
+    out = gdc._align_wet(y, delay=3, target_len=7, min_coverage=0.0)
     np.testing.assert_array_equal(out, [1, 2, 3, 4, 0, 0, 0])
 
 
@@ -40,7 +40,7 @@ def test_align_wet_negative_delay_prepends_silence():
 
 def test_align_wet_zero_delay_just_pads_or_truncates():
     y = np.array([1, 2, 3], dtype=np.float32)
-    np.testing.assert_array_equal(gdc._align_wet(y, 0, target_len=5), [1, 2, 3, 0, 0])
+    np.testing.assert_array_equal(gdc._align_wet(y, 0, target_len=5, min_coverage=0.0), [1, 2, 3, 0, 0])
     np.testing.assert_array_equal(gdc._align_wet(y, 0, target_len=2), [1, 2])
 
 
@@ -330,3 +330,13 @@ def test_a_knob_absent_from_the_mapping_header_is_appended_sorted_never_dropped(
 def test_without_a_mapping_csv_the_fallback_is_still_sorted():
     # filename-parsed captures have no column order to inherit -- token order can vary per file
     assert sorted({"Treble", "Bass", "Drive"}) == ["Bass", "Drive", "Treble"]
+
+
+def test_align_wet_refuses_a_capture_that_covers_only_part_of_the_sweep():
+    import numpy as np
+    import pytest
+    y = np.ones(500, dtype=np.float32)
+    with pytest.raises(ValueError, match="covers only"):
+        gdc._align_wet(y, delay=0, target_len=1000)          # half the sweep would have been trained as digital silence
+    out = gdc._align_wet(np.ones(995, dtype=np.float32), delay=0, target_len=1000)   # a rounding-sized shortfall is padded
+    assert len(out) == 1000 and out[-1] == 0.0

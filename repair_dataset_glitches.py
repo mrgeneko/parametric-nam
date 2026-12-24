@@ -104,7 +104,7 @@ def _sha256(path: Path) -> str:
 
 def repair(dataset: Path, pat_a: str, pat_b: str, tol: float, pad_ms: float, merge_ms: float,
            fade_ms: float, dry_run: bool = False, force: bool = False,
-           combos: list[int] | None = None, log=print) -> dict:
+           combos: list[int] | None = None, log=print, max_patch_frac: float = 0.02) -> dict:
     cfg_path, out_path = dataset / "config.json", dataset / "outputs.npy"
     cfg = json.loads(cfg_path.read_text())
     if cfg.get("glitch_repair") and not force:
@@ -129,6 +129,13 @@ def repair(dataset: Path, pat_a: str, pat_b: str, tol: float, pad_ms: float, mer
             raise SystemExit(f"combination {i}: lengths differ (dataset {len(x)}, a {len(a)}, b {len(b)})")
         spans, m = detect_spans(x, a, b, tol, pad, gap)
         worst = float(np.abs(x - m).max())
+        patched = sum(e - s for s, e in spans)
+        if patched > max_patch_frac * len(x):
+            # most of the row "disagrees" with the median of two other renders: that is a different render (a coarser oversample whose
+            # truncation error exceeds tol), not a glitch, and patching it would replace the data (2026-12-24 review)
+            raise SystemExit(f"combination {i}: {patched} of {len(x)} samples ({100 * patched / len(x):.1f}%) would be patched, more "
+                             f"than {100 * max_patch_frac:.0f}% (--max-patch-frac). That is not a glitch: check that both renders "
+                             f"use the oversample and settings of the dataset, or raise --tol.")
         report[i] = {"spans": [[int(s), int(e)] for s, e in spans],
                      "samples": int(sum(e - s for s, e in spans)), "max_outlier": worst}
         log(f"  combo {i:3d}: {len(spans):2d} span(s), {report[i]['samples']:7d} samples patched, "
@@ -143,6 +150,11 @@ def repair(dataset: Path, pat_a: str, pat_b: str, tol: float, pad_ms: float, mer
         return summary
 
     backup = dataset / "outputs.pre_repair.npy"
+    if backup.exists() and force:     # --force repairs a repaired dataset again: keep the first backup, number the next
+        n = 2
+        while (dataset / f"outputs.pre_repair.{n}.npy").exists():
+            n += 1
+        backup = dataset / f"outputs.pre_repair.{n}.npy"
     if backup.exists():
         raise SystemExit(f"{backup} already exists; refusing to overwrite the only pre-repair copy")
     digest = _sha256(out_path)
@@ -179,11 +191,14 @@ def main() -> None:
     ap.add_argument("--fade-ms", type=float, default=0.5, help="crossfade at span edges (default 0.5)")
     ap.add_argument("--combos", help="comma-separated row indices to consider (default: all)")
     ap.add_argument("--dry-run", action="store_true", help="report only; write nothing")
-    ap.add_argument("--force", action="store_true", help="repair even if already repaired")
+    ap.add_argument("--force", action="store_true", help="repair even if already repaired (the earlier backup is kept)")
+    ap.add_argument("--max-patch-frac", type=float, default=0.02,
+                    help="stop if more than this share of a combination's samples would be patched (default 0.02): that is a "
+                         "different render, not a glitch")
     a = ap.parse_args()
     combos = [int(c) for c in a.combos.split(",")] if a.combos else None
     repair(a.dataset, a.render_a, a.render_b, a.tol, a.pad_ms, a.merge_ms, a.fade_ms,
-           dry_run=a.dry_run, force=a.force, combos=combos)
+           dry_run=a.dry_run, force=a.force, combos=combos, max_patch_frac=a.max_patch_frac)
 
 
 if __name__ == "__main__":
