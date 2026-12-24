@@ -79,7 +79,7 @@ CONFIG_ONLY = frozenset({
 })
 
 # Command-line options that are settable only from the command line (not from a config).
-CLI_ONLY = frozenset({"stages"})
+CLI_ONLY = frozenset({"stages", "release_on_hold"})   # release_on_hold: a per-run override of the HOLD block, never a standing config setting
 
 # Config keys that were removed. A config that still sets one is an error that says what to do.
 REMOVED_KEYS = {
