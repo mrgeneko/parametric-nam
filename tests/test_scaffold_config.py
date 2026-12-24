@@ -333,6 +333,22 @@ def test_write_backend_validity_changes_only_that_member(tmp_path):
     assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
 
 
+def test_write_backend_validity_v3_goes_in_extra(tmp_path, capsys):
+    import json
+    text = _V2_TEXT.replace('"version": 2', '"version": 3')
+    assert "extra.backend_validity" in (_diverged(tmp_path, text=text), capsys.readouterr().out)[1]
+    cf = _diverged(tmp_path, text=text, write_validity=True)
+    d = json.loads(cf.read_text(encoding="utf-8"))
+    assert "backend_validity" not in d
+    assert d["extra"]["backend_validity"]["livespice"]["valid"] is False and d["extra"]["public_name"] == "x"
+
+
+def test_write_backend_validity_v3_keeps_an_existing_verdict(tmp_path, capsys):
+    text = '{"version": 3, "extra": {"backend_validity": {"livespice": {"valid": true}}}}'
+    cf = _diverged(tmp_path, text=text, write_validity=True)
+    assert cf.read_text() == text and "left untouched" in capsys.readouterr().out
+
+
 def test_write_backend_validity_v1_flat_and_keeps_other_entries(tmp_path):
     import json
     text = ('{"version": 1, "name": "P",\n "backend_validity": {"ngspice": {"valid": true}},\n'

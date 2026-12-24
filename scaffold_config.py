@@ -287,7 +287,7 @@ def _write_validity(circuit_file: Path, merged: dict) -> None:
 def _report_divergence(schx: Path, backend: str, err: str, write: bool,
                        write_validity: bool = False) -> None:
     import json
-    from backend_verdicts import acmod_path, member_from_doc
+    from backend_verdicts import acmod_path, member_from_doc, member_location
     sidecar = schx.with_suffix(".backends.toml")
     circuit_file = acmod_path(schx)
     print(f"\n  {backend} DIVERGED on {schx.name} during oversample measurement:")
@@ -313,8 +313,7 @@ def _report_divergence(schx: Path, backend: str, err: str, write: bool,
                   f"-- left untouched.")
             return
         merged = _merged_validity(circuit_file, backend, err)
-        where = "extra.backend_validity" if json.loads(circuit_file.read_text(
-            encoding="utf-8")).get("version") == 2 else "backend_validity"
+        where = member_location(json.loads(circuit_file.read_text(encoding="utf-8")))
         if write_validity:
             try:
                 _write_validity(circuit_file, merged)
@@ -601,7 +600,7 @@ def main() -> None:
     ap.add_argument("--write-backend-validity", action="store_true",
                     help="like --write-backend-sidecar, but for a project that keeps verdicts in "
                          "the circuit file (<stem>.acmod beside the .schx): add the verdict to its "
-                         "`backend_validity` member (inside `extra` for a version 2 file). Without "
+                         "`backend_validity` member (inside `extra` for a version 2 or 3 file). Without "
                          "this flag the circuit file is never written; the exact JSON is printed "
                          "instead. Only that one member changes; every other byte is kept.")
     ap.add_argument("--grid-points", type=int, default=DEFAULT_GRID_POINTS,

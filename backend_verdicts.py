@@ -7,8 +7,8 @@ Two homes, in this order:
 
   1. `<stem>.backends.toml` beside the .schx (unchanged: existing users keep working).
   2. the circuit file `<stem>.acmod` beside it: the member `backend_validity` (same shape,
-     what tomllib.loads of the sidecar returns). A version 2 file carries it inside its
-     top-level `extra` object; a version 1 (flat) file carries it at the top level.
+     what tomllib.loads of the sidecar returns). A version 3 file (and a version 2 one) carries
+     it inside its top-level `extra` object; a version 1 (flat) file carries it at the top level.
 
 If neither exists the caller announces that nothing is checking.
 """
@@ -18,6 +18,7 @@ import json
 from pathlib import Path
 
 MEMBER = "backend_validity"
+_SECTIONED = (2, 3)  # the versions whose data is in sections: extra, derived, provenance, ...
 
 
 def acmod_path(schx: Path) -> Path:
@@ -28,11 +29,20 @@ def sidecar_path(schx: Path) -> Path:
     return schx.with_suffix(".backends.toml")
 
 
+def _member_path(doc: dict) -> list[str]:
+    return ["extra", MEMBER] if doc.get("version") in _SECTIONED else [MEMBER]
+
+
+def member_location(doc: dict) -> str:
+    """Where this circuit file keeps the verdict member, as text for a message."""
+    return ".".join(_member_path(doc))
+
+
 def member_from_doc(doc) -> tuple[bool, object]:
-    """(present, value) of the verdict member in a parsed circuit file of either version."""
+    """(present, value) of the verdict member in a parsed circuit file of any version."""
     if not isinstance(doc, dict):
         return False, None
-    if doc.get("version") == 2:
+    if doc.get("version") in _SECTIONED:
         extra = doc.get("extra")
         if isinstance(extra, dict) and MEMBER in extra:
             return True, extra[MEMBER]
@@ -148,14 +158,14 @@ def _nest(path: list[str], value):
 
 
 def set_backend_validity_text(text: str, value: dict) -> str:
-    """`text` (a v1 or v2 circuit file) with its backend_validity member set to `value`, every
+    """`text` (a circuit file) with its backend_validity member set to `value`, every
     other byte unchanged. Raises ValueError rather than return a file that differs in any other
     way (checked by re-parsing)."""
     doc = json.loads(text)
     if not isinstance(doc, dict):
         raise ValueError("circuit file is not a JSON object")
-    path = ["extra", MEMBER] if doc.get("version") == 2 else [MEMBER]
-    if doc.get("version") == 2 and "extra" in doc and not isinstance(doc["extra"], dict):
+    path = _member_path(doc)
+    if len(path) == 2 and "extra" in doc and not isinstance(doc["extra"], dict):
         raise ValueError("`extra` is not an object")
     start = _skip_ws(text, 0)
     new = _set_path(text, start, path, value)
@@ -169,17 +179,18 @@ def set_backend_validity_text(text: str, value: dict) -> str:
     return new
 
 
-# ---- reading a circuit file of either layout ------------------------------------------------
+# ---- reading a circuit file of any layout ------------------------------------------------
 
 _FLAT_SECTIONS = ("circuit", "derived", "playback", "provenance", "extra")
 
 
 def flat_view(doc):
     """The flat (version 1 style) dict of a parsed circuit file. A version 1 file passes through.
-    For a version 2 file the members of its `circuit`, `derived` (quality, prepared, ...),
+    For a version 2 or 3 file the members of its `circuit`, `derived` (quality, prepared, ...),
     `playback`, `provenance` (source, backend) and `extra` sections are lifted to the top level,
-    beside the header members; `controls` is not expanded (nothing here reads it)."""
-    if not isinstance(doc, dict) or doc.get("version") != 2:
+    beside the header members; `controls` is not expanded (nothing that uses this view reads it:
+    acm_circuit.py and acm_knobs.py read the controls from the file themselves)."""
+    if not isinstance(doc, dict) or doc.get("version") not in _SECTIONED:
         return doc
     flat = {k: v for k, v in doc.items() if k not in _FLAT_SECTIONS and k != "controls"}
     for sec in _FLAT_SECTIONS:

@@ -85,7 +85,7 @@ measuring oversample. That verdict is a measurement — the scaffold just watche
 fail — so it should not be hand-written. A circuit whose backend cannot converge is better
 discovered here than four hours into a render.
 If the circuit has a `<stem>.acmod` beside it instead, the scaffold prints the JSON to add as
-its `backend_validity` member (inside `extra` for a version 2 file); `--write-backend-validity`
+its `backend_validity` member (inside `extra` for a version 2 or 3 file); `--write-backend-validity`
 adds it for you, changing only that member.
 
 ## 2. Review the config — the step you cannot skip
