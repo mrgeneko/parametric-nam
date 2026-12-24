@@ -3318,10 +3318,12 @@ def main():
                   f"{args.restart_lr_floor:g} after {_early_restart[0]} of {_early_restart[1]:.0f} "
                   f"cycle epochs", file=sys.stderr, flush=True)
         esr_by = dict(zip(labels, esr_list))     # label -> this-epoch val ESR
+        _rolled_back = False
         if guard.enabled:
             _bad, _trigger = guard.should_rollback(esr_by, best_esr)
             if _trigger and guard.can_rollback():
                 _back = guard.rollback(model, optimizer)
+                _rolled_back = True
                 print(f"  [rollback {guard.rollbacks}/{guard.max_rollbacks}] epoch {epoch}: "
                       + ", ".join(f"{l} val ESR {esr_by[l]:.4g} vs best {best_esr[l]:.4g}" for l in _bad)
                       + f"; restored the epoch-{_back} weights, lr x{guard.lr_scale:g}",
@@ -3348,6 +3350,12 @@ def main():
         new_best = {}
         for lbl in labels:
             e = esr_by[lbl]
+            if _rolled_back and e < best_esr[lbl]:
+                # the weights these ESRs were measured on were just replaced by an earlier snapshot: saving them as a best would label
+                # the restored snapshot with a score it never earned (2026-12-24 review; the C++ trainer does the same)
+                print(f"  [best] epoch {epoch}: {lbl} val ESR {e:.6f} would be a new best but the weights were rolled back this "
+                      f"epoch; not kept", file=sys.stderr, flush=True)
+                continue
             if e < best_esr[lbl]:
                 _watchdog_arm(f"epoch {epoch} best-checkpoint save ({lbl})", timeout=60.0)
                 best_esr[lbl] = e

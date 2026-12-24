@@ -607,3 +607,10 @@ def test_ensure_best_states_leaves_a_run_with_a_best_alone(tmp_path):
     st = {"full": {"w": torch.zeros(1)}, "lite": None}
     param_train.ensure_best_states({"full": 0.1, "lite": float("inf")}, st, tmp_path)      # a missing non-full tier is not an error
     assert st["lite"] is None
+
+
+def test_param_train_keeps_no_best_from_an_epoch_whose_weights_were_rolled_back():
+    # source-level pin (the behaviour is pinned end to end by the C++ trainer's feature_runs parity fixtures): the rollback and the
+    # best update share an epoch, and the ESRs belong to the weights the rollback just replaced
+    text = open(pt.__file__).read()
+    assert "_rolled_back = True" in text and "if _rolled_back and e < best_esr[lbl]:" in text
