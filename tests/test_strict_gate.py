@@ -204,7 +204,7 @@ def fake_core(tmp_path):
 def test_core_window_peaks_skip_the_lead_in_and_match_the_expected_gain(tmp_path, fake_core):
     x = (0.25 * np.sin(np.arange(12 * SR) * 0.01)).astype(np.float32)
     mat = core_infer.window_peaks(fake_core, "m.nam", x, [(0.2, 0.0), (0.4, 0.0)], 5.0, workers=2)
-    assert mat.shape == (2, 2)                                    # 12 s of 5 s windows -> 2
+    assert mat.shape == (2, 3)                                    # 12 s of 5 s windows -> 2 whole + the 2 s tail, judged (padded)
     for row, k in zip(mat, (0.2, 0.4)):
         for c in range(2):
             want = np.abs(x[c * 5 * SR:(c + 1) * 5 * SR]).max() * 2 * k
@@ -296,7 +296,7 @@ def _fake_scan(tmp_path, skew=0.99, fail=False, tiers=2, name="pnam-train"):
 def test_gpu_peaks_read_the_scan_file(tmp_path):
     x = (0.25 * np.sin(np.arange(12 * SR) * 0.01)).astype(np.float32)
     mat = core_infer.gpu_peaks(_fake_scan(tmp_path, skew=1.0), "m.nam", x, [(0.2, 0.0), (0.4, 0.0)], 5.0)
-    assert mat.shape == (2, 2, 2)
+    assert mat.shape == (2, 2, 3)                                  # 2 whole windows + the padded tail
     assert mat[1, 1, 0] == pytest.approx(np.abs(x[:5 * SR]).max() * 2 * 0.4, rel=1e-5)
     assert mat[0, 1, 0] == pytest.approx(mat[1, 1, 0] * 0.5, rel=1e-5)
 

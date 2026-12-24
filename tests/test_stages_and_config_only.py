@@ -88,4 +88,4 @@ def test_a_config_that_sets_a_removed_key_says_where_it_went(tmp_path):
 
 
 def test_cli_only_is_just_stages():
-    assert pc.CLI_ONLY == {"stages"}
+    assert pc.CLI_ONLY == {"stages", "release_on_hold"}   # a per-run override, never a standing config setting
