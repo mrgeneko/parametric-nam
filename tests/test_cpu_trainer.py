@@ -140,7 +140,7 @@ def test_the_cpu_path_does_not_import_torch_before_training():
 def pipeline(tmp_path, *extra):
     ws = tmp_path / "ws"
     return ws, [str(HERE / "run_pipeline.py"), "--workspace", str(ws), "--stages", "train,release",
-                "--no-inhibit", "--epochs", "2", *extra]
+                "--no-inhibit", "--release-on-hold", "--epochs", "2", *extra]   # the fake trainer logs no export gate, which is a HOLD
 
 
 @pytest.mark.parametrize("extra, message", [
