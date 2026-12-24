@@ -183,9 +183,11 @@ def main():
     ap.add_argument("--batch-size", type=int, default=8,
                     help="corners per batched forward call (default %(default)s)")
     ap.add_argument("--config", default=None, help="per-circuit config.toml to use as the trained grid")
-    ap.add_argument("--engine", choices=["auto", "core", "torch"], default="auto",
-                    help="what runs the model: NeuralAmpModelerCore's render_parametric (the product's own path; faster per core) "
-                         "or PyTorch. auto (default): the core when its binary is found, else PyTorch")
+    ap.add_argument("--engine", choices=["auto", "gpu", "core", "torch"], default="auto",
+                    help="what runs the model: NeuralAmpModelerCore's render_parametric (the product's own path; faster per core), "
+                         "pnam-train --scan on the GPU (screens every corner, the core re-renders any near the ceiling), or PyTorch. "
+                         "auto (default): the core when its binary is found, else PyTorch; the GPU first on a machine with 4 CPUs or fewer")
+    ap.add_argument("--pnam-train", default=None, metavar="PATH", help="the pnam-train binary for --engine gpu (default: $PNAM_TRAIN, then PATH)")
     ap.add_argument("--render-parametric", default=None, metavar="PATH", help="the render_parametric binary for --engine core")
     ap.add_argument("--peaks-from", default=None, metavar="FILE.npz",
                     help="window peaks saved by scan_film_runaway.py --peaks-out; reused for a clip only when the model, clip, "
@@ -233,8 +235,9 @@ def main():
     step = max(args.batch_size, -(-len(corners) // (workers * 3)) // args.batch_size * args.batch_size)
     slices = [(lo, min(lo + step, len(corners))) for lo in range(0, len(corners), step)]
     labels = [lb for lb, _ in corners]
-    engine, core_bin = core_infer.resolve_engine(args.engine, args.render_parametric)
-    print(f"inference engine: {engine}" + (f" ({core_bin})" if core_bin else ""))
+    engine, core_bin = core_infer.resolve_engine(args.engine, args.render_parametric, args.pnam_train)
+    gpu_bin = core_infer.find_pnam_train(args.pnam_train) if engine == "gpu" else None
+    print(f"inference engine: {engine}" + (f" ({gpu_bin}, confirmed on {core_bin or 'nothing'})" if gpu_bin else f" ({core_bin})" if core_bin else ""))
     by_key, reused = {}, set()
     if args.peaks_from:
         for r, ref in enumerate(args.reference):
@@ -245,16 +248,18 @@ def main():
                 reused.add(Path(ref).name)
     if reused:
         print(f"reusing the saved window peaks for: {', '.join(sorted(reused))}")
-    if engine == "core":
-        sizes = core_infer.tier_sizes(core_bin, args.nam, len(submodels), len(param_names))
+    if engine in ("core", "gpu"):
         for r in range(len(clips)):
-            for t in range(len(submodels)):
-                if (r, t) in by_key:
-                    continue
-                print(f"rendering {Path(args.reference[r]).name}, tier {t + 1}: {len(corners)} corners on {workers} process(es)")
-                mat = core_infer.window_peaks(core_bin, args.nam, clips[r][0], [vals for _, vals in corners], args.chunk_s,
-                                              size=sizes[t], workers=workers)
-                by_key[(r, t)] = [_summarise_matrix(mat, labels, args.ceiling)]
+            if all((r, t) in by_key for t in range(len(submodels))):
+                continue
+            print(f"rendering {Path(args.reference[r]).name}: {len(corners)} corners x {len(submodels)} tier(s) on the {engine}"
+                  + (f", {workers} process(es)" if engine == "core" else ""))
+            mats = core_infer.tier_peaks(args.nam, clips[r][0], [vals for _, vals in corners], args.chunk_s, len(submodels),
+                                         len(param_names), core_bin, gpu_bin, args.ceiling, workers,
+                                         gpu_required=args.engine == "gpu")
+            for t, mat in enumerate(mats):
+                if (r, t) not in by_key:
+                    by_key[(r, t)] = [_summarise_matrix(mat, labels, args.ceiling)]
     tasks = [(r, t, lo, hi) for r in range(len(clips)) for t in range(len(submodels)) for lo, hi in slices
              if (r, t) not in by_key]
     if tasks:

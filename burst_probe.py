@@ -59,9 +59,13 @@ def build_clip(freqs, amp, on_ms=ON_MS):
     return np.concatenate(slots), labels
 
 
-def probe(nam, corners, amp, freqs, binary, size, workers):
-    """Peak matrix [corner, slot] and the slot labels."""
+def probe(nam, corners, amp, freqs, binary, size, workers, gpu_bin=None, tier=0, n_tiers=1, ceiling=2.0, n_params=0, gpu_required=False):
+    """Peak matrix [corner, slot] and the slot labels. With gpu_bin the GPU screens and the core re-renders what is near the ceiling."""
     clip, labels = build_clip(freqs, amp)
+    if gpu_bin:
+        mats = core_infer.tier_peaks(nam, clip, [vals for _, vals in corners], SLOT_S, n_tiers, n_params, binary, gpu_bin, ceiling,
+                                     workers, gpu_required=gpu_required)
+        return mats[tier], labels
     mat = core_infer.window_peaks(binary, nam, clip, [vals for _, vals in corners], SLOT_S, size=size, workers=workers)
     return mat, labels
 
@@ -89,6 +93,10 @@ def main():
     ap.add_argument("--f-hi", type=float, default=6000.0)
     ap.add_argument("--config", default=None, help="per-circuit config.toml to use as the trained grid")
     ap.add_argument("--render-parametric", default=None, metavar="PATH")
+    ap.add_argument("--engine", choices=["auto", "gpu", "core"], default="auto",
+                    help="core: render_parametric. gpu: pnam-train --scan screens every corner and the core re-renders any near the "
+                         "ceiling (the core is still required). auto: the core, or the GPU on a machine with 4 CPUs or fewer")
+    ap.add_argument("--pnam-train", default=None, metavar="PATH", help="the pnam-train binary for --engine gpu (default: $PNAM_TRAIN, then PATH)")
     ap.add_argument("--workers", type=int, default=0, help="render processes (default: the CPU count, at most 16)")
     args = ap.parse_args()
 
@@ -113,6 +121,8 @@ def main():
     fracs = [float(v) for v in args.levels.split(",") if v.strip()]
     workers = args.workers if args.workers > 0 else _auto_workers()
     sizes = core_infer.tier_sizes(binary, args.nam, len(submodels), len(param_names))
+    engine, _ = core_infer.resolve_engine(args.engine, binary, args.pnam_train)
+    gpu_bin = core_infer.find_pnam_train(args.pnam_train) if engine == "gpu" else None
     print(f"{Path(args.nam).name}: {len(submodels)} tier(s), {len(corners)} trained corners from {grid_src}; trained input peak "
           f"{level:g} V ({level_src}); {len(freqs)} frequencies {freqs[0]:.0f}-{freqs[-1]:.0f} Hz at 1/12 octave x 2 phases, "
           f"{ON_MS:g} ms hard-gated; ceiling {args.ceiling:g}; core {binary}")
@@ -120,7 +130,8 @@ def main():
     failed = False
     for frac in fracs:
         for ti, size in enumerate(sizes):
-            mat, labels = probe(args.nam, corners, frac * level, freqs, binary, size, workers)
+            mat, labels = probe(args.nam, corners, frac * level, freqs, binary, size, workers, gpu_bin, ti, len(sizes),
+                                args.ceiling, len(param_names), args.engine == "gpu")
             worst, n_over, rows, bad_freqs = summarise(mat, corners, labels, args.ceiling)
             decisive = frac <= 1.0 + 1e-9
             tag = f"tier {ti + 1} " if len(sizes) > 1 else ""

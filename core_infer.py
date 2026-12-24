@@ -76,10 +76,98 @@ def find_binary(explicit=None):
     return None
 
 
-def resolve_engine(requested, explicit_binary=None):
-    """('core', binary) or ('torch', None). auto: the core if its binary is found, else torch (with a note)."""
+PNAM_TRAIN_ENV = "PNAM_TRAIN"
+PNAM_TRAIN_BINARY = "pnam-train"
+GPU_SCREEN_FRACTION = 0.8   # a GPU window above this share of the ceiling is re-rendered on the core, which decides
+GPU_AUTO_MAX_CPUS = 4       # --engine auto picks the GPU only on a machine with this many CPUs or fewer (see docs/gpu-gate-inference-plan.md)
+
+
+def find_pnam_train(explicit=None):
+    """Path of the pnam-train binary that runs --scan (--pnam-train, $PNAM_TRAIN, PATH, then the trainer checkout's builds), or None.
+    A path that was given and does not work is an error."""
+    given, source = (explicit, "--pnam-train") if explicit else (os.environ.get(PNAM_TRAIN_ENV), f"${PNAM_TRAIN_ENV}")
+    if given:
+        path = shutil.which(os.path.expanduser(str(given)))
+        if not path:
+            raise ValueError(f"{source}: no executable at {given}")
+        return str(Path(path).resolve())
+    path = shutil.which(PNAM_TRAIN_BINARY)
+    return str(Path(path).resolve()) if path else None
+
+
+def gpu_peaks(pnam_train, nam, x, knob_sets, chunk_s, device="vulkan", stat="peak"):
+    """Raw output peak per (tier, corner, chunk_s window) from `pnam-train --scan`: [n_tiers, len(knob_sets), n_windows], float64.
+    The same quantity as window_peaks (a continuous render through the product's DC blocker; a non-finite output is an
+    infinite peak), from the Vulkan or CPU engine of the trainer. stat="rms": each window's RMS instead (level_gate.py). Tiers come narrowest first, as tier_sizes."""
+    with tempfile.TemporaryDirectory(prefix="gpu_infer_") as td:
+        td = Path(td)
+        clip, corners, out = td / "clip.wav", td / "corners.csv", td / "peaks.npy"
+        sf.write(clip, np.asarray(x, dtype=np.float32), SR, subtype="FLOAT")
+        corners.write_text("\n".join(",".join(f"{v:.9g}" for v in ks) for ks in knob_sets) + "\n")
+        cmd = [pnam_train, "--scan", str(nam), "--clip", str(clip), "--corners", str(corners), "--out", str(out),
+               "--chunk-s", f"{chunk_s:.9g}", "--device", device, "--stat", stat]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0 or not out.exists():
+            tail = [ln for ln in (r.stderr + r.stdout).splitlines() if ln.strip()][-3:]
+            raise RuntimeError(f"pnam-train --scan failed (exit {r.returncode}, device {device}): {' | '.join(tail)}")
+        mat = np.load(out).astype(np.float64)
+    if mat.ndim != 3 or mat.shape[1] != len(knob_sets):
+        raise RuntimeError(f"pnam-train --scan returned peaks of shape {mat.shape} for {len(knob_sets)} corners")
+    return mat
+
+
+def tier_peaks(nam, x, knob_sets, chunk_s, n_tiers, n_params, core_bin=None, gpu_bin=None, ceiling=1.0, workers=4,
+               progress=None, device="vulkan", fraction=GPU_SCREEN_FRACTION, gpu_required=True, log=print):
+    """Peak matrices [corners, windows], one per tier (narrowest first), from the GPU when gpu_bin is given, else the core.
+    Screen on the GPU, confirm on the core: every corner with a window above fraction x ceiling (or non-finite) is
+    re-rendered on the core and its row replaced, so the verdict on anything near the ceiling is the product's own; corners
+    that stay below it are the GPU's, which agrees with the core to 1e-4 relative on windows above 0.01 V. With no core
+    binary the GPU's numbers stand."""
+    if not gpu_bin:
+        sizes = tier_sizes(core_bin, nam, n_tiers, n_params)
+        return [window_peaks(core_bin, nam, x, knob_sets, chunk_s, size=s, workers=workers, progress=progress) for s in sizes]
+    try:
+        gpu = gpu_peaks(gpu_bin, nam, x, knob_sets, chunk_s, device)
+    except RuntimeError as e:
+        if gpu_required or not core_bin:      # --engine auto falls back to the core when there is one
+            raise
+        log(f"  note: GPU scan failed ({e}); using the core")
+        return tier_peaks(nam, x, knob_sets, chunk_s, n_tiers, n_params, core_bin, None, ceiling, workers, progress)
+    if gpu.shape[0] != n_tiers:
+        raise RuntimeError(f"pnam-train --scan returned {gpu.shape[0]} tier(s) for a model with {n_tiers}")
+    if not core_bin:
+        log("  note: no render_parametric; the GPU's peaks are not confirmed on the core")
+        return [gpu[t] for t in range(n_tiers)]
+    sizes = tier_sizes(core_bin, nam, n_tiers, n_params)
+    out = []
+    for t in range(n_tiers):
+        mat = gpu[t].copy()
+        rows = np.flatnonzero(~np.all(mat <= fraction * ceiling, axis=1))   # NaN and inf count as over
+        if len(rows):
+            redo = window_peaks(core_bin, nam, x, [knob_sets[i] for i in rows], chunk_s, size=sizes[t], workers=workers)
+            mat[rows] = redo
+        log(f"    tier {t + 1}: {len(rows)} of {len(knob_sets)} corners above {fraction:g} x ceiling re-rendered on the core")
+        out.append(mat)
+    return out
+
+
+def _cpu_count():
+    return os.cpu_count() or 1
+
+
+def resolve_engine(requested, explicit_binary=None, explicit_pnam_train=None):
+    """('gpu', core binary or None), ('core', binary) or ('torch', None).
+    gpu: pnam-train --scan on the Vulkan device (needs the trainer built with PNAM_GPU), confirmed on the core when there is one.
+    auto: the core if its binary is found, else torch (with a note); on a machine with GPU_AUTO_MAX_CPUS CPUs or fewer, where the
+    core is slow and the GPU is not, the GPU first when pnam-train is found."""
     if requested == "torch":
         return "torch", None
+    if requested == "gpu" or (requested == "auto" and _cpu_count() <= GPU_AUTO_MAX_CPUS):
+        trainer = find_pnam_train(explicit_pnam_train)
+        if trainer:
+            return "gpu", find_binary(explicit_binary)
+        if requested == "gpu":
+            raise ValueError(f"--engine gpu needs pnam-train: set ${PNAM_TRAIN_ENV}, put it on PATH, or pass --pnam-train")
     binary = find_binary(explicit_binary)
     if binary:
         return "core", binary

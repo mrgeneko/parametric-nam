@@ -509,11 +509,13 @@ def main():
                          "frequencies start at 20 Hz -- below the ~7.58 Hz receptive-field floor "
                          "the model cannot represent the input at all, so anything there measures "
                          "undefined behavior rather than instability.")
-    ap.add_argument("--engine", choices=["auto", "core", "torch"], default="auto",
+    ap.add_argument("--engine", choices=["auto", "gpu", "core", "torch"], default="auto",
                     help="what runs the model: NeuralAmpModelerCore's render_parametric (the product's own path; faster per core), "
+                         "pnam-train --scan on the GPU (the core re-renders every corner with a window near the flag threshold), "
                          "or PyTorch. auto (default): the core when its binary is found ($RENDER_PARAMETRIC, PATH, or a "
                          "NeuralAmpModelerCore build beside this repo), else PyTorch")
     ap.add_argument("--render-parametric", default=None, metavar="PATH", help="the render_parametric binary for --engine core")
+    ap.add_argument("--pnam-train", default=None, metavar="PATH", help="the pnam-train binary for --engine gpu (default: $PNAM_TRAIN, then PATH)")
     ap.add_argument("--peaks-out", default=None, metavar="FILE.npz",
                     help="also save every window's raw peak (per tier: corners x chunks) with a fingerprint of the model, clip, "
                          "level and corner list. strict_gate.py --peaks-from reads it to skip recomputing the same windows "
@@ -640,9 +642,14 @@ def main():
     chunk_n = int(args.chunk_s * SR)
     n_chunks = len(x) // chunk_n
     import core_infer
-    engine, core_bin = core_infer.resolve_engine(args.engine, args.render_parametric)
+    engine, core_bin = core_infer.resolve_engine(args.engine, args.render_parametric, args.pnam_train)
+    gpu_bin = core_infer.find_pnam_train(args.pnam_train) if engine == "gpu" else None
     core_sizes = core_infer.tier_sizes(core_bin, args.nam, len(submodels), len(param_names)) if engine == "core" else None
-    print(f"  engine: {engine}" + (f" ({core_bin})" if core_bin else ""))
+    print(f"  engine: {engine}" + (f" ({gpu_bin}, confirmed on {core_bin or 'nothing'})" if gpu_bin else f" ({core_bin})" if core_bin else ""))
+    gpu_mats = None
+    if engine == "gpu":
+        gpu_mats = core_infer.tier_peaks(args.nam, x, [vals for _, vals in corners], args.chunk_s, len(submodels), len(param_names),
+                                         core_bin, gpu_bin, args.flag_abs, workers, gpu_required=args.engine == "gpu")
     n_batches = -(-len(corners) // args.batch_size)  # ceil
     print(f"  {len(corners)} corners x {n_chunks} chunks each "
           f"({n_batches} corner-batches/chunk, batch-size={args.batch_size}, workers={workers})"
@@ -699,7 +706,10 @@ def main():
         print(f"  -- tier {tier_i + 1}/{len(submodels)} ({tag}) --")
         results = []
         done = 0
-        if engine == "core":
+        if engine == "gpu":
+            mat = gpu_mats[tier_i]
+            results = [(float(mat[i, c]), label, c) for i, (label, _) in enumerate(corners) for c in range(n_chunks)]
+        elif engine == "core":
             mat = core_infer.window_peaks(core_bin, args.nam, x, [vals for _, vals in corners], args.chunk_s,
                                           size=core_sizes[tier_i], workers=workers,
                                           progress=lambda d, n: print(f"    {d}/{n} corners done"))

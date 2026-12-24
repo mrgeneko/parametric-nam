@@ -258,3 +258,123 @@ def test_peaks_from_another_engine_are_not_reused(tmp_path, monkeypatch, capsys,
     _run(monkeypatch, nam, clip, "--engine", "core", "--ceiling", "1e9", "--workers", "2", "--peaks-from", str(peaks))
     out = capsys.readouterr().out
     assert "different engine" in out and "reusing" not in out
+
+
+# ---------------------------------------------------------------- the gpu engine (a stand-in pnam-train --scan)
+
+FAKE_SCAN = '''#!{py}
+import sys, numpy as np, soundfile as sf
+a = sys.argv[1:]
+if "--scan" not in a:
+    sys.exit(2)
+def arg(n): return a[a.index(n) + 1]
+if {fail}:
+    print("Vulkan: no device", file=sys.stderr); sys.exit(1)
+x, sr = sf.read(arg("--clip"), dtype="float32")
+rows = [[float(v) for v in ln.split(",")] for ln in open(arg("--corners")).read().split() if ln]
+chunk = int(round(float(arg("--chunk-s")) * sr)); n = len(x) // chunk
+out = np.zeros(({tiers}, len(rows), n), dtype=np.float32)
+for t, tier_gain in enumerate((0.5, 1.0)[2 - {tiers}:]):
+    for i, k in enumerate(rows):
+        y = (x * 2.0 * k[0] * tier_gain * {skew}).astype(np.float32)
+        if k[0] > 0.99:
+            y[int(3 * sr)] = float("nan")
+        for w in range(n):
+            seg = np.abs(y[w * chunk:(w + 1) * chunk])
+            out[t, i, w] = np.inf if not np.isfinite(seg).all() else seg.max()
+np.save(arg("--out"), out)
+'''
+
+
+def _fake_scan(tmp_path, skew=0.99, fail=False, tiers=2, name="pnam-train"):
+    p = tmp_path / name
+    p.write_text(FAKE_SCAN.format(py=sys.executable, skew=skew, fail=fail, tiers=tiers))
+    p.chmod(0o755)
+    return str(p)
+
+
+def test_gpu_peaks_read_the_scan_file(tmp_path):
+    x = (0.25 * np.sin(np.arange(12 * SR) * 0.01)).astype(np.float32)
+    mat = core_infer.gpu_peaks(_fake_scan(tmp_path, skew=1.0), "m.nam", x, [(0.2, 0.0), (0.4, 0.0)], 5.0)
+    assert mat.shape == (2, 2, 2)
+    assert mat[1, 1, 0] == pytest.approx(np.abs(x[:5 * SR]).max() * 2 * 0.4, rel=1e-5)
+    assert mat[0, 1, 0] == pytest.approx(mat[1, 1, 0] * 0.5, rel=1e-5)
+
+
+def test_gpu_peaks_report_a_failed_scan(tmp_path):
+    x = np.zeros(12 * SR, dtype=np.float32)
+    with pytest.raises(RuntimeError, match="no device"):
+        core_infer.gpu_peaks(_fake_scan(tmp_path, fail=True), "m.nam", x, [(0.2, 0.0)], 5.0)
+
+
+def test_screen_and_confirm_replaces_only_the_corners_near_the_ceiling(tmp_path, fake_core):
+    x = np.full(12 * SR, 0.25, dtype=np.float32)
+    knobs = [(0.2, 0.0), (0.4, 0.0), (0.6, 0.0)]             # core peaks (tier 2) 0.1, 0.2, 0.3; the fake GPU reads 1% low
+    notes = []
+    mats = core_infer.tier_peaks("m.nam", x, knobs, 5.0, 2, 2, fake_core, _fake_scan(tmp_path), ceiling=0.3, workers=1,
+                                 log=notes.append)
+    assert len(mats) == 2
+    assert mats[1][0, 0] == pytest.approx(0.1 * 0.99, rel=1e-4)       # below 0.8 x ceiling = 0.24: the GPU's number stands
+    assert mats[1][1, 0] == pytest.approx(0.2 * 0.99, rel=1e-4)
+    assert mats[1][2, 0] == pytest.approx(0.3, rel=1e-4)              # above it: re-rendered, now the core's exact number
+    assert any("1 of 3 corners" in n for n in notes)
+
+
+def test_a_blow_up_on_the_gpu_is_confirmed_on_the_core(tmp_path, fake_core):
+    x = np.full(12 * SR, 0.1, dtype=np.float32)
+    with pytest.raises(RuntimeError, match="tier"):                   # the scan wrote two tiers for a one-tier model
+        core_infer.tier_peaks("m.nam", x, [(1.0, 0.0)], 5.0, 1, 2, fake_core, _fake_scan(tmp_path), workers=1)
+    mats = core_infer.tier_peaks("m.nam", x, [(1.0, 0.0), (0.5, 0.0)], 5.0, 2, 2, fake_core, _fake_scan(tmp_path), workers=1,
+                                 log=lambda *_: None)
+    assert np.isinf(mats[1][0, 0]) and np.isfinite(mats[1][1]).all()
+
+
+def test_auto_falls_back_to_the_core_when_the_gpu_scan_fails(tmp_path, fake_core):
+    x = np.full(12 * SR, 0.1, dtype=np.float32)
+    bad = _fake_scan(tmp_path, fail=True)
+    notes = []
+    mats = core_infer.tier_peaks("m.nam", x, [(0.2, 0.0)], 5.0, 2, 2, fake_core, bad, gpu_required=False, log=notes.append)
+    assert mats[1][0, 0] == pytest.approx(0.1 * 2 * 0.2, rel=1e-5) and any("GPU scan failed" in n for n in notes)
+    with pytest.raises(RuntimeError):
+        core_infer.tier_peaks("m.nam", x, [(0.2, 0.0)], 5.0, 2, 2, fake_core, bad, gpu_required=True)
+
+
+def test_gpu_without_a_core_uses_the_gpu_numbers(tmp_path):
+    x = np.full(12 * SR, 0.1, dtype=np.float32)
+    notes = []
+    mats = core_infer.tier_peaks("m.nam", x, [(0.2, 0.0)], 5.0, 2, 2, None, _fake_scan(tmp_path, skew=1.0), log=notes.append)
+    assert mats[1][0, 0] == pytest.approx(0.04, rel=1e-5) and any("not confirmed" in n for n in notes)
+
+
+def test_engine_selection_with_the_gpu(monkeypatch, fake_core, tmp_path):
+    scan = _fake_scan(tmp_path)
+    assert core_infer.resolve_engine("gpu", fake_core, scan) == ("gpu", str(__import__("pathlib").Path(fake_core).resolve()))
+    monkeypatch.delenv("PNAM_TRAIN", raising=False)
+    _which = __import__("shutil").which
+    monkeypatch.setattr(core_infer.shutil, "which", lambda n: None if n == "pnam-train" else _which(n))
+    with pytest.raises(ValueError):
+        core_infer.resolve_engine("gpu", fake_core)
+    with pytest.raises(ValueError):
+        core_infer.find_pnam_train(str(tmp_path / "missing"))
+    monkeypatch.undo()
+    monkeypatch.setenv("PNAM_TRAIN", scan)
+    monkeypatch.setenv("RENDER_PARAMETRIC", fake_core)
+    monkeypatch.setattr(core_infer, "_cpu_count", lambda: 12)
+    assert core_infer.resolve_engine("auto", fake_core)[0] == "core"          # a strong CPU: the core, not the GPU
+    monkeypatch.setattr(core_infer, "_cpu_count", lambda: 3)
+    assert core_infer.resolve_engine("auto", fake_core)[0] == "gpu"           # a weak one: the GPU first
+    monkeypatch.delenv("PNAM_TRAIN")
+    monkeypatch.setattr(core_infer.shutil, "which", lambda n: None if n == "pnam-train" else _which(n))
+    assert core_infer.resolve_engine("auto", fake_core)[0] == "core"          # no pnam-train: the core
+
+
+def test_strict_gate_on_the_gpu_engine(tmp_path, monkeypatch, capsys, fake_core):
+    nam, clip = _many_corner_bundle(tmp_path)
+    scan = _fake_scan(tmp_path, skew=1.0, tiers=1)
+    monkeypatch.setenv("RENDER_PARAMETRIC", fake_core)
+    monkeypatch.setenv("PNAM_TRAIN", scan)
+    monkeypatch.setattr(strict_gate.core_infer, "tier_sizes", lambda *a, **k: [None])
+    assert _run(monkeypatch, nam, clip, "--engine", "gpu", "--ceiling", "1e9", "--workers", "2") == 0
+    assert "inference engine: gpu" in capsys.readouterr().out
+    assert _run(monkeypatch, nam, clip, "--engine", "gpu", "--ceiling", "1e-9", "--workers", "2") == 1
+    assert "STRICT GATE: FAIL" in capsys.readouterr().out

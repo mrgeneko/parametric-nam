@@ -1578,7 +1578,7 @@ First run (2026-12-23, trained peak): Dartford 30 FAIL (60 V at 2874 Hz), Orange
 The stability scan and the strict gate (docs/release-criterion.md) run every trained corner of a bundle over the reference clips
 and keep each 5 s window's raw output peak.
 
-- `--engine auto|core|torch` (both): `core` runs NeuralAmpModelerCore's `render_parametric`, the product's own path, one continuous
+- `--engine auto|gpu|core|torch` (`torch` is not offered by `burst_probe.py`): `core` runs NeuralAmpModelerCore's `render_parametric`, the product's own path, one continuous
   render per corner (`core_infer.py`); `torch` runs the PyTorch model. `auto` (default) uses the core when its binary is found
   (`--render-parametric PATH`, `$RENDER_PARAMETRIC`, `PATH`, or a core build beside this repo; of several, the newest wins) and says
   so when it falls back. The PyTorch path ends every model in the product's 20 Hz DC blocker (`core_infer.dc_block`), as the core does.
@@ -1588,7 +1588,15 @@ and keep each 5 s window's raw output peak.
 - `scan_film_runaway.py --peaks-out FILE.npz` and `strict_gate.py --peaks-from FILE.npz`: the strict gate reuses the stability
   scan's peaks for the clip they share, only when the model file, clip, level, high-pass, window length, corner list and engine all
   match; otherwise it prints what differs and recomputes. `release_run.sh` passes the file between them.
-- Planned: running the same inference on the GPU (docs/gpu-gate-inference-plan.md).
+- `--engine gpu` (all three gates; `--pnam-train PATH`, `$PNAM_TRAIN` or `PATH` finds the trainer): runs the model through
+  `pnam-train --scan` on a Vulkan device, one batch of corners per submission, with the 20 Hz DC blocker and the window peaks reduced on the
+  device. The strict gate and burst probe use it as a screen: any corner with a window above 0.8 x the ceiling, or a non-finite one, is
+  re-rendered on the core and its result replaces the GPU's, so the core stays the product's reference; without a core binary the GPU numbers
+  stand, with a note. `--engine auto` picks `gpu` only on a machine with 4 CPUs or fewer that has `pnam-train` (the benchmarks in
+  docs/gpu-gate-inference-plan.md show the GPU no faster than the core on a 6-core or larger CPU), otherwise `core`, then `torch`, and
+  falls back to the core when the scan fails. `level_gate.py --engine gpu` renders all level tones as one clip (rms and peak from two
+  `--stat` scans), with no core confirm; it takes about 6 s where the PyTorch path takes 24 to 620 s, on every machine tried.
+  `acm_stability.py` has no model scans (it solves the circuit), so it has no engine option.
 
 ## `tools/compare_grid.py` + `tools/aggregate_grid.py` — equal-window ESR comparison
 

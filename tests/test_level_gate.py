@@ -7,6 +7,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import level_gate as lg
+import pytest
 
 
 class _Amp(torch.nn.Module):
@@ -45,3 +46,43 @@ def test_silence_does_not_count_as_expansion():
     ll = lg.levels()
     row = np.full(len(ll), -200.0); row[-1] = -10.0
     assert lg.expansion_db(ll, row)[0] == 0.0
+
+
+# ---------------------------------------------------------------- the gpu engine (a stand-in pnam-train --scan)
+
+FAKE_SCAN = '''#!{py}
+import sys, numpy as np, soundfile as sf
+a = sys.argv[1:]
+def arg(n): return a[a.index(n) + 1]
+x, sr = sf.read(arg("--clip"), dtype="float32")
+rows = [[float(v) for v in ln.split(",")] for ln in open(arg("--corners")).read().split() if ln]
+chunk = int(round(float(arg("--chunk-s")) * sr)); n = len(x) // chunk
+out = np.zeros((1, len(rows), n), dtype=np.float32)
+for i, k in enumerate(rows):
+    y = x.astype(np.float64) * 3.0 * k[0]
+    for w in range(n):
+        seg = y[w * chunk:(w + 1) * chunk]
+        out[0, i, w] = np.sqrt((seg ** 2).mean()) if arg("--stat") == "rms" else np.abs(seg).max()
+np.save(arg("--out"), out)
+'''
+
+
+def test_sweep_gpu_reads_the_steady_window_of_every_level(tmp_path):
+    import sys
+    p = tmp_path / "pnam-train"
+    p.write_text(FAKE_SCAN.format(py=sys.executable))
+    p.chmod(0o755)
+    ll = [-40.0, -20.0, 0.0]
+    out_db, peak = lg.sweep_gpu(str(p), "m.nam", 0, [[0.5], [1.0]], ll)
+    assert out_db.shape == peak.shape == (2, 3)
+    for ki, k in enumerate((0.5, 1.0)):
+        for li, lv in enumerate(ll):
+            tail = lg._tone(lv)[-lg.STEADY:].astype(np.float64) * 3.0 * k
+            assert out_db[ki, li] == pytest.approx(10 * np.log10((tail ** 2).mean()), abs=1e-3)
+            assert peak[ki, li] == pytest.approx(np.abs(tail).max(), rel=1e-4)
+
+
+def test_level_gate_refuses_gpu_without_pnam_train(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("PNAM_TRAIN", raising=False)
+    monkeypatch.setattr(lg.core_infer.shutil, "which", lambda n: None)
+    assert lg.main(["--nam", str(tmp_path / "x.nam"), "--engine", "gpu"]) == 2

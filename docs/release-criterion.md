@@ -29,6 +29,9 @@ A model is releasable only if **both** of these pass.
   `release_run.sh` therefore refuses to run the stability, strict and level gates with no `render_parametric` binary
   (`ALLOW_TORCH_GATES=1` overrides it and the bundle records "PyTorch"). A non-finite output sample counts as an infinite peak.
   The engine is printed at the top of each gate's output.
+  `--engine gpu` (`--pnam-train PATH`, `$PNAM_TRAIN`) screens the corners on a Vulkan device with `pnam-train --scan` and re-renders on the
+  core any corner within 20% of the ceiling or non-finite, so a release verdict still rests on the core's numbers; `auto` chooses it only on a
+  machine with 4 CPUs or fewer (docs/gpu-gate-inference-plan.md has the timings). The level gate has no confirm step: its GPU run is the result.
 - **Speed:** `strict_gate.py --workers N` runs corners in N processes (default: the CPU count, at most 16); the verdict does not
   depend on N. `scan_film_runaway.py --peaks-out` saves every window's peak and `strict_gate.py --peaks-from` reuses them for the
   clip both gates share, when the model, clip, level, high-pass, window length, corner list and engine all match (otherwise it says

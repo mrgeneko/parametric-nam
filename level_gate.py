@@ -65,6 +65,22 @@ def sweep(model, knob_sets, level_list, batch=8):
     return out_db, peak
 
 
+BLOCK_WINDOWS = 13        # PRIME + STEADY (26048 samples) padded with silence to this many STEADY-sample windows on the GPU
+
+
+def sweep_gpu(pnam_train, nam, tier, knob_sets, level_list, device="vulkan"):
+    """sweep() on pnam-train --scan: every level's tone, padded with silence at its head so that the steady window is the last
+    of BLOCK_WINDOWS, back to back in one clip (the network has no recurrence beyond its receptive field, far shorter than a
+    block). The steady window's RMS and peak come from two scans of the same clip, tier `tier` (narrowest first)."""
+    pad = BLOCK_WINDOWS * STEADY - (PRIME + STEADY)
+    clip = np.concatenate([np.concatenate([np.zeros(pad, dtype=np.float32), _tone(lv)]) for lv in level_list])
+    chunk_s = STEADY / SR
+    rms = core_infer.gpu_peaks(pnam_train, nam, clip, knob_sets, chunk_s, device, "rms")[tier]
+    pk = core_infer.gpu_peaks(pnam_train, nam, clip, knob_sets, chunk_s, device, "peak")[tier]
+    last = [BLOCK_WINDOWS * i + BLOCK_WINDOWS - 1 for i in range(len(level_list))]
+    return 10 * np.log10(rms[:, last].astype(np.float64) ** 2 + 1e-30), pk[:, last].astype(np.float64)
+
+
 def expansion_db(level_list, out_row):
     """Largest amount by which output grew beyond input growth between any lower and higher level (dB)."""
     worst, where = 0.0, None
@@ -138,6 +154,10 @@ def main(argv=None):
     ap.add_argument("--top-dbfs", type=float, default=0.0, help="loudest probe level; 0 dBFS = 1 V peak (default %(default)s)")
     ap.add_argument("--config", default=None)
     ap.add_argument("--threads", type=int, default=2)
+    ap.add_argument("--engine", choices=["auto", "gpu", "torch"], default="auto",
+                    help="torch: PyTorch on the CPU. gpu: pnam-train --scan (the same network on the Vulkan device). "
+                         "auto: torch, or the GPU on a machine with 4 CPUs or fewer when pnam-train is found")
+    ap.add_argument("--pnam-train", default=None, metavar="PATH", help="the pnam-train binary for --engine gpu (default: $PNAM_TRAIN, then PATH)")
     a = ap.parse_args(argv)
     torch.set_num_threads(a.threads)
     try:
@@ -147,12 +167,33 @@ def main(argv=None):
         print(f"level gate: cannot load {a.nam}: {e}", file=sys.stderr)
         return 2
     ll = levels(top=a.top_dbfs)
+    trainer = None
+    if a.engine == "gpu" or (a.engine == "auto" and core_infer._cpu_count() <= core_infer.GPU_AUTO_MAX_CPUS):
+        try:
+            trainer = core_infer.find_pnam_train(a.pnam_train)
+        except ValueError as e:
+            print(f"level gate: {e}", file=sys.stderr)
+            return 2
+        if trainer is None and a.engine == "gpu":
+            print("level gate: --engine gpu needs pnam-train ($PNAM_TRAIN, PATH or --pnam-train)", file=sys.stderr)
+            return 2
     labels, knobs = [s[0] for s in sets], [s[1] for s in sets]
     print(f"{Path(a.nam).name}: {len(subs)} tier(s), {len(sets)} knob settings ({src}); "
           f"1 kHz sines {ll[0]:g}..{ll[-1]:g} dBFS ({len(ll)} levels; 0 dBFS = 1 V peak)")
     failed = False
     for ti, (model, _, ch) in enumerate(subs):
-        out_db, peak = sweep(model, knobs, ll)
+        if trainer:
+            try:
+                out_db, peak = sweep_gpu(trainer, a.nam, ti, knobs, ll)
+            except RuntimeError as e:
+                if a.engine == "gpu":
+                    print(f"level gate: {e}", file=sys.stderr)
+                    return 2
+                print(f"  note: GPU scan failed ({e}); using PyTorch")
+                trainer = None
+                out_db, peak = sweep(model, knobs, ll)
+        else:
+            out_db, peak = sweep(model, knobs, ll)
         fails = judge(ll, out_db, peak, labels, a.max_expansion, a.ceiling)
         d = out_db[0]
         ref_levels = [l for l in (-12.0, -6.0, 0.0) if l in ll]
