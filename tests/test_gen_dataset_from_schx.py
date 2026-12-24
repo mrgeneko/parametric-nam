@@ -518,6 +518,20 @@ def test_verdict_read_from_v2_extra(tmp_path):
     assert "Mine.backends.toml" not in ap.errors[0]
 
 
+def test_verdict_read_from_v3_extra(tmp_path):
+    ap = _FakeAp()
+    schx = _circuit_file(tmp_path, {"version": 3, "extra": {"backend_validity": _INVALID}})
+    with pytest.raises(SystemExit):
+        _run(schx, ap=ap)
+    assert "diverges in the file" in ap.errors[0]
+    assert "Mine.acmod (backend_validity)" in ap.errors[0]
+
+
+def test_v3_ignores_a_top_level_member_outside_extra(tmp_path):
+    schx = _circuit_file(tmp_path, {"version": 3, "backend_validity": _INVALID})
+    assert "nothing is checking" in _run(schx).lower()
+
+
 def test_verdict_read_from_v1_flat_member(tmp_path):
     ap = _FakeAp()
     schx = _circuit_file(tmp_path, {"version": 1, "backend_validity": _INVALID})
@@ -1295,13 +1309,23 @@ def _v2_of(flat):
     return doc
 
 
+def _v3_of(flat):
+    """The same as _v2_of for a version 3 file: `controls` is a list of its own beside `circuit`."""
+    doc = dict(_v2_of(flat), version=3)
+    doc["controls"] = {"list": []}
+    return doc
+
+
+_LAYOUTS = {"v1": lambda flat: flat, "v2": _v2_of, "v3": _v3_of}
+
+
 def _acm_check(tmp_path, acm_json=None, sidecar=None, schx_bytes=b"x", layout="v1"):
     import hashlib
     schx = tmp_path / "dev.schx"
     schx.write_bytes(schx_bytes)
     if acm_json is not None:
         acm_json.setdefault("source", {"sha256": hashlib.sha256(schx_bytes).hexdigest()})
-        (tmp_path / "dev.acmod").write_text(json.dumps(_v2_of(acm_json) if layout == "v2" else acm_json))
+        (tmp_path / "dev.acmod").write_text(json.dumps(_LAYOUTS[layout](acm_json)))
     if sidecar is not None:
         (tmp_path / "dev.backends.toml").write_text(sidecar)
     err = io.StringIO()
@@ -1350,10 +1374,10 @@ def test_acm_sidecar_entry_overrides_the_json(tmp_path):
     assert refused and "hand-declared" in err
 
 
-# The same expectations against a version 2 file (quality under derived, source under provenance).
+# The same expectations against version 2 and 3 files (quality under derived, source under provenance).
 
-@pytest.mark.parametrize("layout", ["v1", "v2"])
-def test_acm_verdicts_are_the_same_in_both_layouts(tmp_path, layout):
+@pytest.mark.parametrize("layout", ["v1", "v2", "v3"])
+def test_acm_verdicts_are_the_same_in_every_layout(tmp_path, layout):
     refused, err = _acm_check(tmp_path / "a", _cells(False, True), layout=layout) if (tmp_path / "a").mkdir() is None else None
     assert not refused and "1/2 measured cells robust" in err and "STALE" not in err
     (tmp_path / "b").mkdir()
@@ -1367,17 +1391,17 @@ def test_acm_verdicts_are_the_same_in_both_layouts(tmp_path, layout):
     assert not refused and "no measured cells" in err
 
 
-@pytest.mark.parametrize("layout", ["v1", "v2"])
-def test_acm_circuit_problem_and_table_floor_read_both_layouts(tmp_path, layout, monkeypatch):
+@pytest.mark.parametrize("layout", ["v1", "v2", "v3"])
+def test_acm_circuit_problem_and_table_floor_read_every_layout(tmp_path, layout, monkeypatch):
     import hashlib
     schx = tmp_path / "amp.schx"; schx.write_bytes(b"x")
     cells = [{"oversample": 1, "tol_rel": 1e-4, "fir_half_length": 24, "tables": True, "robust": True, "esr": 1.59},
              {"oversample": 2, "tol_rel": 1e-4, "fir_half_length": 24, "tables": True, "robust": True, "esr": 3.0e-3}]
     flat = {"quality": {"measured": {"cells": cells}}, "source": {"sha256": "0" * 64}}
-    (tmp_path / "amp.acmod").write_text(json.dumps(_v2_of(flat) if layout == "v2" else flat))
+    (tmp_path / "amp.acmod").write_text(json.dumps(_LAYOUTS[layout](flat)))
     assert "STALE" in g._acm_circuit_problem(str(schx))
     flat["source"]["sha256"] = hashlib.sha256(b"x").hexdigest()
-    (tmp_path / "amp.acmod").write_text(json.dumps(_v2_of(flat) if layout == "v2" else flat))
+    (tmp_path / "amp.acmod").write_text(json.dumps(_LAYOUTS[layout](flat)))
     assert g._acm_circuit_problem(str(schx)) == ""
     monkeypatch.setattr(g, "ACM_TABLES", "on")
     assert g._acm_table_floor(str(schx), 6e-3) == 2
