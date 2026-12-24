@@ -137,3 +137,10 @@ def test_a_scan_still_running_is_reported_as_not_finished_not_as_a_crash():
     r = parse_log("\n".join(["[10:00:01] Runaway scan at 1.5x the training peak (4.5 V):", "[10:00:09]     73/736 corner-batches done"]))
     label, why = verdict(r, expect_gate=False)
     assert label == "REVIEW" and any("still running" in w for w in why) and not any("crashed" in w for w in why)
+
+
+def test_a_torch_trainer_log_without_export_gate_lines_is_not_held():
+    # param_train.py has no export gate; run_pipeline passes expect_gate=False for --trainer torch
+    r = train_report.parse_log("[1/1] val ESR 0.01\nTraining finished\n")
+    assert train_report.verdict(r, expect_gate=True)[0] == "HOLD"
+    assert train_report.verdict(r, expect_gate=False)[0] == "OK"

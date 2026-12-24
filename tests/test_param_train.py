@@ -580,3 +580,30 @@ def test_apply_no_miopen_only_on_rocm(monkeypatch):
         torch.backends.cudnn.enabled = True
         assert param_train.apply_no_miopen(device) is applied
         assert torch.backends.cudnn.enabled is (not applied)
+
+
+def test_ensure_best_states_refuses_to_export_last_epoch_weights_as_the_best(tmp_path):
+    import param_train
+    with pytest.raises(SystemExit, match="no best weights"):
+        param_train.ensure_best_states({"full": float("inf")}, {"full": None}, tmp_path)   # every validation ESR was NaN
+    with pytest.raises(SystemExit):
+        param_train.ensure_best_states({"full": 0.02}, {"full": None}, tmp_path)           # resumed with an ESR but no weights, no best.pt
+
+
+def test_ensure_best_states_recovers_the_weights_from_best_pt_when_the_esr_matches(tmp_path):
+    import param_train
+    w = {"w": torch.ones(2)}
+    torch.save({"model": w, "best_esr": 0.02, "best_esr_by_tier": {"full": 0.02}}, tmp_path / "best.pt")
+    st = {"full": None}
+    param_train.ensure_best_states({"full": 0.02}, st, tmp_path)
+    assert torch.equal(st["full"]["w"], w["w"])
+    torch.save({"model": w, "best_esr": 0.5, "best_esr_by_tier": {"full": 0.5}}, tmp_path / "best.pt")   # a different best: not the one resumed
+    with pytest.raises(SystemExit):
+        param_train.ensure_best_states({"full": 0.02}, {"full": None}, tmp_path)
+
+
+def test_ensure_best_states_leaves_a_run_with_a_best_alone(tmp_path):
+    import param_train
+    st = {"full": {"w": torch.zeros(1)}, "lite": None}
+    param_train.ensure_best_states({"full": 0.1, "lite": float("inf")}, st, tmp_path)      # a missing non-full tier is not an error
+    assert st["lite"] is None

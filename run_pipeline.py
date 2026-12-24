@@ -1357,6 +1357,9 @@ def build_parser():
                         "steps/epoch. Kept so existing configs behave identically.")
     # The input-headroom step is gone (the transient-coverage gate inside generation tests the same thing at the
     # grid's corners and stops the run). Its two flags are still accepted so old commands and configs keep working.
+    g.add_argument("--release-on-hold", action="store_true",
+                   help="build the release folder even when the training report says HOLD (a failed export gate, a non-finite "
+                        "loss, ...). By default a HOLD run is not packaged.")
     g.add_argument("--skip-gate-check", action="store_true",
                    help="don't check for a gate_config.py sidecar at all (see docs/config-gate-"
                         "proposal.md, docs/implementation-roadmap.md item 3). Default is WARN "
@@ -2003,12 +2006,14 @@ def main():
             try:
                 import train_report
                 fh.flush()
-                _rep, _label = train_report.build(log_path)
+                _rep, _label = train_report.build(log_path, expect_gate=args.trainer != "torch")   # param_train.py has no export gate
+                _run_state["hold"] = _label == "HOLD"
                 section(f"Training report: {_label}", fh)
                 log(_rep, fh)
                 Path(log_path).with_name("train_report.txt").write_text(_rep + "\n")
                 if _label == "HOLD":
-                    log("TRAINING REPORT SAYS HOLD: do not start the release gates until the reasons above are understood.", fh)
+                    log("TRAINING REPORT SAYS HOLD: do not start the release gates until the reasons above are understood."
+                        + ("" if args.release_on_hold else " The release folder is NOT built (--release-on-hold builds it anyway)."), fh)
             except Exception as e:      # advisory
                 log(f"(training report not produced: {type(e).__name__}: {e})", fh)
 
@@ -2019,7 +2024,17 @@ def main():
         # already finished) can rebuild the release folder without re-training — e.g. after
         # fixing a bug in build_release() itself, which used to require burning another full
         # training run just to re-reach this step.
-        if not args.no_release:
+        if not args.no_release and "hold" not in _run_state and log_path and Path(log_path).is_file():
+            try:     # --stages release alone: judge the log of the run being packaged
+                import train_report
+                _run_state["hold"] = train_report.build(log_path, expect_gate=args.trainer != "torch")[1] == "HOLD"
+            except Exception as e:
+                log(f"(training report not produced for the release check: {type(e).__name__}: {e})", fh)
+        if not args.no_release and _run_state.get("hold") and not args.release_on_hold:
+            log("release folder skipped: the training report says HOLD (a failed export gate exports the model anyway, so a "
+                "HOLD model must not be packaged as a result). Read the report above, then --stages release --release-on-hold "
+                "to build it regardless.", fh)
+        elif not args.no_release:
             try:
                 build_release(args, fh, timings, repeats=repeats)
             except Exception as e:

@@ -1887,6 +1887,27 @@ def export_nam_state(model, state, dataset, path: Path, device):
     model.to(device)
 
 
+def ensure_best_states(best_esr: dict, best_state: dict, ckpt_dir) -> None:
+    """The weights the run exports as its best must exist. best_state['full'] is None when no epoch ever beat the starting best: every
+    validation ESR NaN or inf (`e < best_esr` is False for NaN), or a --resume whose checkpoint carried best_esr but not the weights
+    (best.pt stores them under "model"). The final export then silently wrote the LAST epoch's weights as the best, and the log said
+    Done. Recover the weights from best.pt / best_<tier>.pt when their ESR matches, else stop: a model with no scored best is not a result."""
+    for lbl, st in list(best_state.items()):
+        if st is not None:
+            continue
+        f = Path(ckpt_dir) / ("best.pt" if lbl == "full" else f"best_{lbl}.pt") if ckpt_dir is not None else None
+        if f is not None and f.is_file() and math.isfinite(best_esr.get(lbl, float("inf"))):
+            ck = torch.load(f, map_location="cpu", weights_only=False)
+            if ck.get("model") is not None and abs(float(ck.get("best_esr_by_tier", {}).get(lbl, ck.get("best_esr", best_esr[lbl]))) - best_esr[lbl]) < 1e-9:
+                best_state[lbl] = ck["model"]
+                print(f"  recovered the {lbl} best weights from {f.name}", file=sys.stderr)
+                continue
+        if lbl == "full":
+            raise SystemExit("no epoch produced a finite validation ESR that beat the starting best (best ESR "
+                             f"{best_esr.get(lbl)}), so there are no best weights to export. Refusing to export the last "
+                             "epoch's weights as the best: look at the loss and the validation ESR in the log.")
+
+
 def export_composite_nam(model, best_state: dict, dataset, path: Path, device):
     """Splice each tier's OWN best-epoch weights (already in best_state, no disk I/O)
     into one composite SlimmableContainer and export it -- the same "optimal" artifact
@@ -3564,6 +3585,7 @@ def main():
     print(f"\nTraining finished ({elapsed:.0f}s, {elapsed/max(1, completed):.1f}s/epoch, "
           f"{completed} epochs)",
           file=sys.stderr)
+    ensure_best_states(best_esr, best_state, ckpt_dir)
     esr_summary = ", ".join(f"{wlabel[lbl]} {best_esr[lbl]:.6f}"
                             for lbl in labels if best_state[lbl] is not None)
     print(f"Best validation ESR by tier: {esr_summary}", file=sys.stderr)

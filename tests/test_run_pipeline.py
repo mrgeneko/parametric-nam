@@ -807,3 +807,11 @@ def test_build_train_cmd_companion_values_need_their_option():
                              Path("/tmp/ds"), epochs=1, steps_per_epoch_arg=1)
     for flag in ("--stress-val-combos", "--stress-factor", "--learn-fraction"):
         assert flag not in cmd
+
+
+def test_a_hold_training_report_blocks_the_release_folder_unless_asked():
+    # source-level pin: a failed export gate exports the model anyway, so HOLD must stop build_release (--release-on-hold overrides)
+    text = open(rp.__file__).read() if "rp" in globals() else open("run_pipeline.py").read()
+    assert '"--release-on-hold"' in text
+    assert '_run_state.get("hold") and not args.release_on_hold' in text
+    assert 'expect_gate=args.trainer != "torch"' in text

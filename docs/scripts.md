@@ -1684,3 +1684,9 @@ the runaway scans after training and the parameter-sensitivity check. The verdic
 `run_pipeline.py` prints the report at the end of every training run, after the post-training scans, and writes it to
 `train_report.txt` next to the pipeline log. A `pipeline.log` is appended to, so only the log from its last `pnam-train`
 command is read.
+
+A HOLD report stops the release folder: `run_pipeline.py` does not build it (a failed export gate exports the model anyway, so the
+folder would have packaged it as a result). `--release-on-hold` builds it regardless. `--trainer torch` runs are judged with no
+export gate expected, since `param_train.py` has none. `param_train.py` also refuses to export the last epoch's weights as its best:
+with no scored best (every validation ESR NaN, or a `--resume` whose checkpoint has the ESR but not the weights and no matching
+`best.pt`) it stops.
