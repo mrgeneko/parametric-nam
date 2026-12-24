@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Gated-burst probe: hard-gated tone bursts at every trained corner, on a fine frequency grid.
+
+WHY (2026-12-23). The Dartford 30 (Vox AC30) passed every gate at its training peak and still ran away on a hard-gated
+2.7-2.9 kHz burst (peaks 46-147 V where the circuit gives 0.4 V; sustained tones clean) from about 1.4 V upward, at high
+NormalVol and Cut. The training excitation holds gated bursts only at 12 frequencies about a third of an octave apart
+(2637 Hz and 3520 Hz around that band) and a reference clip has no such burst at all, so nothing in training or in the
+other gates ever put a loud, hard-gated tone at 2.8 kHz in front of the model. The runaway band was 200 Hz wide, about a
+tenth of an octave: it fits between two bursts.
+
+This probe fires, at every trained corner, hard-gated bursts (no fade, on for ON_MS, then silence) at 1/12-octave steps
+from --f-lo to --f-hi, once starting at zero (sine) and once with a full-height step (cosine), at each requested fraction
+of the device's trained input peak. One continuous render per corner through NeuralAmpModelerCore, so the DC blocker and the
+knob smoothing are the product's.
+
+Verdict: FAIL if any burst at a fraction <= 1.0 of the trained peak leaves the output above --ceiling (default 2.0, the level
+gate's). Fractions above 1.0 are reported as notes: they are extrapolation, but they show how close the edge is.
+
+Usage:
+  python burst_probe.py --nam PATH/model.param.nam [--levels 1.0,1.25] [--ceiling 2.0] [--config config.toml] [--workers N]
+
+Exit status: 0 = PASS, 1 = FAIL, 2 = cannot run (no core binary, no trained grid, no input level).
+Needs the core (render_parametric): a PyTorch run over every corner and burst would take hours.
+"""
+import argparse
+import multiprocessing
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import core_infer
+from scan_film_runaway import SR, load_all_submodels, device_input_level
+from strict_gate import _trained_grid, GateError
+
+SLOT_S = 0.5
+ON_MS = 120.0
+PHASES = (0.0, np.pi / 2)    # sine starts at zero, cosine starts with a full-height step
+
+
+def burst_freqs(f_lo, f_hi, steps_per_octave=12):
+    n = int(np.floor(np.log2(f_hi / f_lo) * steps_per_octave)) + 1
+    return f_lo * 2.0 ** (np.arange(n) / steps_per_octave)
+
+
+def build_clip(freqs, amp, on_ms=ON_MS):
+    """One SLOT_S slot per (frequency, phase): a hard-gated burst at the start of the slot, silence for the rest.
+    Returns (clip, [(freq, phase_index)] per slot)."""
+    n_slot, n_on = int(SLOT_S * SR), int(on_ms / 1000.0 * SR)
+    t = np.arange(n_on) / SR
+    slots, labels = [], []
+    for f in freqs:
+        for pi, ph in enumerate(PHASES):
+            slot = np.zeros(n_slot, dtype=np.float32)
+            slot[:n_on] = (amp * np.sin(2 * np.pi * f * t + ph)).astype(np.float32)
+            slots.append(slot)
+            labels.append((float(f), pi))
+    return np.concatenate(slots), labels
+
+
+def probe(nam, corners, amp, freqs, binary, size, workers):
+    """Peak matrix [corner, slot] and the slot labels."""
+    clip, labels = build_clip(freqs, amp)
+    mat = core_infer.window_peaks(binary, nam, clip, [vals for _, vals in corners], SLOT_S, size=size, workers=workers)
+    return mat, labels
+
+
+def _auto_workers():
+    return max(1, min(16, multiprocessing.cpu_count()))
+
+
+def summarise(mat, corners, labels, ceiling, top=5):
+    """(worst, flagged windows, top rows). A row is (peak, corner label, freq Hz)."""
+    over = np.argwhere(mat > ceiling)
+    order = np.dstack(np.unravel_index(np.argsort(-mat, axis=None), mat.shape))[0][:top]
+    rows = [(float(mat[c, s]), corners[c][0], labels[s][0]) for c, s in order]
+    return float(mat.max()), int(len(over)), rows, sorted({labels[s][0] for _, s in over})
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--nam", required=True)
+    ap.add_argument("--levels", default="1.0,1.25",
+                    help="burst amplitudes as fractions of the trained input peak; those <= 1.0 decide the verdict "
+                         "(default %(default)s)")
+    ap.add_argument("--ceiling", type=float, default=2.0, help="raw output peak above which a burst fails (default %(default)s)")
+    ap.add_argument("--f-lo", type=float, default=80.0)
+    ap.add_argument("--f-hi", type=float, default=6000.0)
+    ap.add_argument("--config", default=None, help="per-circuit config.toml to use as the trained grid")
+    ap.add_argument("--render-parametric", default=None, metavar="PATH")
+    ap.add_argument("--workers", type=int, default=0, help="render processes (default: the CPU count, at most 16)")
+    args = ap.parse_args()
+
+    try:
+        binary = core_infer.find_binary(args.render_parametric)
+        if not binary:
+            raise GateError("needs NeuralAmpModelerCore's render_parametric ($RENDER_PARAMETRIC, PATH, --render-parametric)")
+        submodels = load_all_submodels(args.nam)
+        param_names = submodels[0][1]
+        corners, grid_src = _trained_grid(args.nam, param_names, args.config)
+        level, level_src = device_input_level(args.nam)
+        if not level:
+            raise GateError("no per-device input level (need dataset_config.json beside the .nam)")
+    except GateError as e:
+        print(f"burst probe: cannot run: {e}", file=sys.stderr)
+        return 2
+    except Exception as e:
+        print(f"burst probe: cannot load {args.nam}: {e}", file=sys.stderr)
+        return 2
+
+    freqs = burst_freqs(args.f_lo, args.f_hi)
+    fracs = [float(v) for v in args.levels.split(",") if v.strip()]
+    workers = args.workers if args.workers > 0 else _auto_workers()
+    sizes = core_infer.tier_sizes(binary, args.nam, len(submodels), len(param_names))
+    print(f"{Path(args.nam).name}: {len(submodels)} tier(s), {len(corners)} trained corners from {grid_src}; trained input peak "
+          f"{level:g} V ({level_src}); {len(freqs)} frequencies {freqs[0]:.0f}-{freqs[-1]:.0f} Hz at 1/12 octave x 2 phases, "
+          f"{ON_MS:g} ms hard-gated; ceiling {args.ceiling:g}; core {binary}")
+
+    failed = False
+    for frac in fracs:
+        for ti, size in enumerate(sizes):
+            mat, labels = probe(args.nam, corners, frac * level, freqs, binary, size, workers)
+            worst, n_over, rows, bad_freqs = summarise(mat, corners, labels, args.ceiling)
+            decisive = frac <= 1.0 + 1e-9
+            tag = f"tier {ti + 1} " if len(sizes) > 1 else ""
+            head = f"  {tag}burst at {frac:g} x trained peak ({frac * level:.3g} V): worst raw peak {worst:.3f}"
+            if n_over == 0:
+                print(head + f" -- clean (nothing above {args.ceiling:g})")
+                continue
+            print(head + f" -- {n_over} burst(s) above {args.ceiling:g}" + ("" if decisive else "  [note: above the trained level]"))
+            for p, lab, f in rows:
+                print(f"      peak={p:9.3f}  {f:7.0f} Hz  corner={lab}")
+            print(f"      frequencies over the ceiling: {bad_freqs[0]:.0f}-{bad_freqs[-1]:.0f} Hz "
+                  f"({len(bad_freqs)} of {len(freqs)} steps)")
+            failed = failed or decisive
+    if failed:
+        print(f"\nBURST PROBE: FAIL -- a hard-gated burst at or below the trained input level leaves the output above {args.ceiling:g}")
+        return 1
+    print(f"\nBURST PROBE: PASS -- no gated burst up to the trained input level exceeds {args.ceiling:g} at any trained corner")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

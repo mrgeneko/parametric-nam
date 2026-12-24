@@ -11,7 +11,8 @@ See build_excitation.py.
 import numpy as np
 import pytest
 
-from build_excitation import LF_TONE_FREQS, MID_TONE_FREQS, SR, _fade, _lf_tones, _log_sweep, _transient_burst
+from build_excitation import (DENSE_BURST_ON_MS, LF_TONE_FREQS, MID_TONE_FREQS, SR, _fade, _gated_tone_bursts, _lf_tones,
+                              _log_sweep, _transient_burst, dense_burst_freqs)
 
 
 class TestLogSweep:
@@ -148,3 +149,30 @@ class TestMidTones:
             seg = y[i * (n + gap): i * (n + gap) + n]
             spec = np.abs(np.fft.rfft(seg * np.hanning(len(seg))))
             assert np.fft.rfftfreq(len(seg), 1 / SR)[spec.argmax()] == pytest.approx(f, abs=2.0)
+
+
+class TestDenseBursts:
+    def test_frequencies_are_a_twelfth_of_an_octave_apart_and_cover_80_to_6000(self):
+        f = np.array(dense_burst_freqs())
+        assert f[0] == 80.0 and f[-1] <= 6000.0 < f[-1] * 2 ** (1 / 12)
+        assert np.allclose(f[1:] / f[:-1], 2 ** (1 / 12), rtol=2e-3)
+
+    def test_no_gap_wider_than_the_dartford_runaway_band_in_the_old_set_is_left(self):
+        # The Dartford 30 ran away between 2700 and 2900 Hz; the old 12-frequency set had 2637 and 3520 around it.
+        f = np.array(dense_burst_freqs())
+        assert ((f >= 2650) & (f <= 3000)).sum() >= 2
+
+    def test_bursts_are_hard_gated_at_full_level(self):
+        y = _gated_tone_bursts(1.5, [440.0, 2874.0], [DENSE_BURST_ON_MS], phase_offset=1)
+        n = int(SR * DENSE_BURST_ON_MS / 1000)
+        assert np.abs(y).max() == pytest.approx(1.5, rel=1e-3)
+        assert abs(y[0]) == pytest.approx(0.0, abs=1e-6) or abs(y[0]) == pytest.approx(1.5, rel=1e-3)
+        gap = int(SR * 0.05)
+        assert np.all(y[n:n + gap] == 0)
+
+    def test_phase_offset_flips_which_frequencies_start_with_a_step(self):
+        a = _gated_tone_bursts(1.0, [440.0, 880.0], [30.0], phase_offset=0)
+        b = _gated_tone_bursts(1.0, [440.0, 880.0], [30.0], phase_offset=1)
+        assert a[0] == pytest.approx(0.0, abs=1e-6) and b[0] == pytest.approx(1.0, rel=1e-6)
+        second = int(SR * 0.03) + int(SR * 0.05)
+        assert b[second] == pytest.approx(0.0, abs=1e-6) and a[second] == pytest.approx(1.0, rel=1e-6)

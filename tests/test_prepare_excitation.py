@@ -255,6 +255,20 @@ class TestMainSweepPeakVsCheckTransientCoverage:
         got = [float(v) for v in cmd[cmd.index("--mid-tone-peaks") + 1].split(",")]
         assert got == [v for v in levels if v >= 1.0] and got
 
+    def test_dense_bursts_are_added_by_default_at_the_top_two_chirp_levels(self, tmp_path, monkeypatch):
+        cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0,
+                                             extra_argv=["--input-ceiling-v", "2"])
+        levels = sorted(float(v) for v in cmd[cmd.index("--chirp-levels") + 1].split(","))
+        got = [float(v) for v in cmd[cmd.index("--dense-burst-peaks") + 1].split(",")]
+        assert got == levels[-2:]
+
+    def test_dense_bursts_are_omitted_when_asked_or_without_bursts(self, tmp_path, monkeypatch):
+        for extra in (["--input-ceiling-v", "2", "--no-dense-bursts"],
+                      ["--input-ceiling-v", "2", "--no-attack-bursts"],
+                      ["--no-input-ceiling"]):
+            cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0, extra_argv=extra)
+            assert "--dense-burst-peaks" not in cmd, extra
+
     def test_mid_tones_are_omitted_when_asked_or_without_bursts(self, tmp_path, monkeypatch):
         for extra in (["--input-ceiling-v", "2", "--no-mid-tones"],
                       ["--input-ceiling-v", "2", "--no-attack-bursts"],

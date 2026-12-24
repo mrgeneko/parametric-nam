@@ -48,6 +48,14 @@ A model is releasable only if **both** of these pass.
 - Which model is released. Candidates and the trade-off are listed in `docs/handoff-jcm900-parametric.md`, section 9.
 - Whether a guitar-realistic gate clip should replace the bright reference clip. See open item 5 in the handoff.
 
+## Burst probe (added 2026-12-23)
+
+`release_run.sh` step 5.8 runs `burst_probe.py`: hard-gated 120 ms tone bursts at every 1/12 octave from 80 to 6000 Hz, at every trained
+corner, at the device's trained input peak, on the core. A model **fails** if any raw output exceeds 2.0. Why: the Dartford 30 passed the
+strict gate, the level gate and every scan and still gave 46-147 V on gated 2.7-2.9 kHz bursts (the circuit gives 0.4 V). The reference
+clips hold no such burst and the training excitation's 12-frequency set (a third of an octave apart) missed the band. Details in
+[scripts.md](scripts.md). The excitation builder now adds matching dense bursts (`--no-dense-bursts` to omit).
+
 ## Level gate (added 2026-12-20)
 
 `release_run.sh` step 5.7 runs `level_gate.py`: 1 kHz sines from -40 to 0 dBFS (0 dBFS = 1 V peak, the level hosts probe with) through

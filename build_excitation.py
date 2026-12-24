@@ -138,7 +138,7 @@ def _transient_burst(sec, amp, decay_tau):
     return (amp * y).astype(np.float32)
 
 
-def _gated_tone_bursts(amp, freqs, on_ms, gap_s=0.05):
+def _gated_tone_bursts(amp, freqs, on_ms, gap_s=0.05, phase_offset=0):
     """Hard-gated single-frequency tone bursts: full level from silence with NO fade-in, and a
     hard cut-off. The shape of a loudly picked note.
 
@@ -156,7 +156,7 @@ def _gated_tone_bursts(amp, freqs, on_ms, gap_s=0.05):
     gap = np.zeros(int(SR * gap_s), dtype=np.float32)
     for i, f in enumerate(freqs):
         t = np.arange(int(SR * on_ms[i % len(on_ms)] / 1000.0)) / SR
-        ph = 0.0 if i % 2 == 0 else np.pi / 2
+        ph = 0.0 if (i + phase_offset) % 2 == 0 else np.pi / 2
         segs += [(amp * np.sin(2 * np.pi * f * t + ph)).astype(np.float32), gap]
     return np.concatenate(segs)
 
@@ -167,6 +167,15 @@ LF_GATED_ON_MS = (150.0, 500.0)
 # Loud sustained mid-frequency tones (2026-12-23). Chosen away from the gated-burst frequencies
 # (82.4 ... 3520 Hz) so the two sets probe different points; a loud chord holds energy here for seconds.
 MID_TONE_FREQS = (110.0, 220.0, 440.0, 880.0, 1760.0)
+# Dense gated bursts (2026-12-23): 1/12-octave steps, 30 ms, hard-gated. The Dartford 30 (Vox AC30) ran away on gated
+# 2.7-2.9 kHz bursts (46-147 V where the circuit gives 0.4 V) from 1.4 V up; the 12-frequency set above has bursts at 2637 and
+# 3520 Hz, so a runaway band a tenth of an octave wide fell between them. A 20 ms burst gave the same peak as 250 ms.
+DENSE_BURST_F_LO, DENSE_BURST_F_HI, DENSE_BURST_STEPS_PER_OCT, DENSE_BURST_ON_MS = 80.0, 6000.0, 12, 30.0
+
+
+def dense_burst_freqs(f_lo=DENSE_BURST_F_LO, f_hi=DENSE_BURST_F_HI, steps=DENSE_BURST_STEPS_PER_OCT):
+    n = int(np.floor(np.log2(f_hi / f_lo) * steps)) + 1
+    return [round(float(f_lo * 2.0 ** (k / steps)), 1) for k in range(n)]
 MID_TONE_DUR_S = 1.2
 
 
@@ -309,6 +318,11 @@ def main():
                          "test of the same kind of sound (default: %(default)s)")
     ap.add_argument("--gated-burst-on-ms", default="30,60,120,250",
                     help="on-times cycled across the bursts, ms (default: %(default)s)")
+    ap.add_argument("--dense-burst-peaks", default=None,
+                    help="comma list of peaks (V) for DENSE hard-gated tone bursts: one {on} ms burst at every 1/12 octave "
+                         "from {lo:g} to {hi:g} Hz, per level. The start phase alternates sine/cosine between adjacent "
+                         "frequencies and flips at each successive level, so two levels give every frequency both attacks. "
+                         "See DENSE_BURST_* for why.".format(on=DENSE_BURST_ON_MS, lo=DENSE_BURST_F_LO, hi=DENSE_BURST_F_HI))
     ap.add_argument("--level-envelope-db", default=None, metavar="LO,HI",
                     help="vary the sweep's level over time: a slow seeded random gain wandering "
                          "between LO and HI dB relative to --sweep-peak (e.g. -20,3.5). The "
@@ -384,6 +398,15 @@ def main():
             parts += [pad, gb]
             gated_secs += len(gb) / SR
 
+    dense_peaks, dense_freqs, dense_secs = [], [], 0.0
+    if args.dense_burst_peaks:
+        dense_peaks = [float(p) for p in args.dense_burst_peaks.split(",") if p.strip()]
+        dense_freqs = dense_burst_freqs()
+        for k, a_ in enumerate(dense_peaks):
+            db = _gated_tone_bursts(a_, dense_freqs, [DENSE_BURST_ON_MS], phase_offset=k)
+            parts += [pad, db]
+            dense_secs += len(db) / SR
+
     lf_peaks, lf_freqs, lf_secs = [], [], 0.0
     if args.lf_tone_peaks:
         lf_peaks = [float(p) for p in args.lf_tone_peaks.split(",") if p.strip()]
@@ -420,6 +443,9 @@ def main():
 
     if gated_peaks:
         print(f"  gated tone bursts: {len(gated_freqs)} freqs x peaks {gated_peaks} = {gated_secs:.1f}s")
+    if dense_peaks:
+        print(f"  dense gated bursts: {len(dense_freqs)} freqs ({dense_freqs[0]:g}-{dense_freqs[-1]:g} Hz, 1/12 octave, "
+              f"{DENSE_BURST_ON_MS:g} ms) x peaks {dense_peaks} = {dense_secs:.1f}s")
     if lf_peaks:
         print(f"  low-frequency tones: {len(lf_freqs)} freqs ({lf_freqs[0]:g}-{lf_freqs[-1]:g} Hz) x peaks {lf_peaks}, sustained and gated = {lf_secs:.1f}s")
 
@@ -450,6 +476,9 @@ def main():
             "gated_burst_peaks": gated_peaks or None,
             "gated_burst_freqs": gated_freqs or None,
             "gated_burst_on_ms": gated_on_ms or None,
+            "dense_burst_peaks": dense_peaks or None,
+            "dense_burst_freqs": dense_freqs or None,
+            "dense_burst_on_ms": DENSE_BURST_ON_MS if dense_peaks else None,
             "lf_tone_peaks": lf_peaks or None,
             "lf_tone_freqs": lf_freqs or None,
             "lf_tone_dur_s": LF_TONE_DUR_S if lf_peaks else None,
