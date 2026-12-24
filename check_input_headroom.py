@@ -103,7 +103,7 @@ def main() -> int:
         oversample = (2 if backend == "acm" else 8) if str(ov).strip().lower() == "auto" else int(ov)   # 'auto' is chosen at render time; the saturation ceiling does not move with the rate
 
     print(f"Checking whether {Path(inp).name} reaches {Path(schx).name}'s own saturation ceiling "
-          f"(knobs at default 0.5 -- see this tool's docstring for what that does and doesn't tell you)\n")
+          f"(knobs at the centre of each trained range -- see this tool's docstring for what that does and doesn't tell you)\n")
 
     # The same parser, backend and cache key prepare_excitation.py uses, so this probe and the
     # excitation sizing measure the identical thing. prepare_excitation requires --sweep-file;
@@ -115,7 +115,9 @@ def main() -> int:
          "--sweep-file", inp])
     pargs.peak_max_v = args.peak_max_v
     bk, identity, cache_extra, knob_ranges, fixed, lead_s, _label, capture = pe._setup(pargs)
-    base = {k: 0.5 for k in knob_ranges}
+    # RAW knob values at the centre of the trained range, as prepare_excitation.py sizes it: 0.5 is outside a range of 0.6..1.0 or 2..10,
+    # and the onset measured there is not the model's (2026-12-24 review)
+    base = {k: 0.5 * (min(v) + max(v)) for k, v in knob_ranges.items()}
     base.update(fixed)
     cpath = findpeak_cache_key(identity, base, cache_extra)
     if cpath.exists():

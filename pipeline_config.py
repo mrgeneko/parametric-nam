@@ -217,3 +217,35 @@ def load_raw(path) -> dict:
     """The validated config as the TOML wrote it (hyphenated keys, tables as dicts). For the tools
     that read the file's own spelling; the same key check applies as for load()."""
     return load(path).raw
+
+
+def _parse_knob_list(items):
+    out = {}
+    for it in items or []:
+        name, _, vals = str(it).partition("=")
+        out[name.strip()] = [float(v) for v in vals.split(",") if v.strip()]
+    return out
+
+
+def reconcile_bounds(ranges, bounds, random_n):
+    """(bounds to forward as `--bounds`, problems). With `random = N` the generator draws every combination from --bounds
+    (default 0..1 per knob) and never reads --range, while the gate, the sizing and the checks work from the `[knobs]` min and max, so
+    a config with `random` and no `bounds` trained a different box than the one it was checked on (a Dumble Master of [0.2, 1.0]
+    was drawn over 0..1, zero included; 2026-12-24 review). A knob with no bound gets its `[knobs]` min/max; a bound that disagrees with
+    them, or names a knob that does not exist (a typo), is a problem. Without `random` the bounds are only passed through."""
+    given = [str(b) for b in (bounds or [])]
+    if not random_n or not ranges:
+        return given, []
+    rng, bnd = _parse_knob_list(ranges), _parse_knob_list(given)
+    problems, out = [], list(given)
+    for name, vals in rng.items():
+        lo, hi = min(vals), max(vals)
+        if name not in bnd:
+            out.append(f"{name}={lo:g},{hi:g}")
+        elif len(bnd[name]) != 2 or abs(bnd[name][0] - lo) > 1e-9 or abs(bnd[name][1] - hi) > 1e-9:
+            problems.append(f"bounds {name}={','.join(f'{v:g}' for v in bnd[name])} differs from its [knobs] range {lo:g}..{hi:g}: "
+                            f"a random run is drawn from the bounds, but the gate and every check use the range")
+    for name in bnd:
+        if name not in rng:
+            problems.append(f"bounds names {name!r}, which is not a knob in [knobs] ({', '.join(rng)})")
+    return out, problems

@@ -157,6 +157,40 @@ def apply_workspace(args) -> "list[str]":
     return filled
 
 
+def stale_dataset_reasons(dataset_dir, input_path, ranges) -> "list[str]":
+    """Why the dataset in `dataset_dir` is not the one this config would render, from its own config.json: the excitation file's audio
+    hash and the knob bounds it was drawn from. `--stages train` (or `combine,train`) used to train on whatever dataset was there: an
+    excitation or a [knobs] range edited since the render was silently ignored (2026-12-24 review). Empty when it matches or when the
+    dataset records nothing to compare."""
+    import hashlib
+    import json
+    import numpy as np
+    d = Path(dataset_dir) / "config.json"
+    if not d.is_file():
+        return []
+    try:
+        rec = json.loads(d.read_text())
+    except ValueError:
+        return []
+    reasons = []
+    want = (rec.get("input") or {}).get("audio_sha1")
+    if want and input_path and Path(input_path).expanduser().is_file():
+        import soundfile as sf
+        x, _ = sf.read(str(Path(input_path).expanduser()), dtype="float32")
+        mono = np.asarray(x if x.ndim == 1 else x.mean(axis=1), dtype=np.float32)
+        have = hashlib.sha1(mono.tobytes()).hexdigest()
+        if have != want:
+            reasons.append(f"the excitation {Path(input_path).name} has changed since the dataset was rendered "
+                           f"(audio sha1 {have[:10]} now, {want[:10]} then)")
+    from pipeline_config import _parse_knob_list
+    rng = _parse_knob_list(ranges)
+    for name, b in (rec.get("bounds") or {}).items():
+        if name in rng and b and (abs(min(rng[name]) - float(b[0])) > 1e-9 or abs(max(rng[name]) - float(b[1])) > 1e-9):
+            reasons.append(f"{name}: the dataset was drawn from {b[0]:g}..{b[1]:g}, the config's range is "
+                           f"{min(rng[name]):g}..{max(rng[name]):g}")
+    return reasons
+
+
 def guard_workspace_reuse(args, config_text: "str | None", force: bool) -> None:
     """Refuse to run a DIFFERENT config into an existing workspace.
 
@@ -1614,6 +1648,12 @@ def main():
         # ------------------------------------------------------------------
         run_generate = not args.skip_generate
         verify_reuse = False
+        if args.skip_generate and not args.accept_changed_settings:
+            _stale = stale_dataset_reasons(dataset_dir, args.input, args.ranges)
+            if _stale:
+                sys.exit("ERROR: the dataset in " + str(dataset_dir) + " is not the one this config describes:\n  - "
+                         + "\n  - ".join(_stale) + "\n  Re-render it (--stages generate,...), or pass --accept-changed-settings "
+                         "to train on it anyway.")
         if run_generate and not args.force_generate:
             if outputs_npy.exists() and not sig_dir.exists():
                 log("SKIP generate: outputs.npy exists and no sig/ dir found. "
@@ -1747,7 +1787,11 @@ def main():
                                 "--capture-order",  _chain["order"]]
                 for r in (args.ranges or []):
                     gen_cmd += ["--range", r]
-                for b in (args.bounds or []):
+                import pipeline_config
+                _bounds, _bounds_problems = pipeline_config.reconcile_bounds(args.ranges, args.bounds, args.random)
+                if _bounds_problems:
+                    sys.exit("config: " + "; ".join(_bounds_problems))
+                for b in _bounds:
                     gen_cmd += ["--bounds", b]
                 for g in (args.gang or []):
                     gen_cmd += ["--gang", g]

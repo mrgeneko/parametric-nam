@@ -142,17 +142,27 @@ def probe_clips(input_wav: Path, probe_s: float, n_windows: int, td: Path, lead_
     return clips, lead_n, sr
 
 
-def probe_settings(knobs: list[str]) -> list[dict]:
-    """Both ends of each knob, both corners, and the mid point."""
+def probe_settings(knobs: list[str], ranges: dict | None = None, fixed: dict | None = None) -> list[dict]:
+    """Both ends of each knob, both corners, and the mid point.
+
+    ranges: {knob: (lo, hi)} -- the trained range, from the config's [knobs]. Knob values are RAW (the circuit's own 0..1 control and the
+    model's conditioning input are the same number), so "0.0" and "1.0" are outside a trained range of 0.2..1.0: truncation was measured
+    at a circuit state the model is never asked to reproduce (2026-12-24 review). Without ranges the probes are 0 / 0.5 / 1.
+    fixed: {control: value} pinned in [fixed]; added to every setting so the circuit is rendered as it will be trained."""
+    lo = {k: float(ranges[k][0]) if ranges and k in ranges else 0.0 for k in knobs}
+    hi = {k: float(ranges[k][1]) if ranges and k in ranges else 1.0 for k in knobs}
+    mid = {k: (lo[k] + hi[k]) / 2 if ranges and k in ranges else 0.5 for k in knobs}
     picks: list[dict] = []
     for k in knobs:
-        for v in (0.0, 1.0):
-            p = {j: 0.5 for j in knobs}
+        for v in (lo[k], hi[k]):
+            p = dict(mid)
             p[k] = v
             picks.append(p)
-    picks.append({k: 0.0 for k in knobs})
-    picks.append({k: 1.0 for k in knobs})
-    picks.append({k: 0.5 for k in knobs})
+    picks.append(dict(lo))
+    picks.append(dict(hi))
+    picks.append(dict(mid))
+    if fixed:
+        picks = [{**p, **{k: float(v) for k, v in fixed.items() if k not in p}} for p in picks]
     seen, uniq = set(), []
     for p in picks:
         key = tuple(sorted(p.items()))
@@ -160,6 +170,14 @@ def probe_settings(knobs: list[str]) -> list[dict]:
             seen.add(key)
             uniq.append(p)
     return uniq
+
+
+def load_ranges(config_path: Path) -> tuple[dict, dict]:
+    """({knob: (lo, hi)}, {fixed control: value}) from a config.toml: the trained range of each knob is its [knobs] list's min and max."""
+    cfg = tomllib.loads(config_path.read_text())
+    ranges = {k: (min(float(x) for x in v), max(float(x) for x in v)) for k, v in (cfg.get("knobs") or {}).items() if v}
+    fixed = {k: float(v) for k, v in (cfg.get("fixed") or {}).items() if isinstance(v, (int, float))}
+    return ranges, fixed
 
 
 def load_device(config_path: Path) -> tuple[str, Path, list[str]]:
@@ -414,7 +432,8 @@ def measure(schx: Path, knobs: list[str], clips: list[Path], lead_n: int, sr: in
             ref_os: int, candidates: tuple[int, ...], iterations: int,
             speaker: str | None, td: Path, workers: int,
             shard: str | None = None, emit: str | None = None,
-            checkpoint: str | None = None, fingerprint: dict | None = None) -> dict | None:
+            checkpoint: str | None = None, fingerprint: dict | None = None,
+            ranges: dict | None = None, fixed: dict | None = None) -> dict | None:
     """Worst-over-knob-settings truncation ESR at each candidate oversample.
 
     Renders run CONCURRENTLY. Serially this was leaving 13 of 14 cores idle while a single
@@ -441,7 +460,7 @@ def measure(schx: Path, knobs: list[str], clips: list[Path], lead_n: int, sr: in
     the fingerprint itself, since only it knows them. Independently of `checkpoint`, it raises
     if the .schx changes on disk while it is measuring.
     """
-    settings = probe_settings(knobs)
+    settings = probe_settings(knobs, ranges, fixed)
     setting_total = len(settings)
     shard_index = None
     if shard:
@@ -653,12 +672,14 @@ def main() -> None:
     if not schx.exists():
         ap.error(f"{name}: MISSING {schx}")
     check_oracle("livespice")
+    ranges, fixed = load_ranges(args.config)
 
     fingerprint = None
     if args.checkpoint:
         fingerprint = run_fingerprint(args.input, knobs, args.ref_os, cands, args.iterations,
                                       args.speaker, args.probe_s, args.n_windows,
                                       args.lead_silence_s)
+        fingerprint = {**fingerprint, "ranges": {k: list(v) for k, v in ranges.items()}, "fixed": fixed}
 
     print(f"input:      {args.input.name}")
     print(f"reference:  oversample={args.ref_os}, {args.iterations} Newton iterations")
@@ -698,7 +719,7 @@ def main() -> None:
             try:
                 measure(schx, knobs, clips, lead_n, sr, args.ref_os, cands, args.iterations,
                        args.speaker, td, args.workers, shard=args.shard, emit=args.emit,
-                       checkpoint=args.checkpoint, fingerprint=fingerprint)
+                       checkpoint=args.checkpoint, fingerprint=fingerprint, ranges=ranges, fixed=fixed)
             except RuntimeError as e:
                 sys.exit(f"\nERROR: {e}")
         return
@@ -715,7 +736,7 @@ def main() -> None:
             try:
                 r = measure(schx, knobs, clips, lead_n, sr, args.ref_os, cands,
                             args.iterations, args.speaker, td, args.workers,
-                            checkpoint=args.checkpoint, fingerprint=fingerprint)
+                            checkpoint=args.checkpoint, fingerprint=fingerprint, ranges=ranges, fixed=fixed)
             except RuntimeError as e:
                 sys.exit(f"\nERROR: {e}")
             rows.append((name, r))

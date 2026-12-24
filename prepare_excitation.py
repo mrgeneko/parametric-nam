@@ -1160,6 +1160,13 @@ def main():
           f"(margin={args.margin}x onset{', auto' if auto_margin else ''}"
           f"{'; geometric ladder' if worst > 0 and chirp_max / worst > LOG_LADDER_RATIO else ''})")
 
+    if args.synth_burst_peaks != "auto" or args.gated_burst_peaks != "auto":
+        if not (args.input_ceiling_v is not None and not args.no_attack_bursts and not args.synth_burst_peaks and not args.gated_burst_peaks):
+            # the default extras (held levels, dense bursts, low and mid tones, noise staircase) ride on the automatic attack bursts
+            _why = ("--no-input-ceiling" if args.input_ceiling_v is None else "--no-attack-bursts" if args.no_attack_bursts
+                    else "explicit --synth-burst-peaks/--gated-burst-peaks")
+            print(f"NOTE: no automatic attack bursts ({_why}), so this excitation has NO held levels, dense gated bursts, low or mid "
+                  f"tones: only what you gave it. The release gates probe all of those.")
     if (args.input_ceiling_v is not None and not args.no_attack_bursts
             and not args.synth_burst_peaks and not args.gated_burst_peaks):
         args.synth_burst_peaks = args.gated_burst_peaks = "auto"

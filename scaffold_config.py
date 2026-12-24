@@ -100,7 +100,7 @@ def _toml_key(name: str) -> str:
     file Python's own tomllib (what run_pipeline.py and grid_adequacy.py both load configs
     with) refuses to parse. Found 2026-08-29 the hard way: every [knobs]/[knob-kind] line
     this module ever wrote for a multi-word knob was invalid TOML."""
-    return name if re.fullmatch(r"[A-Za-z0-9_.-]+", name) else f'"{name}"'
+    return name if re.fullmatch(r"[A-Za-z0-9_-]+", name) else f'"{name}"'
 
 
 def _insert_line_after(text: str, after_key: str, new_lines: str) -> str:

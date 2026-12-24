@@ -773,3 +773,17 @@ class TestRunGateFleetIntegration:
         monkeypatch.setattr(gc, "_run", Runner())
         cfg, *_ = make_cfg(tmp_path)
         assert run_main(cfg) == 0
+
+
+def test_the_gate_fingerprint_covers_the_settings_that_change_what_is_drawn_and_rendered():
+    for k in ("bounds", "random", "gang", "speaker", "steps", "edge_fraction", "defaults", "values"):
+        assert k in gc.SIZING_KEYS, k
+    for k in ("transient_margin", "transient_peak", "skip_transient_check"):
+        assert k in gc.CHECK_KEYS, k
+
+
+def test_transient_command_passes_the_configs_margin_and_peak():
+    cmd, _ = gc.transient_command({"backend": "acm"}, Path("c.toml"))
+    assert "--margin" not in cmd
+    cmd, _ = gc.transient_command({"backend": "acm", "transient_margin": 1.3, "transient_peak": 2.5}, Path("c.toml"))
+    assert cmd[cmd.index("--margin") + 1] == "1.3" and cmd[cmd.index("--transient-peak") + 1] == "2.5"

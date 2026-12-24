@@ -72,9 +72,13 @@ PYTHON = sys.executable
 SIZING_KEYS = ("schx", "backend", "oversample", "iterations", "acm_tables", "acm_lead_in", "trust_region", "newton_check", "conv", "method", "maxstep",
                "pedal_dir", "module", "probe_node", "capture_hp_hz", "capture_order",
                "capture_chain", "no_capture_chain", "out_scale", "lead_silence_s", "circuit",
-               "knobs", "ranges", "fixed_params")
+               "knobs", "ranges", "fixed_params",
+               # what the circuit is rendered with and which combinations are drawn: an edit to any of these after a pass changes the
+               # data the gate was run for (2026-12-24 review)
+               "gang", "random", "bounds", "steps", "edge_fraction", "no_anchors", "values", "defaults", "speaker", "koren",
+               "ot_damp", "ot_snub", "nfb_comp", "input_upsample")
 # Affect a check's verdict but not how the excitation should be sized.
-CHECK_KEYS = ("knob_kind", "input_level_dbu")
+CHECK_KEYS = ("knob_kind", "input_level_dbu", "transient_margin", "transient_peak", "skip_transient_check")
 FILE_KEYS = ("schx",)      # hashed by content rather than by path
 
 TRANSIENT_BACKENDS = ("livespice", "acm", "ngspice-deck")
@@ -286,7 +290,14 @@ def transient_command(cfg: dict, config: Path) -> "tuple[list[str] | None, str]"
     b = cfg.get("backend")
     if b not in TRANSIENT_BACKENDS:
         return None, f"check_transient_coverage.py has no mode for backend {b!r}"
-    return [PYTHON, str(HERE / "check_transient_coverage.py"), "--config", str(config)], ""
+    cmd = [PYTHON, str(HERE / "check_transient_coverage.py"), "--config", str(config)]
+    # the generator enforces these two later (run_pipeline forwards them as --transient-margin/--transient-peak); the gate used the
+    # tool's own defaults and so passed a config the generation step then refused
+    if float(cfg.get("transient_margin") or 1.0) != 1.0:
+        cmd += ["--margin", str(cfg["transient_margin"])]
+    if cfg.get("transient_peak") is not None:
+        cmd += ["--transient-peak", str(cfg["transient_peak"])]
+    return cmd, ""
 
 
 def grid_command(config: Path, target: float) -> "list[str]":

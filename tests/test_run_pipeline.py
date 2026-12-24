@@ -815,3 +815,23 @@ def test_a_hold_training_report_blocks_the_release_folder_unless_asked():
     assert '"--release-on-hold"' in text
     assert '_run_state.get("hold") and not args.release_on_hold' in text
     assert 'expect_gate=args.trainer != "torch"' in text
+
+
+def test_stale_dataset_reasons_names_a_changed_excitation_and_a_changed_range(tmp_path):
+    import hashlib, json
+    import numpy as np
+    import soundfile as sf
+    from run_pipeline import stale_dataset_reasons
+    x = (0.1 * np.sin(np.arange(4800) / 7.0)).astype(np.float32)
+    wav = tmp_path / "exc.wav"
+    sf.write(wav, x, 48000, subtype="FLOAT")
+    ds = tmp_path / "ds"; ds.mkdir()
+    rec = {"input": {"audio_sha1": hashlib.sha1(x.tobytes()).hexdigest()}, "bounds": {"Master": [0.2, 1.0]}}
+    (ds / "config.json").write_text(json.dumps(rec))
+    assert stale_dataset_reasons(ds, wav, ["Master=0.2,0.6,1.0"]) == []
+    sf.write(wav, x * 2, 48000, subtype="FLOAT")                                       # the excitation changed
+    r = stale_dataset_reasons(ds, wav, ["Master=0.2,0.6,1.0"])
+    assert len(r) == 1 and "excitation" in r[0]
+    r = stale_dataset_reasons(ds, tmp_path / "missing.wav", ["Master=0.1,0.6,1.0"])   # a range was widened; no wav to compare
+    assert len(r) == 1 and "Master" in r[0]
+    assert stale_dataset_reasons(tmp_path / "none", wav, []) == []                      # a dataset that records nothing is not accused

@@ -199,3 +199,25 @@ def test_merge_accepts_a_complete_set_and_scores_identically_to_one_shard():
         assert ref_os == 32
         assert merged_rows == rows
         assert mt.score_rows(merged_rows, cands) == mt.score_rows(rows, cands)
+
+
+def test_probe_settings_stay_inside_the_trained_range_and_carry_the_pinned_controls():
+    ranges = {"Master": (0.2, 1.0), "Gain": (0.4, 0.8)}
+    got = mt.probe_settings(["Master", "Gain"], ranges, {"Volume": 0.3})
+    for p in got:
+        assert 0.2 - 1e-9 <= p["Master"] <= 1.0 + 1e-9 and 0.4 - 1e-9 <= p["Gain"] <= 0.8 + 1e-9, p
+        assert p["Volume"] == 0.3
+    assert {"Master": 0.2, "Gain": 0.4, "Volume": 0.3} in got and {"Master": 1.0, "Gain": 0.8, "Volume": 0.3} in got
+    assert {"Master": 0.6, "Gain": 0.6000000000000001, "Volume": 0.3} in got or any(abs(p["Master"] - 0.6) < 1e-9 for p in got)
+
+
+def test_probe_settings_without_ranges_are_the_legacy_zero_half_one():
+    assert mt.probe_settings(["A", "B"]) == mt.probe_settings(["A", "B"], None, None)
+    assert {"A": 0.0, "B": 0.0} in mt.probe_settings(["A", "B"])
+
+
+def test_load_ranges_reads_the_knob_min_max_and_the_pinned_controls(tmp_path):
+    c = tmp_path / "config.toml"
+    c.write_text('[knobs]\nMaster = [0.2, 0.6, 1.0]\n[fixed]\nVolume = 0.3\nMode = "x"\n')
+    ranges, fixed = mt.load_ranges(c)
+    assert ranges == {"Master": (0.2, 1.0)} and fixed == {"Volume": 0.3}

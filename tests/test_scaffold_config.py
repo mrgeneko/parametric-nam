@@ -386,3 +386,11 @@ def test_default_input_is_a_generated_synthetic_sweep(tmp_path):
     mtime = p.stat().st_mtime_ns
     sc.ensure_synthetic_sweep(p)                      # reused, not rebuilt
     assert p.stat().st_mtime_ns == mtime
+
+
+def test_a_knob_name_with_a_dot_is_quoted_so_it_does_not_become_a_table():
+    import tomllib
+    import scaffold_config as sc
+    assert sc._toml_key("Gain.2") == '"Gain.2"' and sc._toml_key("Lead-Pre_2") == "Lead-Pre_2"
+    parsed = tomllib.loads(f"[knobs]\n{sc._toml_key('Gain.2')} = [0.1, 1.0]\n")
+    assert parsed == {"knobs": {"Gain.2": [0.1, 1.0]}}

@@ -517,6 +517,24 @@ For a hand-written ngspice deck with no `.schx` at all, `--backend ngspice-deck`
 `[knobs]`/`[fixed]`/pedal-dir/module/probe-node TOML convention as `preflight.py`/
 `prepare_excitation.py`.
 
+### Config consistency (2026-12-24 review)
+
+- **`random = N` draws from `bounds`, not `[knobs]`.** The generator samples from `--bounds` (default 0..1 per knob) and never reads
+  `--range`, while the gate, the sizing and every check use the `[knobs]` min and max. `run_pipeline.py` now gives a knob with no bound
+  its `[knobs]` min/max, and stops on a bound that disagrees with them or names a knob that is not in `[knobs]`
+  (`pipeline_config.reconcile_bounds`). A Dumble Master of `[0.2, 1.0]` with `random` and no `bounds` used to be drawn over 0..1.
+- **The gate fingerprint** now also covers `bounds`, `random`, `gang`, `steps`, `edge_fraction`, `values`, `defaults`, `speaker`, `koren`,
+  `ot_damp`, `ot_snub`, `nfb_comp`, `input_upsample` (sizing) and `transient_margin`, `transient_peak`, `skip_transient_check` (check):
+  editing any of them after a pass makes `--verify` refuse, and re-sizes the excitation. Existing `.gate.json` sidecars are stale once.
+  `transient_margin` and `transient_peak` are passed to the gate's transient check (it ran at the tool's defaults).
+- **A train-only run checks its dataset.** `--stages train` (or `combine,train`) refuses a dataset whose recorded excitation hash or
+  knob bounds no longer match the config, unless `--accept-changed-settings`.
+- **Probes at the trained range.** `measure_truncation.py` probes each knob at its trained min, max and centre (it used 0, 0.5, 1) and
+  renders with the `[fixed]` controls pinned; `check_input_headroom.py` measures the onset at the centre of each trained range.
+- **`prepare_excitation.py`** says when the default extras (held levels, dense bursts, low and mid tones) are left out because the
+  automatic attack bursts are off.
+- **`scaffold_config.py`** quotes a knob name that contains a dot.
+
 ## `check_input_headroom.py` — warn if the excitation doesn't get loud enough (manual)
 
 Not run by `run_pipeline.py`: `check_transient_coverage.py` above tests the same question at the
