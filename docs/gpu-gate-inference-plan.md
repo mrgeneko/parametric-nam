@@ -149,8 +149,20 @@ FAIL, Joyo PASS/PASS; level gate PASS on all).
 | MacBook Pro (M3 Max, training running on it): strict | 138 / 203 / 501 | 111 / 205 / 551 | 107 / 223 / 476 |
 | MacBook Pro: burst | 124 / 175 / 460 | 196 / 258 / 1054 | 215 / 296 / 760 |
 | MacBook Pro: level (torch 24 each) | | | 6 / 7 / 6 |
+| Mac Studio (M5 Ultra, idle): strict Dumble / Orange / Joyo | 22 / 32 / 79 | not run | 14 / 27 / 51 |
+| Mac Studio: burst | 20 / 29 / 71 | not run | 24 / 35 / 86 |
+| Mac Studio: level (torch 16 / 17 / 17) | | | 1 / 1 / 2 |
+| MacBook Air (M5, 10 cores, idle): strict | 119 / 226 / 501 | not run | 170 / 328 / 708 |
+| MacBook Air: burst | 116 / 178 / 471 | not run | 330 / 475 / 1177 |
+| MacBook Air: level (torch 20 / 19 / 19) | | | 9 / 10 / 10 |
 | blackbox (9600X, RX 9070 XT, training running): strict | 72 / 106 / 270 | 98 / 202 / 321 | not run |
 | blackbox: burst | 66 / 96 / 242 | 67 / 171 / 775 | not run |
+
+Mac comparison (the same build of the trainer and core on all three, 2026-12-24; the Studio and Air were idle, the MacBook Pro was training):
+the GPU engine's standing follows the size of the GPU. On the Studio it beats the core on the strict gate (1.2 to 1.5 times faster) and
+loses the burst probe by about 20%; on the MacBook Pro it is level on strict and 1.7 to 1.8 times slower on burst; on the Air it is 1.4 times
+slower on strict and 2.5 to 2.8 times slower on burst. The level gate is faster on all three (Studio 8 to 16 times, MacBook Pro 4 times, Air 2
+times). Every verdict matched the core's, and Orange fails the burst probe on both engines everywhere.
 
 Findings: the level gate is 4 to 100 times faster on the GPU on every machine. The strict gate is on par with the core (best case Joyo on the
 7010: 439 s against 472 s) and the burst probe is 1.5 to 2.5 times slower than the core everywhere. The inference arena saved memory but did not
