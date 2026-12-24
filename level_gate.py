@@ -58,10 +58,12 @@ def sweep(model, knob_sets, level_list, batch=8):
             ks = knob_sets[k0:k0 + batch]
             cond = torch.tensor(ks, dtype=torch.float32)
             with torch.no_grad():
-                y = core_infer.dc_block(model(tone.repeat(len(ks), 1, 1), cond))[:, 0].numpy()   # the product's DC blocker
+                raw = model(tone.repeat(len(ks), 1, 1), cond)
+                y = core_infer.dc_block(raw)[:, 0].numpy()   # the product's DC blocker
+                finite = torch.isfinite(raw).all(dim=-1).all(dim=-1).numpy()
             for i in range(len(ks)):
-                out_db[k0 + i, li] = _rms_db(y[i, -STEADY:])
-                peak[k0 + i, li] = float(np.abs(y[i, -STEADY:]).max())
+                out_db[k0 + i, li] = _rms_db(y[i, -STEADY:]) if finite[i] else np.inf
+                peak[k0 + i, li] = float(np.abs(y[i, -STEADY:]).max()) if finite[i] else np.inf
     return out_db, peak
 
 
@@ -103,7 +105,7 @@ def judge(level_list, out_db, peak, labels, max_expansion, ceiling):
         if ex > max_expansion:
             fails.append(("expansion", label, ex, f"output grows {ex:.1f} dB faster than input between {where[0]:g} and {where[1]:g} dBFS"))
         pk = float(peak[k].max())
-        if pk > ceiling:
+        if not pk <= ceiling:
             lvl = level_list[int(peak[k].argmax())]
             fails.append(("ceiling", label, pk, f"raw output peak {pk:.3g} at {lvl:g} dBFS (ceiling {ceiling:g})"))
     return fails

@@ -827,6 +827,8 @@ else
   echo "==> gates run on the core: ${CORE_BIN:-n/a}"
   ENGINE_NOTE="NeuralAmpModelerCore render_parametric"
 fi
+# A gate that fails leaves the staged bundle complete and indistinguishable from a good one (2026-12-24 review): mark it.
+trap 'rc=$?; rm -rf "$TMPD"; if [ "$rc" -ne 0 ] && [ -d "${STAGE:-}" ]; then echo "the release gates did not pass (exit $rc): do not publish this bundle" > "$STAGE/GATES_FAILED"; fi' EXIT
 STABILITY_REF="${STABILITY_REF:-$HERE/reference/film_runaway_reference.wav}"
 # The stability scan saves every window's peak so the strict gate below does not recompute the first clip over the same corners
 # (strict_gate.py --peaks-from reuses the file only if the model, clip, level and corners match, and says so when it does not).
@@ -937,7 +939,11 @@ else
   case "$level_rc" in
     0) echo "==> level gate PASSED -- compressive and bounded up to 0 dBFS"
        LEVEL_NOTE="level gate passed (1 kHz sines -40..0 dBFS, every tier; compressive and bounded at 1 V peak)" ;;
-    1) echo "==> LEVEL GATE FAILED: the model expands or blows up between -40 and 0 dBFS (a 1 V peak input)." >&2
+    1) if ! grep -q "LEVEL GATE: FAIL" "$LEVEL_OUT"; then
+         echo "==> LEVEL GATE could not run (exit 1, no verdict line) -- see the output above." >&2
+         exit 1
+       fi
+       echo "==> LEVEL GATE FAILED: the model expands or blows up between -40 and 0 dBFS (a 1 V peak input)." >&2
        echo "    Hosts that probe it there will mis-normalize it. Remedy: retrain with hotter input in the excitation" >&2
        echo "    and/or --spectral-norm. To publish regardless, re-run with --skip-stability." >&2
        exit 1 ;;
@@ -981,6 +987,21 @@ else
        exit 1 ;;
   esac
 fi
+
+# RECORD WHAT RAN. The *_NOTE strings above were assigned and never written anywhere, so a --skip-stability bundle or one gated on
+# PyTorch looked exactly like a fully gated one (2026-12-24 review). MANIFEST.md is written before the gates, so append.
+{
+  echo
+  echo "## Gate results"
+  echo
+  echo "- stability scan: ${STABILITY_NOTE:-not recorded}"
+  echo "- strict gate: ${STRICT_NOTE:-not recorded}"
+  echo "- level gate: ${LEVEL_NOTE:-not recorded}"
+  echo "- burst and held-level probe: ${BURST_NOTE:-not recorded}"
+  echo "- engine: ${ENGINE_NOTE:-not recorded}"
+  echo "- scope: only \`${PREFIX}_optimal.param.nam\` was gated. The \`${PREFIX}_best_<tier>.param.nam\` files are each tier's own"
+  echo "  best epoch and were NOT scanned or gated; use the optimal file."
+} >> "$STAGE/MANIFEST.md"
 
 echo "==> bundle ready at $STAGE:"
 ls -1 "$STAGE" | sed 's/^/      /'

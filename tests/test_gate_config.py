@@ -681,8 +681,11 @@ class TestRunGateFleetIntegration:
         tcov_dir = Path.home() / ".cache" / "parametric-nam" / "gate-fleet" / cfg.stem / "transient"
         grid_dir.mkdir(parents=True, exist_ok=True)
         tcov_dir.mkdir(parents=True, exist_ok=True)
-        (grid_dir / "shard_0-0_1.json").write_text("{}")
-        (tcov_dir / "tcov_shard_0-0_1.json").write_text("{}")
+        def on_run2(script):    # the dispatch writes the shards (the gate clears stale ones before it)
+            if script == "distribute_pull.py":
+                (grid_dir / "shard_0-0_1.json").write_text("{}")
+                (tcov_dir / "tcov_shard_0-0_1.json").write_text("{}")
+        runner.on_run = on_run2
         try:
             assert run_main(cfg, "--workers", "localhost", "--check-grid") == 0
         finally:
@@ -715,6 +718,21 @@ class TestRunGateFleetIntegration:
         cfg, *_ = make_cfg(tmp_path)
         assert run_main(cfg, "--workers", "localhost", "--check-grid") == 1
         assert sidecar(cfg)["failed_step"] == "grid"
+
+    def test_no_transient_shards_collected_fails_the_gate_not_a_skipped_pass(self, tmp_path, monkeypatch):
+        # review 2026-12-24: rc 0 with no tcov_shard_*.json used to be recorded "skipped" and the gate wrote status "pass"
+        monkeypatch.setattr(gc, "_run", Runner())
+        self._fleet_subprocess(monkeypatch)
+        cfg, *_ = make_cfg(tmp_path)
+        assert run_main(cfg, "--workers", "localhost") == 1
+        assert sidecar(cfg)["failed_step"] == "transient"
+
+    def test_clear_shards_removes_only_the_matching_stale_files(self, tmp_path):
+        (tmp_path / "tcov_shard_1.json").write_text("{}")
+        (tmp_path / "keep.json").write_text("{}")
+        gc._clear_shards(tmp_path, "tcov_shard_*.json")
+        assert [f.name for f in tmp_path.iterdir()] == ["keep.json"]
+        gc._clear_shards(tmp_path / "missing", "x*")        # no directory: nothing to do
 
     def test_wav_sync_failure_fails_the_gate(self, tmp_path, monkeypatch):
         monkeypatch.setattr(gc, "_run", Runner())

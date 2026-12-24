@@ -112,7 +112,7 @@ def _scan_slice(task):
             inp = seg.view(1, 1, -1).repeat(len(batch), 1, 1)
             cond = torch.tensor([vals for _, vals in batch], dtype=torch.float32)
             with torch.no_grad():
-                pk = core_infer.dc_block(model(inp, cond)).abs().amax(dim=(1, 2))   # the product's DC blocker
+                pk = core_infer.torch_peaks(model(inp, cond))   # the product's DC blocker; non-finite = inf
             for i, (label, _) in enumerate(batch):
                 p = float(pk[i])
                 entry = (p, c, b0 + i, label)
@@ -141,7 +141,7 @@ def _summarise_matrix(mat, labels, ceiling):
     return worst, over
 
 
-def _reusable_peaks(path, nam, reference, x, floor, chunk_s, labels, n_tiers, engine):
+def _reusable_peaks(path, nam, reference, x, floor, chunk_s, labels, n_tiers, engine, ceiling=None):
     """Per-tier matrices from a --peaks-from file if it fits this clip exactly, else None (and why, on stdout)."""
     try:
         meta, saved_labels, mats = load_peaks(path)
@@ -153,6 +153,13 @@ def _reusable_peaks(path, nam, reference, x, floor, chunk_s, labels, n_tiers, en
     if diff or len(mats) != n_tiers or saved_labels != labels:
         print(f"  note: {path} is for a different {', '.join(diff) or 'tier count or corner list'}; computing")
         return None
+    if engine == "gpu" and ceiling is not None:
+        # the file's GPU windows below `confirmed_above` were never re-rendered on the core; a stricter ceiling here needs them confirmed
+        confirmed = meta.get("confirmed_above")
+        if confirmed is None or confirmed > core_infer.GPU_SCREEN_FRACTION * ceiling:
+            print(f"  note: {path} was confirmed on the core only above {confirmed if confirmed is not None else 'nothing'}, "
+                  f"not the {core_infer.GPU_SCREEN_FRACTION * ceiling:.3g} this ceiling needs; computing")
+            return None
     return mats
 
 
@@ -225,6 +232,7 @@ def main():
             print(f"strict gate: {ref} is {sr} Hz, expected {SR}", file=sys.stderr)
             return 2
         x, floor_used, level, src = _preprocess(x, args.nam, args.sweep_floor)
+        x = core_infer.pad_to_chunks(x, int(args.chunk_s * SR))   # judge the last partial window too
         clips.append((x, floor_used, level, src))
     chunk_n = int(args.chunk_s * SR)
     clip_arrays = [c[0] for c in clips]
@@ -241,7 +249,7 @@ def main():
     by_key, reused = {}, set()
     if args.peaks_from:
         for r, ref in enumerate(args.reference):
-            mats = _reusable_peaks(args.peaks_from, args.nam, ref, clips[r][0], clips[r][1], args.chunk_s, labels, len(submodels), engine)
+            mats = _reusable_peaks(args.peaks_from, args.nam, ref, clips[r][0], clips[r][1], args.chunk_s, labels, len(submodels), engine, args.ceiling)
             if mats is not None:
                 for t, mat in enumerate(mats):
                     by_key[(r, t)] = [_summarise_matrix(mat, labels, args.ceiling)]

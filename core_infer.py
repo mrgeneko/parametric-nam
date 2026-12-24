@@ -49,6 +49,26 @@ def dc_block(y, sr=SR):
     return scipy.signal.lfilter([1.0, -1.0], [1.0, -a], np.asarray(y, dtype=np.float64), axis=-1).astype(np.float32)
 
 
+def pad_to_chunks(x, chunk_n):
+    """x zero-padded to a whole number of chunk_n windows. Every gate judges floor(len/chunk) windows, which dropped the last
+    partial one (up to chunk_n - 1 samples, 4-5 s of a 44 s clip, where the loudest block sits); padding with silence judges it, and
+    the output after the input ends (the model's decay) is part of what a host plays."""
+    x = np.asarray(x, dtype=np.float32)
+    rem = len(x) % chunk_n
+    return x if rem == 0 else np.concatenate([x, np.zeros(chunk_n - rem, dtype=np.float32)])
+
+
+def torch_peaks(out, dc=True):
+    """Raw peak per batch row of a model output [B, 1, T] (torch), through the product's DC blocker. A non-finite sample anywhere in
+    a row, before or after the blocker, is an infinite peak: the blocker turns inf into NaN downstream (inf - inf), a window max that
+    holds NaN is NaN, and NaN > ceiling is False, so without this a model that overflowed passed every PyTorch gate."""
+    import torch
+    bad = ~torch.isfinite(out).all(dim=-1).all(dim=-1) if out.dim() == 3 else ~torch.isfinite(out).all(dim=-1)
+    y = dc_block(out) if dc else out
+    pk = y.abs().amax(dim=(-2, -1)) if y.dim() == 3 else y.abs().amax(dim=-1)
+    return torch.where(bad | ~torch.isfinite(pk), torch.full_like(pk, float("inf")), pk)
+
+
 def _candidates():
     # Both the plain checkout and a "-main" one beside it (a fresh build kept apart from an old checkout whose binary is
     # stale: the Studio's 2026-10-08 build refuses every schema-3 model). find_binary takes the NEWEST that exists.
@@ -99,6 +119,7 @@ def gpu_peaks(pnam_train, nam, x, knob_sets, chunk_s, device="vulkan", stat="pea
     """Raw output peak per (tier, corner, chunk_s window) from `pnam-train --scan`: [n_tiers, len(knob_sets), n_windows], float64.
     The same quantity as window_peaks (a continuous render through the product's DC blocker; a non-finite output is an
     infinite peak), from the Vulkan or CPU engine of the trainer. stat="rms": each window's RMS instead (level_gate.py). Tiers come narrowest first, as tier_sizes."""
+    x = pad_to_chunks(x, int(chunk_s * SR))
     with tempfile.TemporaryDirectory(prefix="gpu_infer_") as td:
         td = Path(td)
         clip, corners, out = td / "clip.wav", td / "corners.csv", td / "peaks.npy"
@@ -197,9 +218,10 @@ def tier_sizes(binary, nam, n_tiers, n_params):
 
 def window_peaks(binary, nam, x, knob_sets, chunk_s, size=None, workers=4, progress=None):
     """Raw output peak per (corner, chunk_s window) of clip `x` (float32, 48 kHz): [len(knob_sets), n_windows], where
-    n_windows = len(x) // chunk. One continuous render per corner, so state carries across windows as it does in a host.
+    n_windows = ceil(len(x) / chunk) (the clip is zero-padded to a whole window). One continuous render per corner, so state carries across windows as it does in a host.
     A non-finite output sample counts as an infinite peak."""
     chunk_n = int(chunk_s * SR)
+    x = pad_to_chunks(x, chunk_n)
     n_chunks = len(x) // chunk_n
     lead = int(LEAD_S * SR)
     with tempfile.TemporaryDirectory(prefix="core_infer_") as td:

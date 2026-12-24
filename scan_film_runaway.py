@@ -409,10 +409,14 @@ def peaks_matrix(results, labels, n_chunks):
     return mat
 
 
-def save_peaks(path, mats, nam, reference, x, floor, chunk_s, labels, engine):
+def save_peaks(path, mats, nam, reference, x, floor, chunk_s, labels, engine, confirmed_above=None):
+    """confirmed_above: for a GPU matrix, the peak above which every window was re-rendered on the core (screen fraction x the scan's
+    ceiling) -- below it the numbers are the GPU's own. None when nothing was confirmed. A reader that judges a LOWER ceiling than the
+    scan did must not take the unconfirmed windows as the core's (strict_gate._reusable_peaks)."""
     import json
     meta = peaks_fingerprint(nam, reference, x, floor, chunk_s, labels, engine)
     meta["n_tiers"] = len(mats)
+    meta["confirmed_above"] = None if confirmed_above is None else float(confirmed_above)
     np.savez(path, meta=np.array(json.dumps(meta)), labels=np.array(labels),
              **{f"tier{i}": m for i, m in enumerate(mats)})
 
@@ -639,9 +643,10 @@ def main():
         grid_source = "min/max hypercube of the trained knob ranges (FALLBACK -- corners the model may not have seen)"
     print(f"  corner set: {grid_source}")
     corner_vals = {label: vals for label, vals in corners}   # for --freq-probe
-    chunk_n = int(args.chunk_s * SR)
-    n_chunks = len(x) // chunk_n
     import core_infer
+    chunk_n = int(args.chunk_s * SR)
+    x = core_infer.pad_to_chunks(x, chunk_n)   # judge the last partial window too
+    n_chunks = len(x) // chunk_n
     engine, core_bin = core_infer.resolve_engine(args.engine, args.render_parametric, args.pnam_train)
     gpu_bin = core_infer.find_pnam_train(args.pnam_train) if engine == "gpu" else None
     core_sizes = core_infer.tier_sizes(core_bin, args.nam, len(submodels), len(param_names)) if engine == "core" else None
@@ -663,8 +668,7 @@ def main():
             inp = torch.from_numpy(seg).float().unsqueeze(0).unsqueeze(0).repeat(B, 1, 1)  # [B,1,T]
             cond = torch.tensor([vals for _, vals in batch], dtype=torch.float32)          # [B,num_params]
             with torch.no_grad():
-                pred = core_infer.dc_block(model(inp, cond))                               # [B,1,T], with the product's DC blocker
-            pk = pred.abs().amax(dim=(1, 2))                                                # [B]
+                pk = core_infer.torch_peaks(model(inp, cond))                               # [B], with the product's DC blocker; non-finite = inf
             return [(float(pk[i]), label, c) for i, (label, _) in enumerate(batch)]
         return score
 
@@ -766,7 +770,8 @@ def main():
                     print(f"      {f:7d} {sus:11.3f} {gat:10.3f}{mark}")
 
     if args.peaks_out:
-        save_peaks(args.peaks_out, peak_mats, args.nam, args.reference, x, floor, args.chunk_s, [lb for lb, _ in corners], engine)
+        save_peaks(args.peaks_out, peak_mats, args.nam, args.reference, x, floor, args.chunk_s, [lb for lb, _ in corners], engine,
+                   confirmed_above=(core_infer.GPU_SCREEN_FRACTION * args.flag_abs if engine == "gpu" and core_bin else None))
         print(f"  window peaks saved to {args.peaks_out}")
 
     print(f"\n  summary ({len(submodels)} tier(s)):")

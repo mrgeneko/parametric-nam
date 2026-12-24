@@ -80,3 +80,19 @@ real values the gate passes it (worst peak 0.38 V).
 Why: Chainsmith's analysis averages the gain at -12/-6/0 dBFS into `gainDB` and normalizes by it, overriding the file's `loudness`. The
 Mark V is clean at its trained 0.53 V peak but gives +143 dB RMS at -1 dBFS, so it read `gainDB` 41.6, a 148.7 dB dynamic range (the next
 highest loaded model: 50.7) and played about 40 dB too quiet. No metadata change can fix that; the model has to behave at 1 V.
+
+## Gate fixes from the 2026-12-24 review
+
+- **Non-finite output on PyTorch.** The blocker turns an `inf` into NaN downstream and `NaN > ceiling` is False, so a model that
+  overflowed passed the strict, scan and level gates on the torch engine. A non-finite sample is now an infinite peak on every
+  engine (`core_infer.torch_peaks`); the level gate fails a NaN peak.
+- **The clip tail.** Every gate judged `floor(len / chunk)` windows, dropping up to a window at the end of the clip (4 s of 44 s,
+  where the loudest block sits). Clips are zero-padded to a whole window, so the last partial window is judged.
+- **Saved GPU peaks.** `--peaks-out` records `confirmed_above`, the peak above which the GPU windows were re-rendered on the core;
+  `strict_gate.py --peaks-from` reuses a GPU matrix only if that is no higher than 0.8 x its own ceiling (otherwise it recomputes).
+- **`release_run.sh`** appends a "Gate results" section to `MANIFEST.md` (what each gate did, the engine, and that only the `_optimal`
+  file was gated: the `_best_<tier>` snapshots are each tier's own best epoch and are not scanned), writes `GATES_FAILED` into the staged
+  bundle when a gate fails, and reports a level-gate crash as a crash.
+- **`gate_config.py`.** A fleet transient step that collects no shards fails (it was recorded "skipped" and the gate wrote "pass"), stale
+  shards of an earlier run are cleared before a dispatch, and the grid step's message says what its non-zero exit means: a failed
+  measurement. `grid_adequacy.py` exits 0 for a cell over target by design (a cost, not a verdict); read its table.

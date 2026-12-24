@@ -462,6 +462,15 @@ def transient_command_fleet(config: Path, hosts: "list[str]", repo_dirs: "dict[s
 # ---------------------------------------------------------------------------
 # running
 # ---------------------------------------------------------------------------
+def _clear_shards(collect_dir, pattern: str) -> None:
+    """Delete shard files left in a fleet collect directory by an earlier run: the merge reads every file that matches, so a shard
+    of a previous excitation, margin or grid would be merged with its old verdict if this dispatch produced fewer."""
+    d = Path(collect_dir)
+    if d.is_dir():
+        for f in d.glob(pattern):
+            f.unlink()
+
+
 def _run(cmd: "list[str]") -> int:
     print(f"\n$ {' '.join(shlex.quote(str(c)) for c in cmd)}", flush=True)
     return subprocess.call([str(c) for c in cmd], env={**os.environ, "PYTHONUNBUFFERED": "1"})
@@ -511,6 +520,7 @@ def run_gate(args, config: Path, cfg: dict, prior: "dict | None") -> dict:
         if fleet:
             cmd, collect_dir = grid_command_fleet(config, fleet["hosts"], fleet["repo_dirs"],
                                                   inventory=fleet["inventory"])
+            _clear_shards(collect_dir, "shard_*.json")
             rc, secs = timed("grid-dispatch", cmd)
             record("grid-dispatch", "pass" if rc == 0 else "fail", rc, secs, cmd=cmd)
             if rc != 0:
@@ -528,8 +538,10 @@ def run_gate(args, config: Path, cfg: dict, prior: "dict | None") -> dict:
         rc, secs = timed("grid", cmd)
         record("grid", "pass" if rc == 0 else "fail", rc, secs, cmd=cmd)
         if rc != 0:
-            return fail("grid", f"grid_adequacy.py exit {rc} (a cell is over target {GRID_TARGET}); "
-                                    f"regrid with grid_adequacy.py --apply, then re-run the gate")
+            # grid_adequacy exits 0 for a cell over target (a cost, not a verdict: its own docstring); non-zero is a failed measurement
+            return fail("grid", f"grid_adequacy.py exit {rc}: the measurement failed or was invalid (renders that did not "
+                                    f"complete); the cells over target {GRID_TARGET} it reports are a cost, not a gate failure -- "
+                                    f"read its table, regrid with --apply if worth it")
 
     # -- excitation ---------------------------------------------------------
     fp0 = fingerprints(cfg, with_solver=not args.no_solver_id)
@@ -562,6 +574,7 @@ def run_gate(args, config: Path, cfg: dict, prior: "dict | None") -> dict:
     if fleet:
         cmd, collect_dir = transient_command_fleet(config, fleet["hosts"], fleet["repo_dirs"],
                                                    inventory=fleet["inventory"])
+        _clear_shards(collect_dir, "tcov_shard_*.json")   # a shard of an earlier excitation must not be merged with its old verdict
         rc, secs = timed("transient-dispatch", cmd)
         record("transient-dispatch", "pass" if rc == 0 else "fail", rc, secs, cmd=cmd)
         if rc != 0:
@@ -569,7 +582,9 @@ def run_gate(args, config: Path, cfg: dict, prior: "dict | None") -> dict:
                                               f"failed to dispatch/render; see its own log above")
         merge_cmd = _merge_verdict_command("check_transient_coverage.py", "--merge-onsets",
                                            "tcov_shard_*.json", collect_dir, config)
-        skip = None if merge_cmd else "fleet dispatch produced no tcov_shard_*.json to merge"
+        if merge_cmd is None:   # nothing was probed: that is no verdict, and the gate must not write "pass" on it
+            return fail("transient", "fleet dispatch produced no tcov_shard_*.json to merge -- nothing was actually probed")
+        skip = None
     else:
         merge_cmd, skip = transient_command(cfg, config)
     if merge_cmd is None:
