@@ -161,10 +161,17 @@ def _wavenet_dict(a2: ParametricA2) -> dict:
     }
 
 
-def _metadata(meta: dict | None) -> dict:
+def _metadata(meta: dict | None, at_defaults: bool = False) -> dict:
+    """The standard file's metadata. Level calibration is carried over from the parametric model, which wrote it (2026-12-24 review: it
+    was dropped, so a stock plugin played every baked tone uncalibrated): `input_level_dbu` and `loudness` describe the device and the
+    target, so they always copy; `gain` was measured at the model's DEFAULT knobs and is only true there, so it is copied only when the
+    baked setting is the default one (`at_defaults`)."""
     n = datetime.datetime.now()
     meta = dict(meta or {})
-    return {
+    level = {k: meta[k] for k in ("loudness", "input_level_dbu") if meta.get(k) is not None}
+    if at_defaults and meta.get("gain") is not None:
+        level["gain"] = meta["gain"]
+    return {**level,
         "date": {"year": n.year, "month": n.month, "day": n.day,
                  "hour": n.hour, "minute": n.minute, "second": n.second},
         "name": meta.get("name", ""),
@@ -185,14 +192,14 @@ def _resolve(a2: ParametricA2, params) -> ParametricA2:
 
 
 def export_nam_standard(model, params=None, *, width: int | None = None,
-                        sample_rate: int = 48000, metadata: dict | None = None) -> dict:
+                        sample_rate: int = 48000, metadata: dict | None = None, at_defaults: bool = False) -> dict:
     """Official NAM .nam dict for `model` (ParametricA2 or SlimmableParametricA2).
 
     params : None if already static; else an ordered knob vector to bake FiLM at.
     width  : for a slimmable model, pick one tier → single "WaveNet" (default: widest).
              Pass width=0 / a sentinel to emit the full multi-tier "SlimmableContainer".
     """
-    md = _metadata(metadata)
+    md = _metadata(metadata, at_defaults)
 
     if isinstance(model, SlimmableParametricA2):
         if width != "all":

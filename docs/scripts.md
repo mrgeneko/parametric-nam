@@ -517,6 +517,24 @@ For a hand-written ngspice deck with no `.schx` at all, `--backend ngspice-deck`
 `[knobs]`/`[fixed]`/pedal-dir/module/probe-node TOML convention as `preflight.py`/
 `prepare_excitation.py`.
 
+### Metadata and bookkeeping fixes (2026-12-24 review)
+
+- **Level metadata in baked and standard `.nam` files.** `nam_standard` dropped `loudness`, `gain` and `input_level_dbu`, so a stock plugin
+  played every baked tone uncalibrated. `input_level_dbu` and `loudness` are now carried over; `gain` only when the baked setting is the
+  model's defaults (it was measured there and is not true elsewhere).
+- **Export gain.** `param_train.py` measured it at 0.5 on every knob (outside a knob bounded `[0, 0.4]`, and not the default of a pedal
+  whose default is off-centre) over the first 10 s of the excitation (mostly lead silence). It now uses the declared defaults, else the
+  range midpoint, and starts where the signal does.
+- **`param_train.py` and the C++ trainer keep no best from an epoch whose weights were rolled back** (the ESR belonged to the weights the
+  rollback replaced). A resumed C++ run seeds its export gate with the checkpoint's best, and warns when the gate had nothing to score.
+  `export_checkpoint.py` defaults to the best weights when the checkpoint has them, and a `None` state is a clean error.
+- **Holdout block exactly one crop long** no longer crashes the first validation (`rng.integers(0, 0)`).
+- **48 kHz** is checked: a dataset whose `sweep.wav` is at another rate is refused (the trainer, export and gates all assume 48 kHz).
+- **`record_run.py`**: `upsert` holds a lock and replaces `runs.csv` atomically (two pipelines finishing together could lose a row or leave
+  a truncated file); a run resumed on another day replaces its row (the id's date is metrics.csv's mtime; the circuit and checkpoint hash
+  identify the run); a new `exported_epoch` column records the export gate's pick, which can differ from `best_epoch` (the minimum over
+  `metrics.csv`).
+
 ### Dataset generation fixes (2026-12-24 review)
 
 - **Index order.** `combine` and the resume listed renders with `sorted(rglob)`, which is lexicographic on the path: from 10,000

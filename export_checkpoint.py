@@ -10,7 +10,7 @@ Two modes:
            --checkpoint checkpoints/latest.pt \
            --dataset    /path/to/dataset \
            --output     model_final.param.nam \
-           --state      model            # or 'best_state'
+           --state      model            # or 'best_state'; omitted: best_state when the checkpoint has one
 
 2. Composite (--compose) — build ONE container whose every tier is at its own
    best epoch, by splicing each tier's submodel weights from a different
@@ -128,8 +128,9 @@ def main():
     ap.add_argument("--dataset", required=True, type=Path,
                     help="dataset dir (supplies config.json + input audio for gain calc)")
     ap.add_argument("--output", required=True, type=Path)
-    ap.add_argument("--state", default="model", choices=["model", "best_state"],
-                    help="single-checkpoint mode: which weights to export (default: model)")
+    ap.add_argument("--state", default=None, choices=["model", "best_state"],
+                    help="single-checkpoint mode: which weights to export (default: best_state when the checkpoint has one, else "
+                         "model; 'model' on a latest.pt is the LAST epoch's weights, not the best)")
     ap.add_argument("--sample-rate", type=int, default=48000)
     args = ap.parse_args()
     if bool(args.checkpoint) == bool(args.compose):
@@ -189,8 +190,12 @@ def main():
     else:
         # --- single checkpoint ---
         ck = torch.load(str(args.checkpoint), map_location="cpu", weights_only=False)
-        if args.state not in ck:
-            raise SystemExit(f"checkpoint has no '{args.state}' key; available: {list(ck.keys())}")
+        if args.state is None:
+            args.state = "best_state" if ck.get("best_state") else "model"
+            print(f"  --state not given: exporting '{args.state}' of {args.checkpoint.name}")
+        if not ck.get(args.state):
+            raise SystemExit(f"checkpoint has no usable '{args.state}' (missing or None); available: "
+                             f"{[k for k, v in ck.items() if v is not None]}")
         state = ck[args.state]
         spectral_norm = detect_spectral_norm(state)
         lora_rank = detect_lora_rank(state)

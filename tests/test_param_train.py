@@ -14,6 +14,7 @@ import math
 import pytest
 import torch
 
+import numpy as np
 import param_train as pt
 
 
@@ -614,3 +615,29 @@ def test_param_train_keeps_no_best_from_an_epoch_whose_weights_were_rolled_back(
     # best update share an epoch, and the ESRs belong to the weights the rollback just replaced
     text = open(pt.__file__).read()
     assert "_rolled_back = True" in text and "if _rolled_back and e < best_esr[lbl]:" in text
+
+
+def test_default_knob_vector_follows_the_declared_defaults_then_the_range_midpoint():
+    cfg = {"param_names": ["Gain", "Tone", "Vol"], "bounds": {"Gain": [0.0, 0.4], "Tone": [0.2, 1.0]}, "defaults": {"Vol": 0.9}}
+    assert pt.default_knob_vector(cfg, 3) == [0.2, 0.6, 0.9]        # not 0.5 on all three
+    assert pt.default_knob_vector({}, 2) == [0.5, 0.5]             # a config that names nothing keeps the old fallback
+    assert pt.default_knob_vector({"param_names": ["A"]}, 2) == [0.5, 0.5]
+
+
+def test_the_export_gain_is_measured_after_the_lead_silence():
+    sr = 1000
+    x = np.concatenate([np.zeros(3 * sr), 0.5 * np.sin(np.arange(20 * sr) / 5.0)]).astype(np.float32)
+    clip = pt.gain_clip(x, sr, seconds=10.0)
+    assert len(clip) == 10 * sr and np.abs(clip).max() > 0.4 and np.sqrt(np.mean(clip ** 2)) > 0.3
+    assert len(pt.gain_clip(np.zeros(100, np.float32), sr)) == 100        # all silence: nothing to skip
+
+
+def test_a_holdout_block_exactly_one_crop_long_gives_a_window_instead_of_crashing():
+    class DS:
+        crop_len = 1000
+        holdout_blocks = [(5000, 6000)]               # room == 0: rng.integers(0, 0) raised ValueError at the first validation
+        def sig_len_for(self, i):
+            return 20000
+    v = pt.FixedWindowVal.__new__(pt.FixedWindowVal)
+    v.dataset, v.seed, v._starts, v.passes, v.current_pass = DS(), 5, {}, 1, 0
+    assert v.window_start(0, 0) == 5000

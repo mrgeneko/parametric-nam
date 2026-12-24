@@ -698,15 +698,16 @@ class ParametricA2(nn.Module):
         self = self._bake_spectral_norm()
         weights = self.export_weights()
 
-        # Compute gain: run at default knobs (all 0.5), target -18 dBFS output.
-        # gain is the scalar the plugin multiplies output by for level normalisation.
+        # Compute gain: run at the DEFAULT knobs (the same defaults the export declares), target -18 dBFS output.
+        # gain is the scalar the plugin multiplies output by for level normalisation. (It ran at 0.5 on every knob: outside the
+        # trained range of a knob bounded [0, 0.4], and not the default of a pedal whose default is not centred; 2026-12-24 review.)
         gain = 1.0
         if input_audio is not None:
             device = next(self.parameters()).device
-            clip = input_audio[:sample_rate * 10]  # 10 s is enough for RMS
+            clip = gain_clip(input_audio, sample_rate)
             with torch.no_grad():
                 inp = torch.from_numpy(clip).float().unsqueeze(0).unsqueeze(0).to(device)
-                params = torch.full((1, self.num_params), 0.5, device=device)
+                params = torch.tensor([default_knob_vector(config, self.num_params)], dtype=torch.float32, device=device)
                 out = self(inp, params)
             out_rms = float(out.squeeze().cpu().pow(2).mean().sqrt().item())
             target_rms = 10 ** (-18.0 / 20.0)
@@ -1052,7 +1053,11 @@ class ParamDataset(torch.utils.data.Dataset):
         #
         # k=1 has no such failure mode, for any file, by construction: the input the network
         # trains on is EXACTLY the input that produced the stored target.
-        inp_raw, _ = sf.read(str(self.dir / "sweep.wav"))
+        inp_raw, _sr = sf.read(str(self.dir / "sweep.wav"))
+        if int(_sr) != 48000:
+            # the trainer, the export (sample_rate=48000 at every call site), the receptive-field warmup and the gates are all 48 kHz: a
+            # dataset at another rate would train and export without a word, and play at the wrong pitch (2026-12-24 review)
+            raise SystemExit(f"{self.dir / 'sweep.wav'} is {_sr} Hz; the pipeline is 48 kHz throughout. Re-render the dataset at 48 kHz.")
         if inp_raw.ndim > 1:
             inp_raw = inp_raw.mean(axis=1)
         self.inp = inp_raw.astype(np.float32)
@@ -1246,7 +1251,8 @@ class FixedWindowVal(torch.utils.data.Dataset):
             rng = np.random.default_rng([self.seed, int(real_idx), int(k)])
             if ds.holdout_blocks:
                 b_lo, b_hi = ds.holdout_blocks[int(rng.integers(0, len(ds.holdout_blocks)))]
-                self._starts[key] = b_lo + int(rng.integers(0, b_hi - b_lo - ds.crop_len))
+                room = b_hi - b_lo - ds.crop_len       # == 0 when the block is exactly one crop long: integers(0, 0) raises
+                self._starts[key] = b_lo + (int(rng.integers(0, room)) if room > 0 else 0)
             else:
                 self._starts[key] = int(rng.integers(0, span))
         return self._starts[key]
@@ -1885,6 +1891,30 @@ def export_nam_state(model, state, dataset, path: Path, device):
     path.write_text(json.dumps(nam, separators=(",", ":")))
     model.load_state_dict(current)
     model.to(device)
+
+
+def default_knob_vector(config: dict, num_params: int) -> "list[float]":
+    """The knob vector the export declares as each parameter's default: `defaults` from the config, else the middle of its bounds (the
+    same rule export_nam uses for the `default` field). All 0.5 when the config does not name the parameters."""
+    names = config.get("param_names") or []
+    if len(names) != num_params:
+        return [0.5] * num_params
+    bounds, defaults = config.get("bounds") or {}, config.get("defaults") or {}
+    vec = []
+    for name in names:
+        lo, hi = (float(v) for v in bounds.get(name, [0.0, 1.0]))
+        d = defaults.get(name)
+        vec.append(float(d) if d is not None else round((lo + hi) / 2, 4))
+    return vec
+
+
+def gain_clip(input_audio, sample_rate: int, seconds: float = 10.0):
+    """The stretch of the excitation the export gain is measured on: `seconds` from where the signal starts. The excitation opens with
+    seconds of lead silence, so the first 10 s were mostly silence and the gain came out too high."""
+    x = np.asarray(input_audio, dtype=np.float32)
+    loud = np.flatnonzero(np.abs(x) > 1e-3 * max(float(np.abs(x).max()), 1e-12)) if len(x) else []
+    start = int(loud[0]) if len(loud) else 0
+    return x[start:start + int(seconds * sample_rate)]
 
 
 def ensure_best_states(best_esr: dict, best_state: dict, ckpt_dir) -> None:

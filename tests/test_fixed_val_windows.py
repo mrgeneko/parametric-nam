@@ -101,3 +101,12 @@ def test_validate_is_reproducible_with_fixed_windows_and_not_without(ds):
     r1, _ = validate(m, rnd, c, "cpu", val_passes=4)
     r2, _ = validate(m, rnd, c, "cpu", val_passes=4)
     assert r1 != r2                                # the noise this flag removes
+
+
+def test_a_dataset_that_is_not_48_khz_is_refused(fake_dataset):
+    import soundfile as sf
+    d, _ = fake_dataset
+    x, sr = sf.read(str(Path(d) / "sweep.wav"), dtype="float32")
+    sf.write(str(Path(d) / "sweep.wav"), x, 44100, subtype="FLOAT")
+    with pytest.raises(SystemExit, match="48 kHz"):
+        ParamDataset(str(d), crop_len=CROP, repeats=20, mmap=False)

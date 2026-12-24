@@ -151,8 +151,9 @@ def main():
     vec = ([float(kv[m["name"]]) if m["name"] in kv else _knob_default(m)
             for m in metas] if num_params else None)
 
+    at_defaults = (not num_params) or all(abs(v - _knob_default(m)) < 1e-9 for v, m in zip(vec, metas))
     out = nam_standard.export_nam_standard(a2, params=vec, sample_rate=a.sample_rate,
-                                           metadata=nam.get("metadata"))
+                                           metadata=nam.get("metadata"), at_defaults=at_defaults)
 
     baked = dict(zip(names, vec)) if vec else "static"
 

@@ -33,7 +33,7 @@ COLUMNS = [
     "input_peak_v", "onset_v",
     "trainer", "trainer_rev", "device", "precision", "hardware",
     "epochs_planned", "epochs_run", "batch", "steps_per_epoch", "lr0", "lr_gamma", "lr_final", "crop_len",
-    "best_esr", "best_epoch", "final_esr", "ep_to_10pct", "ep_to_3pct", "tiers_best",
+    "best_esr", "best_epoch", "exported_epoch", "final_esr", "ep_to_10pct", "ep_to_3pct", "tiers_best",
     "sec_per_step", "sec_per_epoch", "total_hours",
     "combo_median_esr", "combo_max_esr", "runaway_flagged", "recipe_json", "notes",
 ]
@@ -195,6 +195,11 @@ def log_facts(text):
         out["runaway_flagged"] = int(fl[-1])
     elif re.search(r"FiLM-runaway scan[^\n]*: clean", text):
         out["runaway_flagged"] = 0
+    # best_esr / best_epoch are the minimum over metrics.csv; the model actually exported is the export gate's pick, which can be an earlier
+    # epoch (2026-12-24 review). The last "Exporting the epoch-N best" line says which.
+    ex = re.findall(r"Exporting the epoch-(\d+) best", text)
+    if ex:
+        out["exported_epoch"] = int(ex[-1])
     cmd = re.search(r"CMD: \S*pnam-train (.*)", text)
     if cmd:
         out["_flags"] = parse_flags(cmd.group(1))
@@ -248,22 +253,41 @@ def build_row(ckpt_dir, ds_dir=None, log_path=None, cfg_path=None, kind="fresh",
     return row, curve
 
 
+def same_run(a: str, b: str) -> bool:
+    """The same run under two ids: build_row's id is `<circuit>_<date>_<hash of the checkpoint dir>` and the date comes from metrics.csv's
+    mtime, so a run stopped on one day and resumed on the next got a second row. The circuit and the hash identify it."""
+    if a == b:
+        return True
+    pat = re.compile(r"(.+)_(\d{4}-\d\d-\d\d)_([0-9a-f]{6})")
+    ma, mb = pat.fullmatch(a), pat.fullmatch(b)
+    return bool(ma and mb and ma.group(1) == mb.group(1) and ma.group(3) == mb.group(3))
+
+
 def upsert(row, curve, log_dir=LOG_DIR):
+    """Insert or replace the run's row. Two pipelines finishing together (a fleet, an atexit hook) did read-modify-write on the same
+    file with no lock and could lose a row or leave a truncated runs.csv: take an exclusive lock for the whole update and replace the
+    file atomically."""
+    import fcntl
+    import os
     log_dir = Path(log_dir)
     (log_dir / "curves").mkdir(parents=True, exist_ok=True)
     path = log_dir / "runs.csv"
-    rows = []
-    if path.exists():
-        with open(path, newline="") as fh:
-            rows = [r for r in csv.DictReader(fh) if r["run_id"] != row["run_id"]]
-    rows.append({c: ("" if row.get(c) is None else row.get(c)) for c in COLUMNS})
-    rows.sort(key=lambda r: (r["date"], r["run_id"]))
-    with open(path, "w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=COLUMNS)
-        w.writeheader()
-        w.writerows(rows)
-    (log_dir / "curves" / (re.sub(r"[^\w.-]+", "_", row["run_id"]) + ".json")).write_text(
-        json.dumps({"run_id": row["run_id"], "every": CURVE_EVERY, "curve": curve}))
+    with open(log_dir / ".runs.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        rows = []
+        if path.exists():
+            with open(path, newline="") as fh:
+                rows = [r for r in csv.DictReader(fh) if not same_run(r["run_id"], row["run_id"])]
+        rows.append({c: ("" if row.get(c) is None else row.get(c)) for c in COLUMNS})
+        rows.sort(key=lambda r: (r["date"], r["run_id"]))
+        tmp = path.with_suffix(".csv.tmp")
+        with open(tmp, "w", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=COLUMNS, extrasaction="ignore", restval="")
+            w.writeheader()
+            w.writerows(rows)
+        os.replace(tmp, path)
+        (log_dir / "curves" / (re.sub(r"[^\w.-]+", "_", row["run_id"]) + ".json")).write_text(
+            json.dumps({"run_id": row["run_id"], "every": CURVE_EVERY, "curve": curve}))
 
 
 def backfill_models(models, log_dir=LOG_DIR):

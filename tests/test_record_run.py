@@ -52,3 +52,40 @@ def test_upsert_replaces_same_run(tmp_path):
     rows = list(csv.DictReader(open(out / "runs.csv")))
     assert len(rows) == 1 and rows[0]["run_id"] == "same"
     assert (out / "curves" / "same.json").exists()
+
+
+def test_a_run_resumed_on_another_day_replaces_its_row_instead_of_duplicating_it(tmp_path):
+    import csv
+    import record_run as rr
+    base = {c: "" for c in rr.COLUMNS}
+    a = {**base, "run_id": "dumble_2026-12-22_ab12cd", "date": "2026-12-22", "circuit": "dumble", "best_esr": "0.02"}
+    b = {**base, "run_id": "dumble_2026-12-23_ab12cd", "date": "2026-12-23", "circuit": "dumble", "best_esr": "0.01"}
+    other = {**base, "run_id": "dumble_2026-12-23_ffffff", "date": "2026-12-23", "circuit": "dumble"}
+    for r in (a, other, b):
+        rr.upsert(r, [], log_dir=tmp_path)
+    ids = [r["run_id"] for r in csv.DictReader(open(tmp_path / "runs.csv"))]
+    assert ids == ["dumble_2026-12-23_ab12cd", "dumble_2026-12-23_ffffff"]          # one row per checkpoint dir; a different dir stays
+
+
+def test_concurrent_upserts_lose_no_row_and_leave_a_whole_file(tmp_path):
+    import csv
+    import threading
+    import record_run as rr
+    base = {c: "" for c in rr.COLUMNS}
+    errs = []
+
+    def go(i):
+        try:
+            rr.upsert({**base, "run_id": f"c{i}_2026-12-24_{i:06x}", "date": "2026-12-24", "circuit": f"c{i}"}, [], log_dir=tmp_path)
+        except Exception as e:      # pragma: no cover
+            errs.append(e)
+    ts = [threading.Thread(target=go, args=(i,)) for i in range(12)]
+    [t.start() for t in ts]; [t.join() for t in ts]
+    assert not errs
+    assert len(list(csv.DictReader(open(tmp_path / "runs.csv")))) == 12
+
+
+def test_the_exported_epoch_is_read_from_the_export_gate_line():
+    import record_run as rr
+    assert rr.log_facts("blah\n  Exporting the epoch-521 best (passes the gate)\n")["exported_epoch"] == 521
+    assert "exported_epoch" not in rr.log_facts("no gate here")

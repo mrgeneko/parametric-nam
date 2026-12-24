@@ -140,3 +140,12 @@ def test_roundtrip_skip_is_bit_exact():
     assert lag == 0, f"expected lag 0 (causal head), got {lag}"
 
 
+
+
+def test_level_calibration_is_carried_into_the_standard_file_and_gain_only_at_the_defaults():
+    meta = {"name": "x", "loudness": -18.0, "gain": 2.5, "input_level_dbu": -0.79}
+    d = nam_standard._metadata(meta)
+    assert d["loudness"] == -18.0 and d["input_level_dbu"] == -0.79 and "gain" not in d      # gain is true only at the default knobs
+    d = nam_standard._metadata(meta, at_defaults=True)
+    assert d["gain"] == 2.5
+    assert "loudness" not in nam_standard._metadata({"name": "x"})                          # nothing invented when the model has none
