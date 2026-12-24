@@ -67,7 +67,7 @@ End to end the gain is smaller (expect 8-15x): clip loading, Python overhead and
 | # | Work | Done when |
 |---|---|---|
 | 0 | Parity study: GPU forward against PyTorch and `render_parametric` on Dumble r3, Orange and Joyo ft1 (window peaks, fp32 and fp16, with and without context). Add the 5150 arm A model (a known 14.65 V runaway at 30-65 Hz) and Joyo ft1 (one flagged window) as POSITIVE controls: the GPU must flag what the core flags, not only agree on clean models | max relative peak error known per bundle; choice of confirm threshold; every known runaway is flagged |
-| 1 | `--scan` in `pnam-train`, with ctest cases: parity with the CPU tier on the fixtures, a deliberately blown-up model gives infinity | ctest green on Linux Vulkan and on a Mac |
+| 1 | `--scan` in `pnam-train`, with ctest cases: parity with the CPU tier on the fixtures, a deliberately blown-up model gives infinity | ctest green on Linux Vulkan and on a Mac (done on Linux Vulkan and Mac CPU; Mac Vulkan not run) |
 | 2 | `gpu` engine in the pipeline, `--engine auto` order: gpu, core, torch; screen-and-confirm; tests with a stand-in binary as for the core | release gates agree with the core verdict on the three bundles |
 | 3 | Same engine for `level_gate.py` and `acm_stability.py`'s model scans | |
 | 4 | Benchmarks recorded in `docs/performance-comparison.md`: strict gate time per bundle on blackbox, Studio, MacBook Pro | target: under 2 minutes each |
@@ -87,7 +87,26 @@ Harness: `pnam-render` with `--device cpu|vulkan` (uncommitted change to the tra
 
 So the GPU forward is the CPU forward to float32 rounding, and the core's difference is the 20 Hz DC blocker. A confirm threshold
 of 1% on the peak is far looser than the observed difference (peaks equal to 6 digits); the screen does not need a margin below the ceiling for GPU error.
-Not yet done: fp16, Dumble/Orange runaway corners, PyTorch as a fourth reference.
+
+**Runaway corners, 120 ms hard-gated bursts, PyTorch as the fourth reference (2.918 V trained peak):** GPU, the trainer's CPU engine
+and PyTorch agree to 6-7 significant digits in every case. Dumble r3, 80 Hz, 1.25x, cosine start: 5,239.735 V on all three, 4,791.8 V
+on the core. Dumble 80 Hz at 1.5x: 17,987.6 against 16,479.6 on the core. Orange 127 Hz at 1.25x sine: 36.626 V against 36.374 V on the core.
+Whether a window runs away agrees in every case; the magnitude is within 0.7-8% of the core. On non-runaway bursts the core differs by
+ESR 2-6e-2 (not diagnosed; long clips agree to 1.6e-6 after the blocker), so the screen-and-confirm threshold must allow for that.
+
+**fp16: dropped.** There is no half inference path (the half mode covers training steps only; validation is float32), and fp16 would
+overflow at about 65,504 V, so a runaway would read as infinity. Build it only if the phase 4 throughput measurement shows a need.
+
+### Phase 1 (2026-12-23): `pnam-train --scan`, implemented
+
+`src/scan.{h,cpp}`, `Engine::renderMany` (every corner x block batched into one GPU submission series), options `--scan --clip --corners --out
+--chunk-s --no-dc-block`. Output `PEAKS.npy`, float32 `[tiers, corners, windows]`, raw model output after the 20 Hz DC blocker
+(`--no-dc-block` skips it), non-finite output = +inf for its window and every later one. ctest group `scan` (136 checks: npy format,
+`renderMany` equals `render`, peaks equal an independent blocker, NaN gives inf, bad corner files refused, Vulkan equals CPU where a device
+exists) passes on Linux Vulkan (blackbox) and on the Mac mini CPU build. On the Dumble r3 (60 corners x 8 windows of the 44 s reference):
+Vulkan against CPU max difference 1.2e-5 V, scan against the core 6e-3 V absolute (only on a 0.009 V window; every window above 0.01 V agrees
+to 1e-4 relative or better), 9.1 s on the GPU, 12.1 s on 12 CPU threads, 4.4 s for the core at 12 workers. A scan on the RX 9070 XT is therefore
+not faster than the core on this machine; the benefit is on weak CPUs, as estimated. Not yet run on a Mac Vulkan device. Not committed.
 
 Throughput on 42.2 million samples (20 copies of the reference), Joyo ft1 width 8, whole clip, one corner:
 
