@@ -59,6 +59,12 @@ strict gate, the level gate and every scan and still gave 46-147 V on gated 2.7-
 clips hold no such burst and the training excitation's 12-frequency set (a third of an octave apart) missed the band. Details in
 [scripts.md](scripts.md). The excitation builder now adds matching dense bursts (`--no-dense-bursts` to omit).
 
+The same step also holds levels (added 2026-12-24, `--no-plateaus` to skip): +/- 0.15-1.0 x the trained peak held for 15, 60 and 250 ms with
+a hard (0.2 ms) and a soft (5 ms) edge, at every trained corner; the same ceiling decides. Why: the Boss DS-2 ran away on a positive input
+held at 1-3 V for 10 ms or more (1,400 V at Dist 0.48 / Tone 0.67; the circuit gives 0.1 V, a negative hold was clean, and Dumble, Orange,
+Joyo and SD-1 were clean at every level), which is how the reference clip's flat-topped 1.7 V low-frequency swing broke it. Its excitation
+had no constant non-zero level. The excitation builder now adds matching held levels (`--no-plateaus` to omit).
+
 ## Level gate (added 2026-12-20)
 
 `release_run.sh` step 5.7 runs `level_gate.py`: 1 kHz sines from -40 to 0 dBFS (0 dBFS = 1 V peak, the level hosts probe with) through

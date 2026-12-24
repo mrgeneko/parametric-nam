@@ -177,6 +177,30 @@ def dense_burst_freqs(f_lo=DENSE_BURST_F_LO, f_hi=DENSE_BURST_F_HI, steps=DENSE_
     n = int(np.floor(np.log2(f_hi / f_lo) * steps)) + 1
     return [round(float(f_lo * 2.0 ** (k / steps)), 1) for k in range(n)]
 MID_TONE_DUR_S = 1.2
+# Held levels (2026-12-24): a constant, non-zero input for 15-250 ms, positive and negative, with a hard (0.2 ms) or a soft (5 ms) edge.
+# The Boss DS-2 (width 6, 300 combinations) passed every gate but the level gate's probes and then ran away on the film reference's
+# flat-topped ~1.7 V low-frequency swing: 1,400 V at Dist 0.48 / Tone 0.67 for a positive hold of 1.5 V (the circuit gives 0.1 V; a
+# negative hold was clean, and Dumble, Orange, Joyo and SD-1 were clean at every level). Everything else in this excitation is
+# oscillatory, so a held level was never put in front of the model.
+PLATEAU_HOLDS_MS = (15.0, 60.0, 250.0)
+PLATEAU_RAMPS_MS = (0.2, 5.0)
+PLATEAU_GAP_S = 0.1
+PLATEAU_FRACTIONS = (0.2, 0.35, 0.5, 0.65, 0.8, 1.0)   # of the top chirp level, for --plateau-peaks auto (prepare_excitation.py)
+
+
+def _plateaus(amp, holds_ms=PLATEAU_HOLDS_MS, ramps_ms=PLATEAU_RAMPS_MS, gap_s=PLATEAU_GAP_S):
+    """Held levels at +amp and -amp: a half-cosine rise over each of `ramps_ms`, a hold of each of `holds_ms`, the same fall, then
+    `gap_s` of silence. Every (ramp, hold, sign) combination once."""
+    gap = np.zeros(int(SR * gap_s), dtype=np.float32)
+    segs = []
+    for ramp in ramps_ms:
+        n = max(2, int(SR * ramp / 1000.0))
+        rise = 0.5 * (1.0 - np.cos(np.pi * np.arange(n) / n))
+        for hold in holds_ms:
+            for sign in (1.0, -1.0):
+                y = np.concatenate([rise, np.ones(int(SR * hold / 1000.0)), rise[::-1]])
+                segs += [(sign * amp * y).astype(np.float32), gap]
+    return np.concatenate(segs)
 
 
 def _lf_tones(amp, freqs, dur_s, gap_s=0.05, fade_ms=30.0):
@@ -308,6 +332,9 @@ def main():
                          "from 250 Hz to 2 kHz, and none above 1.5 V; a loud chord holds that range for seconds.")
     ap.add_argument("--mid-tone-freqs", default=",".join(f"{f:g}" for f in MID_TONE_FREQS),
                     help="comma list of frequencies (Hz) for --mid-tone-peaks")
+    ap.add_argument("--plateau-peaks", default=None,
+                    help="comma list of peaks (V) for held levels: +/- the peak held for {h} ms, with a hard or a soft edge, per "
+                         "level. See PLATEAU_HOLDS_MS for why.".format(h="/".join(f"{v:g}" for v in PLATEAU_HOLDS_MS)))
     ap.add_argument("--gated-burst-peaks", default=None,
                     help="comma list of peaks (V) for hard-gated tone bursts (see "
                          "_gated_tone_bursts). One set of bursts per level.")
@@ -423,6 +450,14 @@ def main():
         for a_ in mid_peaks:
             parts += [pad, _lf_tones(a_, mid_freqs, MID_TONE_DUR_S)]
 
+    plateau_peaks, plateau_secs = [], 0.0
+    if args.plateau_peaks:
+        plateau_peaks = [float(p) for p in args.plateau_peaks.split(",") if p.strip()]
+        for a_ in plateau_peaks:
+            seg = _plateaus(a_)
+            parts += [pad, seg]
+            plateau_secs += len(seg) / SR
+
     comp = np.concatenate(parts)
     nf = int(SR * FADE_OUT_MS / 1000)
     if nf > 0: comp[-nf:] *= np.sin(np.linspace(np.pi / 2, 0, nf)) ** 2
@@ -446,6 +481,8 @@ def main():
     if dense_peaks:
         print(f"  dense gated bursts: {len(dense_freqs)} freqs ({dense_freqs[0]:g}-{dense_freqs[-1]:g} Hz, 1/12 octave, "
               f"{DENSE_BURST_ON_MS:g} ms) x peaks {dense_peaks} = {dense_secs:.1f}s")
+    if plateau_peaks:
+        print(f"  held levels: +/- {plateau_peaks} V, holds {list(PLATEAU_HOLDS_MS)} ms, edges {list(PLATEAU_RAMPS_MS)} ms = {plateau_secs:.1f}s")
     if lf_peaks:
         print(f"  low-frequency tones: {len(lf_freqs)} freqs ({lf_freqs[0]:g}-{lf_freqs[-1]:g} Hz) x peaks {lf_peaks}, sustained and gated = {lf_secs:.1f}s")
 
@@ -482,6 +519,9 @@ def main():
             "lf_tone_peaks": lf_peaks or None,
             "lf_tone_freqs": lf_freqs or None,
             "lf_tone_dur_s": LF_TONE_DUR_S if lf_peaks else None,
+            "plateau_peaks": plateau_peaks or None,
+            "plateau_holds_ms": list(PLATEAU_HOLDS_MS) if plateau_peaks else None,
+            "plateau_ramps_ms": list(PLATEAU_RAMPS_MS) if plateau_peaks else None,
             "mid_tone_peaks": mid_peaks or None,
             "mid_tone_freqs": mid_freqs or None,
             "mid_tone_dur_s": MID_TONE_DUR_S if mid_peaks else None,

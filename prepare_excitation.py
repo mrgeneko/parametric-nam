@@ -196,6 +196,9 @@ def merge_onset_shards(paths):
 # exception -- every one of its corners is floor-limited, so nothing prunes and it costs one
 # extra no-extension pass; use --min-start-v (or --sweep-start-v) for that case.
 DEFAULT_PRUNE_ONSET_MARGIN = 0.5
+# held levels (build_excitation._plateaus), as fractions of the top chirp level: evenly spread, because the chirp ladder is geometric
+# and leaves a 9 dB gap just where the Boss DS-2's runaway began (1.0-2.0 V between chirps at 1.07 and 3.0 V)
+PLATEAU_FRACTIONS = (0.2, 0.35, 0.5, 0.65, 0.8, 1.0)
 # the chirp ladder, as fractions of the margined max onset (passed as --chirp-levels)
 CHIRP_LEVEL_FRACS = (0.25, 0.5, 0.75, 1.0)
 # When the top chirp is more than this many times the worst onset, the linear ladder above leaves everything between the onset and
@@ -977,6 +980,13 @@ def build_parser():
     ap.add_argument("--dense-burst-peaks", default=None, metavar="V,V,..|auto",
                     help="passed through to build_excitation.py: peaks (V) of dense hard-gated 80-6000 Hz bursts at 1/12-octave "
                          "steps. Added automatically at the top two chirp levels with the default attack bursts; see --no-dense-bursts.")
+    ap.add_argument("--plateau-peaks", default=None, metavar="V,V,..|auto",
+                    help="passed through to build_excitation.py: peaks (V) of held levels (+/- the peak held 15-250 ms). Added "
+                         "automatically at 20-100%% of the top chirp level with the default attack bursts; see --no-plateaus.")
+    ap.add_argument("--no-plateaus", action="store_true",
+                    help="do NOT add the held levels. By default, when hard-attack bursts are added, +/- levels held for 15-250 ms "
+                         "are added too: without them a model never sees a constant non-zero input, and the Boss DS-2 ran away "
+                         "on one (1,400 V against the circuit's 0.1 V).")
     ap.add_argument("--no-dense-bursts", action="store_true",
                     help="do NOT add the dense gated bursts. By default, when hard-attack bursts are added, a 30 ms hard-gated "
                          "burst at every 1/12 octave from 80 to 6000 Hz is added at the top two chirp levels (about 12 s). The "
@@ -1170,6 +1180,9 @@ def main():
         args.mid_tone_peaks = "auto"
         print("mid-frequency tones: sustained 110-1760 Hz tones added at the chirp levels of 1 V and above (--no-mid-tones to omit)")
 
+    if args.synth_burst_peaks == args.gated_burst_peaks == "auto" and not args.no_plateaus and not args.plateau_peaks:
+        args.plateau_peaks = "auto"
+        print("held levels: +/- levels held 15-250 ms added at 20-100% of the top chirp level (--no-plateaus to omit)")
     if args.synth_burst_peaks == args.gated_burst_peaks == "auto" and not args.no_dense_bursts and not args.dense_burst_peaks:
         args.dense_burst_peaks = "auto"
         print("dense gated bursts: 30 ms bursts at every 1/12 octave, 80-6000 Hz, added at the top two chirp levels (--no-dense-bursts to omit)")
@@ -1205,6 +1218,12 @@ def main():
             cmd += ["--mid-tone-peaks", ",".join(str(p) for p in loud)]
         else:
             cmd += ["--mid-tone-peaks", args.mid_tone_peaks]
+    if args.plateau_peaks:
+        if args.plateau_peaks == "auto":
+            top = max(chirp_levels)
+            cmd += ["--plateau-peaks", ",".join(f"{top * f:.4g}" for f in PLATEAU_FRACTIONS)]
+        else:
+            cmd += ["--plateau-peaks", args.plateau_peaks]
     if args.dense_burst_peaks:
         if args.dense_burst_peaks == "auto":
             cmd += ["--dense-burst-peaks", ",".join(str(p) for p in sorted(chirp_levels)[-2:])]

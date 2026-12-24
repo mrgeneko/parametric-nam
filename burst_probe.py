@@ -13,6 +13,13 @@ from --f-lo to --f-hi, once starting at zero (sine) and once with a full-height 
 of the device's trained input peak. One continuous render per corner through NeuralAmpModelerCore, so the DC blocker and the
 knob smoothing are the product's.
 
+PLATEAU PROBE (2026-12-24). The Boss DS-2 passed the stability, strict and burst gates' sibling checks at first sight and then
+ran away on a held level: a positive input held at 1-3 V for 10 ms or more gave 1,400 V at Dist 0.48 / Tone 0.67 (the circuit gives
+0.1 V, a negative hold was clean, and four other models were clean at every level). The reference clip has a flat-topped 1.7 V
+low-frequency swing, which is how it was found; nothing in the training excitation held a level. After the bursts this probe holds
++/- PLATEAU_FRACS x the trained peak for each of PLATEAU_HOLDS_MS, with a hard (0.2 ms) and a soft (5 ms) edge, at every trained
+corner. Same ceiling and verdict as the bursts. --no-plateaus skips it.
+
 Verdict: FAIL if any burst at a fraction <= 1.0 of the trained peak leaves the output above --ceiling (default 2.0, the level
 gate's). Fractions above 1.0 are reported as notes: they are extrapolation, but they show how close the edge is.
 
@@ -36,6 +43,9 @@ from strict_gate import _trained_grid, GateError
 
 SLOT_S = 0.5
 ON_MS = 120.0
+PLATEAU_FRACS = (0.15, 0.3, 0.45, 0.6, 0.75, 0.9, 1.0)   # of the trained input peak
+PLATEAU_HOLDS_MS = (15.0, 60.0, 250.0)
+PLATEAU_EDGES_MS = (0.2, 5.0)
 PHASES = (0.0, np.pi / 2)    # sine starts at zero, cosine starts with a full-height step
 
 
@@ -59,9 +69,30 @@ def build_clip(freqs, amp, on_ms=ON_MS):
     return np.concatenate(slots), labels
 
 
-def probe(nam, corners, amp, freqs, binary, size, workers, gpu_bin=None, tier=0, n_tiers=1, ceiling=2.0, n_params=0, gpu_required=False):
-    """Peak matrix [corner, slot] and the slot labels. With gpu_bin the GPU screens and the core re-renders what is near the ceiling."""
-    clip, labels = build_clip(freqs, amp)
+def build_plateau_clip(level, fracs=PLATEAU_FRACS, holds_ms=PLATEAU_HOLDS_MS, edges_ms=PLATEAU_EDGES_MS):
+    """One SLOT_S slot per (level, sign, hold, edge): a half-cosine rise over the edge, the level held for the hold, the same fall,
+    then silence. Returns (clip, [(signed amplitude V, hold ms, edge ms)] per slot)."""
+    n_slot = int(SLOT_S * SR)
+    slots, labels = [], []
+    for frac in fracs:
+        for edge in edges_ms:
+            n_e = max(2, int(SR * edge / 1000.0))
+            rise = 0.5 * (1.0 - np.cos(np.pi * np.arange(n_e) / n_e))
+            for hold in holds_ms:
+                for sign in (1.0, -1.0):
+                    y = np.concatenate([rise, np.ones(int(SR * hold / 1000.0)), rise[::-1]])
+                    slot = np.zeros(n_slot, dtype=np.float32)
+                    slot[:len(y)] = (sign * frac * level * y).astype(np.float32)
+                    slots.append(slot)
+                    labels.append((sign * frac * level, hold, edge))
+    return np.concatenate(slots), labels
+
+
+def probe(nam, corners, amp, freqs, binary, size, workers, gpu_bin=None, tier=0, n_tiers=1, ceiling=2.0, n_params=0, gpu_required=False,
+          clip_labels=None):
+    """Peak matrix [corner, slot] and the slot labels. With gpu_bin the GPU screens and the core re-renders what is near the ceiling.
+    clip_labels: a (clip, labels) pair to use instead of the bursts at `amp`."""
+    clip, labels = clip_labels if clip_labels is not None else build_clip(freqs, amp)
     if gpu_bin:
         mats = core_infer.tier_peaks(nam, clip, [vals for _, vals in corners], SLOT_S, n_tiers, n_params, binary, gpu_bin, ceiling,
                                      workers, gpu_required=gpu_required)
@@ -97,6 +128,7 @@ def main():
                     help="core: render_parametric. gpu: pnam-train --scan screens every corner and the core re-renders any near the "
                          "ceiling (the core is still required). auto: the core, or the GPU on a machine with 4 CPUs or fewer")
     ap.add_argument("--pnam-train", default=None, metavar="PATH", help="the pnam-train binary for --engine gpu (default: $PNAM_TRAIN, then PATH)")
+    ap.add_argument("--no-plateaus", action="store_true", help="skip the held-level probe (see PLATEAU PROBE above)")
     ap.add_argument("--workers", type=int, default=0, help="render processes (default: the CPU count, at most 16)")
     args = ap.parse_args()
 
@@ -145,10 +177,31 @@ def main():
             print(f"      frequencies over the ceiling: {bad_freqs[0]:.0f}-{bad_freqs[-1]:.0f} Hz "
                   f"({len(bad_freqs)} of {len(freqs)} steps)")
             failed = failed or decisive
+    if not args.no_plateaus:
+        pclip, plabels = build_plateau_clip(level)
+        print(f"  held levels: +/- {PLATEAU_FRACS[0]:g}-{PLATEAU_FRACS[-1]:g} x trained peak ({PLATEAU_FRACS[0] * level:.3g}-{level:.3g} V), "
+              f"holds {', '.join(f'{h:g}' for h in PLATEAU_HOLDS_MS)} ms, edges {', '.join(f'{e:g}' for e in PLATEAU_EDGES_MS)} ms")
+        for ti, size in enumerate(sizes):
+            mat, labels = probe(args.nam, corners, 0.0, freqs, binary, size, workers, gpu_bin, ti, len(sizes), args.ceiling,
+                                len(param_names), args.engine == "gpu", clip_labels=(pclip, plabels))
+            over = np.argwhere(mat > args.ceiling)
+            tag = f"tier {ti + 1} " if len(sizes) > 1 else ""
+            head = f"  {tag}held level: worst raw peak {float(mat.max()):.3f}"
+            if len(over) == 0:
+                print(head + f" -- clean (nothing above {args.ceiling:g})")
+                continue
+            print(head + f" -- {len(over)} hold(s) above {args.ceiling:g}")
+            order = np.dstack(np.unravel_index(np.argsort(-mat, axis=None), mat.shape))[0][:5]
+            for c, sl in order:
+                a_v, hold, edge = labels[sl]
+                print(f"      peak={mat[c, sl]:9.3f}  {a_v:+.3g} V held {hold:g} ms (edge {edge:g} ms)  corner={corners[c][0]}")
+            print(f"      amplitudes over the ceiling: {sorted({round(labels[sl][0], 3) for _, sl in over})[0]:+.3g} to "
+                  f"{sorted({round(labels[sl][0], 3) for _, sl in over})[-1]:+.3g} V")
+            failed = True
     if failed:
-        print(f"\nBURST PROBE: FAIL -- a hard-gated burst at or below the trained input level leaves the output above {args.ceiling:g}")
+        print(f"\nBURST PROBE: FAIL -- a hard-gated burst at or below the trained input level leaves the output above {args.ceiling:g}, or a held level does (see above)")
         return 1
-    print(f"\nBURST PROBE: PASS -- no gated burst up to the trained input level exceeds {args.ceiling:g} at any trained corner")
+    print(f"\nBURST PROBE: PASS -- no gated burst or held level up to the trained input level exceeds {args.ceiling:g} at any trained corner")
     return 0
 
 

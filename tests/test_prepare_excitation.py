@@ -262,6 +262,20 @@ class TestMainSweepPeakVsCheckTransientCoverage:
         got = [float(v) for v in cmd[cmd.index("--dense-burst-peaks") + 1].split(",")]
         assert got == levels[-2:]
 
+    def test_plateaus_are_added_by_default_between_20_and_100_percent_of_the_top_chirp_level(self, tmp_path, monkeypatch):
+        cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=0.14, extra_argv=["--input-ceiling-v", "3"])
+        levels = [float(v) for v in cmd[cmd.index("--chirp-levels") + 1].split(",")]
+        got = [float(v) for v in cmd[cmd.index("--plateau-peaks") + 1].split(",")]
+        top = max(levels)
+        assert got == pytest.approx([top * f for f in (0.2, 0.35, 0.5, 0.65, 0.8, 1.0)], rel=1e-3)
+
+    def test_plateaus_are_omitted_when_asked_or_without_bursts(self, tmp_path, monkeypatch):
+        for extra in (["--input-ceiling-v", "2", "--no-plateaus"],
+                      ["--input-ceiling-v", "2", "--no-attack-bursts"],
+                      ["--no-input-ceiling"]):
+            cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=1.0, extra_argv=extra)
+            assert "--plateau-peaks" not in cmd, extra
+
     def test_dense_bursts_are_omitted_when_asked_or_without_bursts(self, tmp_path, monkeypatch):
         for extra in (["--input-ceiling-v", "2", "--no-dense-bursts"],
                       ["--input-ceiling-v", "2", "--no-attack-bursts"],

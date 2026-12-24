@@ -12,7 +12,8 @@ import numpy as np
 import pytest
 
 from build_excitation import (DENSE_BURST_ON_MS, LF_TONE_FREQS, MID_TONE_FREQS, SR, _fade, _gated_tone_bursts, _lf_tones,
-                              _log_sweep, _transient_burst, dense_burst_freqs)
+                              _log_sweep, _plateaus, _transient_burst, dense_burst_freqs,
+                              PLATEAU_HOLDS_MS, PLATEAU_RAMPS_MS)
 
 
 class TestLogSweep:
@@ -176,3 +177,33 @@ class TestDenseBursts:
         assert a[0] == pytest.approx(0.0, abs=1e-6) and b[0] == pytest.approx(1.0, rel=1e-6)
         second = int(SR * 0.03) + int(SR * 0.05)
         assert b[second] == pytest.approx(0.0, abs=1e-6) and a[second] == pytest.approx(1.0, rel=1e-6)
+
+
+class TestPlateaus:
+    def test_every_ramp_hold_and_sign_appears_once_at_full_level(self):
+        y = _plateaus(1.5)
+        assert np.abs(y).max() == pytest.approx(1.5, rel=1e-3)
+        n_each = len(PLATEAU_RAMPS_MS) * len(PLATEAU_HOLDS_MS)
+        # one run of held samples per (ramp, hold, sign): count the stretches at the peak
+        at_top = (np.abs(y) > 1.5 * 0.999).astype(int)
+        runs = np.flatnonzero(np.diff(np.concatenate([[0], at_top])) == 1)
+        assert len(runs) == 2 * n_each
+        signs = np.sign(y[runs])
+        assert (signs > 0).sum() == n_each and (signs < 0).sum() == n_each
+
+    def test_a_hold_is_flat_for_its_duration(self):
+        y = _plateaus(2.0, holds_ms=(60.0,), ramps_ms=(5.0,), gap_s=0.1)
+        top = np.flatnonzero(y > 2.0 * 0.999)
+        assert len(top) >= int(SR * 0.06) - 2          # the whole 60 ms is at the level
+        assert np.ptp(y[top[0]:top[0] + int(SR * 0.06) - 2]) <= 2.0 * 0.001 + 1e-6
+
+    def test_hard_edge_rises_in_a_fraction_of_a_millisecond(self):
+        y = _plateaus(1.0, holds_ms=(15.0,), ramps_ms=(0.2,), gap_s=0.1)
+        first = np.flatnonzero(np.abs(y) > 1e-4)[0]
+        top = np.flatnonzero(y > 0.999)[0]
+        assert (top - first) / SR < 0.0005
+
+    def test_silence_between_holds_lets_the_level_return_to_zero(self):
+        y = _plateaus(1.0, holds_ms=(15.0,), ramps_ms=(5.0,), gap_s=0.1)
+        gap = int(SR * 0.1)
+        assert np.abs(y[-gap:]).max() == 0.0

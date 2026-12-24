@@ -967,7 +967,7 @@ else
   "$PY_BIN" "$HERE/burst_probe.py" --nam "$STAGE/${PREFIX}_optimal.param.nam" --render-parametric "$CORE_BIN" > "$BURST_OUT" 2>&1 || burst_rc=$?
   sed 's/^/    /' "$BURST_OUT" | tail -30
   case "$burst_rc" in
-    0) echo "==> burst probe PASSED -- no gated burst up to the trained input level exceeds 2.0"
+    0) echo "==> burst probe PASSED -- no gated burst or held level up to the trained input level exceeds 2.0"
        BURST_NOTE="burst probe passed (hard-gated 80-6000 Hz bursts, 1/12 octave, trained input peak, every trained corner; engine: ${ENGINE_NOTE:-unknown})" ;;
     1) if ! grep -q "BURST PROBE: FAIL" "$BURST_OUT"; then
          echo "==> BURST PROBE could not run (exit 1, no verdict line) -- see the output above." >&2

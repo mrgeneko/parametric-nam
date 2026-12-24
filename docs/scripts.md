@@ -1363,6 +1363,11 @@ between neighbours and flips at the second level, so every frequency gets both a
 away on gated 2.7-2.9 kHz bursts (46-147 V where the circuit gives 0.4 V) from 1.4 V up while passing every other gate: the 12-frequency
 gated set, a third of an octave apart, has bursts at 2637 and 3520 Hz, so a band a tenth of an octave wide fell between them. A 20 ms
 burst gave the same peak as 250 ms. `burst_probe.py` is the matching gate.
+It also adds held levels (`--no-plateaus` to omit, `--plateau-peaks` to choose the levels): +/- the level held for 15, 60 and 250 ms, each
+with a hard (0.2 ms) and a soft (5 ms) edge, at 20, 35, 50, 65, 80 and 100% of the top chirp level, about 17 s per level. Without them the
+model never sees a constant non-zero input: the Boss DS-2 (width 6, 300 combinations, chirps at 0.14, 0.38, 1.07 and 3.0 V) ran away
+on a positive hold of 1-3 V (1,400 V against the circuit's 0.1 V) at most corners with Dist above about 0.5. The levels are spread evenly,
+not on the geometric chirp ladder, which leaves a 9 dB gap between 1.07 and 3.0 V. `burst_probe.py` holds the same levels as a gate.
 `gen_dataset_from_schx.py --edge-fraction` defaults to 0.2 to match.
 
 The pipeline refuses to render an `input` that has no `<stem>.recipe.json` beside it: that file is written by
