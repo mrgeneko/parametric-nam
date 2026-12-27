@@ -51,7 +51,7 @@ command line):
 
 **Gate and check policy** (overlaps with `gate_config.py`, which owns these):
 `--skip-gate-check --require-gate --skip-transient-check --transient-margin --transient-peak
---skip-film-runaway-check --film-reference --allow-missing-combos`
+--allow-missing-combos`
 
 - The gate's policy should come from the gate's sidecar, not from run_pipeline flags. Decide
   which of these stay.
@@ -88,7 +88,7 @@ the pipeline accepts on the command line.
 | Training settings (`--val-split`, `--val-passes`, `--clip-norm`, `--lora-rank`, `--mrstft-weight`, `--repeats`, `--restart-decay`, `--restart-max-period`, `--restart-mult`, `--stale-cycles`, `--stale-epochs`, `--speaker`) | Config keys only. The CLI forms are removed. |
 | Renderer pass-through (`--nfb-comp`, `--ot-damp`, `--ot-snub`, `--koren`, `--newton-check`, `--trust-region`, `--max-crest`, `--method`, `--trunc-target`, `--start-rung`, `--oracle-check`, `--acm-tables`, `--acm-lead-in`, `--acm-emitted-lib`, and the rest of that group) | Config keys only. `--acm-run` stays as an environment override, because it names the binary on the machine. |
 | Fleet (`--fleet-workers`, `--fleet-chunks`, `--fleet-chunk-size`, `--inventory`) | Keep. Fleet mode is still in use. |
-| Gate and checks (`--transient-margin`, `--transient-peak`, `--skip-transient-check`, `--skip-film-runaway-check`, `--film-reference`, `--allow-missing-combos`) | The gate owns the policy. `gate_config.py` sets these from the config and the sidecar. `run_pipeline` keeps only `--skip-gate-check` and `--require-gate` as run-time choices. The other check flags are removed. |
+| Gate and checks (`--transient-margin`, `--transient-peak`, `--skip-transient-check`, `--allow-missing-combos`; the runaway-scan options `--skip-film-runaway-check` and `--film-reference` were removed 2026-12-25) | The gate owns the policy. `gate_config.py` sets these from the config and the sidecar. `run_pipeline` keeps only `--skip-gate-check` and `--require-gate` as run-time choices. The other check flags are removed. |
 | `--defaults`, `--knob-boost` | Already config tables. The CLI forms are removed. |
 
 ## Consequences for the plan
@@ -143,7 +143,7 @@ Follow-ups after step 3:
 | `--circuit` | config key `circuit` |
 | `--clip-norm` | config key `clip-norm` |
 | `--defaults` | config key `defaults` |
-| `--film-reference` | config key `film-reference` |
+| `--film-reference` | removed 2026-12-25 with the runaway scan; the config key `film-reference` is now refused |
 | `--input-upsample` | config key `input-upsample` |
 | `--knob-boost` | config key `knob-boost` |
 | `--koren` | config key `koren` |
@@ -165,7 +165,7 @@ Follow-ups after step 3:
 | `--restart-max-period` | config key `restart-max-period` |
 | `--restart-mult` | config key `restart-mult` |
 | `--skip-combine` | config key `skip-combine` |
-| `--skip-film-runaway-check` | config key `skip-film-runaway-check` |
+| `--skip-film-runaway-check` | removed 2026-12-25 with the runaway scan; the config key `skip-film-runaway-check` is now refused |
 | `--skip-generate` | config key `skip-generate` |
 | `--skip-train` | config key `skip-train` |
 | `--skip-transient-check` | config key `skip-transient-check` |

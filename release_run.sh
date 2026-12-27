@@ -18,7 +18,7 @@
 # Two things it refuses to pass as valid, because both have already bitten us:
 #   * NAM version != 0.7.0   -> the host app rejects the file as "A1"
 #   * head_mode != "skip"    -> legacy residual head; renders the wrong function
-#   * anomalous output at a TRAINED knob combination (the stability gate, step 5.5) -> a
+#   * anomalous output at a TRAINED knob combination (the stability scan, removed 2026-12-25; the strict, level and burst gates now check this) -> a
 #     published Mesa RED bundle passed every other check here and still produced 17,671x
 #     peaks on 9 of its 72 trained combinations. ESR gave no warning. --skip-stability
 #     overrides deliberately.
@@ -57,11 +57,11 @@ STAGE="${STAGE:-$HOME/work/tmp/${PREFIX}_release}"
 # the bare CURRENT, and PRIOR_STATE needs to run before this var existed to find it.
 VARIANT="${VARIANT:-}"
 
-verify=1 BLURB="" stability=1
+verify=1 BLURB="" gates_on=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --skip-verify) verify=0; shift;;
-    --skip-stability) stability=0; shift;;
+    --skip-stability) gates_on=0; shift;;
     --blurb)       BLURB="$2"; shift 2;;
     *) echo "unknown arg: $1" >&2; exit 2;;
   esac
@@ -374,9 +374,15 @@ loader = torch.utils.data.DataLoader(val_ds, batch_size=args["batch_size"],
 # checkpoint hit this script, 2026-08-21): an unrolled construction with lora_rank=0 has no
 # "*.lora.net_A/net_B" keys at all, so a LoRA checkpoint's state dict fails to load entirely,
 # not just numerically differs.
+# The knob encoder (cond_hidden > 0, the trainer's default for 3+ knobs) is part of the checkpoint, so its width is read from
+# the checkpoint itself. Built without it, load_state_dict fails on the cond_enc keys (Dumble OD124, 2026-12-25).
+_ck0 = torch.load(str(ckpt / "best.pt"), map_location="cpu", weights_only=False)
+_st0 = _ck0["model"] if "model" in _ck0 else _ck0
+_cond_hidden = next((int(v.shape[0]) for k, v in _st0.items() if k.endswith("cond_enc.net.0.weight")), 0)
 m = SlimmableParametricA2(len(ds.param_names), widths=widths,
                           spectral_norm=args.get("spectral_norm", False),
-                          lora_rank=args.get("lora_rank", 0)).to(dev)
+                          lora_rank=args.get("lora_rank", 0),
+                          cond_hidden=_cond_hidden).to(dev)
 labels = m.tier_labels()
 
 def state(p):
@@ -785,35 +791,17 @@ EOF
 chmod +x "$STAGE/reproduce.sh"
 
 # ---------------------------------------------------------------------------
-# 5.5 STABILITY GATE. Refuse to release a model that blows up on its OWN trained grid.
-#
-# WHY THIS EXISTS (2026-09-17). Until today this script validated NAM version and head_mode
-# and nothing about what the model actually DOES. A Mesa RED gain-master bundle published
-# that morning passed every check here and then produced peaks of 17,671 -- roughly 19,600x
-# the loudest content it was trained on -- on 9 of its 72 TRAINED knob combinations, against
-# a real guitar DI. Its ESR was excellent and gave no hint: in a matched pair, the arm with
-# the BEST accuracy (0.0289 per-combo) was also the WORST for stability (13/72), so training
-# metrics carry no information about this failure mode. Only a scan finds it.
-#
-# HARD FAIL, not a warning. "Warn and continue" is functionally what existed before (nothing),
-# and the broken bundle shipped anyway. --skip-stability is the deliberate override for when
-# a human has looked at the finding and decided to publish regardless; it prints what it is
-# skipping so the decision is recorded rather than silent.
-#
-# Scans the staged bundle, not the run directory, so it sees exactly what will be published --
-# and so scan_film_runaway.py picks up dataset_params.csv (the exact trained combinations) and
-# dataset_config.json (this device's own input.peak) from beside the .nam. Both were staged in
-# step 5 above. Without them the scan falls back to a 0/1 hypercube at raw clip level, which
-# probes knob values and amplitudes the model was never trained on and reports EXTRAPOLATION
-# as instability -- that produced three false alarms in one afternoon's fleet scan.
+# 5.5 (removed 2026-12-25): the stability scan. It flagged by each model's own median peak, so it could not tell a real
+# transient from a runaway (docs/release-criterion.md section 1). The strict, level and burst gates below are the runaway
+# criteria. --skip-stability skips those three gates together and is recorded in MANIFEST.md.
 # ---------------------------------------------------------------------------
 # THE GATES MUST RUN THE PRODUCT'S ENGINE. Their ceiling is a statement about what plays, and what plays is NeuralAmpModelerCore
 # (render_parametric), which ends every model in a 20 Hz DC blocker. The PyTorch fallback now applies the same blocker
 # (core_infer.dc_block), but a release that quietly fell back to it on a machine with no core is not what was checked: the
-# 5150 Lead passed the Studio's gates on PyTorch at 0.937 and read 1.022 (over the 1.0 ceiling) on the core. So a stability,
+# 5150 Lead passed the Studio's gates on PyTorch at 0.937 and read 1.022 (over the 1.0 ceiling) on the core. So a strict,
 # strict or level gate with no render_parametric stops here; ALLOW_TORCH_GATES=1 is the deliberate override and is recorded.
 CORE_BIN=$("$PY_BIN" -c "import sys; sys.path.insert(0, sys.argv[1]); import core_infer; print(core_infer.find_binary() or '')" "$HERE" 2>/dev/null || true)
-if [ "$stability" -eq 1 ] && [ -z "$CORE_BIN" ]; then
+if [ "$gates_on" -eq 1 ] && [ -z "$CORE_BIN" ]; then
   if [ "${ALLOW_TORCH_GATES:-0}" = "1" ]; then
     echo "==> GATES ON PYTORCH (ALLOW_TORCH_GATES=1): no render_parametric found -- the verdict is NOT the product's engine"
     ENGINE_NOTE="PyTorch with the DC blocker (no render_parametric; ALLOW_TORCH_GATES=1)"
@@ -829,60 +817,17 @@ else
 fi
 # A gate that fails leaves the staged bundle complete and indistinguishable from a good one (2026-12-24 review): mark it.
 trap 'rc=$?; rm -rf "$TMPD"; if [ "$rc" -ne 0 ] && [ -d "${STAGE:-}" ]; then echo "the release gates did not pass (exit $rc): do not publish this bundle" > "$STAGE/GATES_FAILED"; fi' EXIT
-STABILITY_REF="${STABILITY_REF:-$HERE/reference/film_runaway_reference.wav}"
-# The stability scan saves every window's peak so the strict gate below does not recompute the first clip over the same corners
-# (strict_gate.py --peaks-from reuses the file only if the model, clip, level and corners match, and says so when it does not).
-PEAKS_FILE="$TMPD/stability_peaks.npz"
-if [ "$stability" -eq 0 ]; then
-  echo "==> STABILITY GATE SKIPPED (--skip-stability) -- this bundle is NOT known to be stable"
-  STABILITY_NOTE="not run (--skip-stability)"
-elif [ ! -f "$STABILITY_REF" ]; then
-  echo "==> stability gate: no reference clip at $STABILITY_REF (set STABILITY_REF=)" >&2
-  echo "    Refusing to pass a bundle as stable without scanning it. Use --skip-stability to" >&2
-  echo "    publish anyway, deliberately." >&2
-  exit 1
-else
-  echo "==> stability gate: scanning the staged bundle against $(basename "$STABILITY_REF") ..."
-  SCAN_OUT="$TMPD/stability.txt"
-  if ! "$PY_BIN" "$HERE/scan_film_runaway.py" --nam "$STAGE/${PREFIX}_optimal.param.nam" \
-        --reference "$STABILITY_REF" --freq-probe 1 --peaks-out "$PEAKS_FILE" > "$SCAN_OUT" 2>&1; then
-    : # non-zero exit just means flagged windows; the parse below decides
-  fi
-  sed 's/^/    /' "$SCAN_OUT" | tail -25
-  if grep -q "EXTRAPOLATION" "$SCAN_OUT"; then
-    echo "==> STABILITY GATE FAILED: the scan could not use this device's trained grid," >&2
-    echo "    so its findings would be extrapolation rather than a verdict on the model." >&2
-    echo "    Expected dataset_params.csv in the staged bundle -- step 5 should have copied it." >&2
-    exit 1
-  fi
-  if grep -q "total flagged window" "$SCAN_OUT"; then
-    echo "==> STABILITY GATE FAILED: this model produces anomalous output at combinations it" >&2
-    echo "    was TRAINED on (see the scan above, and the frequency probe for whether it is" >&2
-    echo "    transient-triggered or broadband)." >&2
-    echo "    Remedy: retrain the affected tier with --spectral-norm (param_train.py), keeping" >&2
-    echo "    clean tiers via --freeze-tiers + merge_tiers.py, then re-stage." >&2
-    echo "    To publish regardless, re-run with --skip-stability." >&2
-    exit 1
-  fi
-  # PASS needs the scan's own clean line: a scan that crashed prints neither a flag count nor "clean", and that is "could not run".
-  if ! grep -q "all tiers clean" "$SCAN_OUT"; then
-    echo "==> STABILITY GATE could not run -- the scan ended without a verdict (see the output above)." >&2
-    exit 1
-  fi
-  echo "==> stability gate PASSED -- clean on every trained combination"
-  STABILITY_NOTE="scanned clean against $(basename "$STABILITY_REF") on every trained combination"
-fi
 
 # ---------------------------------------------------------------------------
 # 5.6 STRICT GATE (docs/release-criterion.md). Limiter OFF, every tier, every trained corner,
 # both reference clips: a model fails if any raw output window exceeds 1.0. The release rule
 # is that a model which passes only with the output limiter on has failed, so the limiter is
-# disabled here regardless of what the bundle declares. Same --skip-stability override as 5.5.
+# disabled here regardless of what the bundle declares. Same --skip-stability override as the other two.
 # Exit status 2 from strict_gate.py means it could not run (no trained grid, bad bundle); that
 # is a refusal, not a pass.
 # ---------------------------------------------------------------------------
 STRICT_REFS=("$HERE/reference/film_runaway_reference.wav" "$HERE/reference/film_runaway_reference_v2.wav")
-if [ "$stability" -eq 0 ]; then
+if [ "$gates_on" -eq 0 ]; then
   echo "==> STRICT GATE SKIPPED (--skip-stability) -- this bundle is NOT known to be strict-stable"
   STRICT_NOTE="not run (--skip-stability)"
 else
@@ -897,10 +842,8 @@ else
   echo "==> strict gate: limiter off, $(basename "${STRICT_REFS[0]}") + $(basename "${STRICT_REFS[1]}"), every trained corner ..."
   STRICT_OUT="$TMPD/strict.txt"
   strict_rc=0
-  STRICT_PEAKS=()
-  [ -f "$PEAKS_FILE" ] && STRICT_PEAKS=(--peaks-from "$PEAKS_FILE")
   "$PY_BIN" "$HERE/strict_gate.py" --nam "$STAGE/${PREFIX}_optimal.param.nam" \
-      --reference "${STRICT_REFS[0]}" --reference "${STRICT_REFS[1]}" ${STRICT_PEAKS[@]+"${STRICT_PEAKS[@]}"} > "$STRICT_OUT" 2>&1 || strict_rc=$?
+      --reference "${STRICT_REFS[0]}" --reference "${STRICT_REFS[1]}" > "$STRICT_OUT" 2>&1 || strict_rc=$?
   sed 's/^/    /' "$STRICT_OUT" | tail -40
   case "$strict_rc" in
     0) echo "==> strict gate PASSED -- every trained corner, both clips, limiter off"
@@ -927,7 +870,7 @@ fi
 # 148.7 dB; the next highest model: 50.7). Metadata cannot compensate for that. Same --skip-stability override.
 # Exit status 2 means it could not run; that is a refusal, not a pass.
 # ---------------------------------------------------------------------------
-if [ "$stability" -eq 0 ]; then
+if [ "$gates_on" -eq 0 ]; then
   echo "==> LEVEL GATE SKIPPED (--skip-stability) -- this bundle is NOT known to behave up to 0 dBFS"
   LEVEL_NOTE="not run (--skip-stability)"
 else
@@ -960,7 +903,7 @@ fi
 # corner, hours on PyTorch, so with no render_parametric it is refused unless ALLOW_TORCH_GATES=1 (then recorded as not run).
 # Exit status 2 means it could not run; that is a refusal, not a pass. Same --skip-stability override.
 # ---------------------------------------------------------------------------
-if [ "$stability" -eq 0 ]; then
+if [ "$gates_on" -eq 0 ]; then
   echo "==> BURST PROBE SKIPPED (--skip-stability) -- this bundle is NOT known to survive hard-gated bursts"
   BURST_NOTE="not run (--skip-stability)"
 elif [ -z "$CORE_BIN" ]; then
@@ -994,7 +937,7 @@ fi
   echo
   echo "## Gate results"
   echo
-  echo "- stability scan: ${STABILITY_NOTE:-not recorded}"
+  echo "- stability scan: removed 2026-12-25 (deprecated; see docs/release-criterion.md)"
   echo "- strict gate: ${STRICT_NOTE:-not recorded}"
   echo "- level gate: ${LEVEL_NOTE:-not recorded}"
   echo "- burst and held-level probe: ${BURST_NOTE:-not recorded}"

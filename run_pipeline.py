@@ -566,8 +566,6 @@ def config_only_settings(args, repeats=None) -> str:
         v = repeats if (key == "repeats" and repeats is not None) else getattr(args, key, None)
         if v is None:
             continue
-        if key == "film_reference":
-            v = portable(v)   # a path: written relative to the environment, as the other paths are
         if key in ("defaults", "knob_boost"):
             # kept as 'name=value,...' text for the flags; written back as a table
             entries = []
@@ -969,46 +967,6 @@ def _apply_display_metadata(args, fh):
             f"{summary['ordered']} display-order entries, in {summary['lists']} parameter list(s)", fh)
 
 
-# Second runaway scan: the reference scaled to this multiple of the training peak. Runaway depends on
-# input level as well as knob corner: a model that stayed bounded at its training peak blew up at
-# 1.4x and 2x (docs/known-issues.md, 2026-11 update). Kept well under ~3x, above which a correct model
-# of a device that does not saturate trips the scan's absolute flag by construction (see
-# scan_film_runaway.py --headroom).
-RUNAWAY_HEADROOM = 1.5
-
-
-def training_input_peak(dataset_dir):
-    """The peak input level (volts) the model was trained at: `input.peak` of the dataset's
-    config.json, the same value release bundles carry as dataset_config.json. None if unknown."""
-    try:
-        cfg = json.loads((Path(dataset_dir) / "config.json").read_text())
-        peak = float((cfg.get("input") or {}).get("peak") or 0)
-    except (OSError, ValueError, TypeError, AttributeError, json.JSONDecodeError):
-        return None
-    return peak if peak > 0 else None
-
-
-def build_runaway_scan_cmds(args, dataset_dir):
-    """The post-training FiLM-runaway scans as [(description, command)].
-
-    With the training peak known (training_input_peak), two scans, both pinned to that level with
-    --input-level: one at the training peak and one at RUNAWAY_HEADROOM times it. Without it, one
-    scan at whatever level scan_film_runaway.py detects itself (a bundle's dataset_config.json, or
-    the .nam's metadata, which it reports as an assumption)."""
-    base = [PYTHON, str(HERE / "scan_film_runaway.py"),
-            "--nam", str(args.nam_output), "--reference", str(args.film_reference)]
-    if args.config:
-        base += ["--config", str(args.config)]
-    peak = training_input_peak(dataset_dir) if dataset_dir else None
-    if peak is None:
-        return [("at the level the scanner detects (training peak unknown: no input.peak in "
-                 f"{Path(dataset_dir) / 'config.json' if dataset_dir else 'the dataset config'})", base)]
-    base += ["--input-level", repr(peak)]
-    return [(f"at the training peak ({peak:g} V)", base),
-            (f"at {RUNAWAY_HEADROOM:g}x the training peak ({peak * RUNAWAY_HEADROOM:g} V)",
-             base + ["--headroom", repr(RUNAWAY_HEADROOM)])]
-
-
 def multi_tier(args):
     """True when --widths names more than one tier (a slimmable container)."""
     widths = getattr(args, "widths", None)
@@ -1203,7 +1161,6 @@ CONFIG_ONLY_DEFAULTS = {
     "no_anchors": False, "edge_fraction": 0.0, "values": None, "input_upsample": 0, "accept_changed_settings": False,
     "amp": "off", "circuit": None,
     "transient_margin": 1.0, "transient_peak": None, "skip_transient_check": False,
-    "skip_film_runaway_check": False, "film_reference": HERE / "reference" / "film_runaway_reference.wav",
     "allow_missing_combos": False,
 }
 
@@ -1996,52 +1953,6 @@ def main():
             _apply_display_metadata(args, fh)
 
         # ------------------------------------------------------------------
-        # Post-training: scan the published .nam for the FiLM/LeakyReLU runaway instability.
-        #
-        # Outside the skip_train gate (same reasoning as the release-folder build below): this
-        # checks whatever is currently at args.nam_output, whether it was just trained or is being
-        # re-released from a prior run. Cannot run any earlier -- it needs the exported model.
-        #
-        # Needs a reference clip DISTINCT from the training excitation (real recording or
-        # synthesized capture sweep, either works -- what matters is varied, hard transient
-        # dynamics) -- that is exactly the gap that let two published models ship with an
-        # 80-260x runaway nobody had checked for (see scan_film_runaway.py). Skipped with a
-        # note, not a WARN, when no --film-reference is configured: this is an unconfigured
-        # optional check, not a failure.
-        #
-        # WARN, don't abort: training is already finished and the compute already spent, so this
-        # is a loud flag to look before you ship, not something to throw away a completed run over.
-        # ------------------------------------------------------------------
-        if args.nam_output and not args.skip_film_runaway_check:
-            if not args.film_reference:
-                log("Skipping post-training FiLM-runaway scan: no --film-reference configured "
-                    "(a clip distinct from the training excitation -- see scan_film_runaway.py).",
-                    fh)
-            elif not Path(args.nam_output).exists():
-                log(f"Skipping post-training FiLM-runaway scan: {args.nam_output} does not exist.",
-                    fh)
-            elif args.trainer == "cpu" and importlib.util.find_spec("torch") is None:
-                # without this the scan's ImportError exits 1, which reads as "flagged windows"
-                log("SKIPPED post-training FiLM-runaway scan: it needs PyTorch, which this Python does not have. "
-                    "Run scan_film_runaway.py on the exported model where PyTorch is installed.", fh)
-            else:
-                section("Post-training — FiLM Runaway Scan", fh)
-                log("Scanning the exported model for the FiLM/LeakyReLU runaway instability "
-                    "against the reference clip. Pass --skip-film-runaway-check to skip.", fh)
-                for what, cmd in build_runaway_scan_cmds(args, dataset_dir):
-                    log(f"Runaway scan {what}:", fh)
-                    rc, _ = stream_lines(cmd, fh)
-                    if rc not in (0, 1):   # 1 = flagged windows: reported, does not block
-                        log(f"ERROR: FiLM-runaway scan itself failed (exit {rc}) — "
-                            f"aborting pipeline.", fh)
-                        sys.exit(rc)
-                    elif rc == 1:
-                        log(f"FiLM-runaway scan {what}: FLAGGED windows found (see above) — "
-                            "continuing, this does not block the pipeline, but check before "
-                            "shipping this model.", fh)
-                    else:
-                        log(f"FiLM-runaway scan {what}: clean.", fh)
-
         # ------------------------------------------------------------------
         # Training report: the export gate, per-combination ESR and scan results, read BEFORE the run is called done
         # (train_report.py's docstring has the Orange FAC3 story). Advisory: a failure to build it never stops the pipeline.

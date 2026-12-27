@@ -1124,6 +1124,10 @@ python gen_dataset_from_schx.py --combine <ds>
   64 corners and about 240 multi-knob edge points). FiLM interpolates
   between them — far better than a coarse grid for >3 knobs. Seeded (`--seed`) and
   extensible.
+  **Distinct settings (2026-12-26):** every anchor, corner and edge point is checked against the settings already
+  drawn, and a repeated draw is redrawn (up to 1000 tries), so `N` means `N` distinct settings. Before this fix the snapped
+  edge points repeated the corners: with 2 knobs every snapped draw is a corner, so a 60-point set held only 50 distinct
+  settings and `--combine` refused it (identical audio at repeated settings).
 - **`--bounds KNOB=lo,hi`** restricts a knob's sampled range (e.g. keep a tone pot in
   its usable band, or a hot gain pot out of a divergent regime). Recorded in the
   `.param.nam` so the host maps the knob to the real trained domain.
@@ -1592,7 +1596,7 @@ model shape is hardcoded — tiers/widths/config are all derived from the run it
 
 **Hard-fails on an unstable model (2026-09-17).** After staging, it scans the STAGED bundle
 (not the run directory, so it sees exactly what will be published) with
-`scan_film_runaway.py` against the trained grid and exits **1** — never printing "bundle
+`strict_gate.py` against the trained grid and exits **1** — never printing "bundle
 ready" — if any combination blows up. This exists because passing every prior check
 (NAM version, `head_mode`, ESR) said nothing about a real published bundle that peaked at
 ~19,600x its loudest training content on 9 of 72 trained combinations; ESR cannot see this
@@ -1636,7 +1640,7 @@ fractions above 1.0 are printed as notes (they show how close the edge is). Exit
 First run (2026-12-23, trained peak): Dartford 30 FAIL (60 V at 2874 Hz), Orange FAIL (4.3 V at 1613 Hz), older Joyo FAIL (94 V at
 959 Hz); Dumble, Joyo r3 and the 5150 arm C pass. At 1.25x the trained peak Dumble (5241 V) and Joyo r3 (1394 V) blow up.
 
-## `scan_film_runaway.py`, `strict_gate.py`, `core_infer.py` — the gates' model inference
+## `strict_gate.py`, `level_gate.py`, `burst_probe.py`, `core_infer.py` — the gates' model inference
 
 The stability scan and the strict gate (docs/release-criterion.md) run every trained corner of a bundle over the reference clips
 and keep each 5 s window's raw output peak.
@@ -1648,9 +1652,7 @@ and keep each 5 s window's raw output peak.
   `release_run.sh` refuses to run these gates without the core binary unless `ALLOW_TORCH_GATES=1`. Build the core with
   `-DNAM_NATIVE_ARCH=ON` for speed: the strict gate on 700 corners x 2 clips took 137 s at 12 workers native, 576 s on the old core.
 - `strict_gate.py --workers N`: corners in N processes (default the CPU count, at most 16). The output does not depend on N.
-- `scan_film_runaway.py --peaks-out FILE.npz` and `strict_gate.py --peaks-from FILE.npz`: the strict gate reuses the stability
-  scan's peaks for the clip they share, only when the model file, clip, level, high-pass, window length, corner list and engine all
-  match; otherwise it prints what differs and recomputes. `release_run.sh` passes the file between them.
+- The stability scan (`scan_film_runaway.py`, removed 2026-12-25) and its saved-peaks reuse are gone. Shared helpers live in `gate_common.py`.
 - `--engine gpu` (all three gates; `--pnam-train PATH`, `$PNAM_TRAIN` or `PATH` finds the trainer): runs the model through
   `pnam-train --scan` on a Vulkan device, one batch of corners per submission, with the 20 Hz DC blocker and the window peaks reduced on the
   device. The strict gate and burst probe use it as a screen: any corner with a window above 0.8 x the ceiling, or a non-finite one, is

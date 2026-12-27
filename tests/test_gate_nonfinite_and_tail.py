@@ -48,17 +48,3 @@ def test_core_window_peaks_judge_the_last_partial_window(tmp_path, fake_core):  
     assert mat.shape == (1, 3) and mat[0, 2] == pytest.approx(0.8, rel=1e-3)   # gain 2.0 * knob 1.0... stand-in's x * gain
 
 
-def test_gpu_peaks_confirmed_only_above_a_higher_ceiling_are_not_reused_at_a_lower_one(tmp_path, capsys):
-    import strict_gate
-    from scan_film_runaway import peaks_fingerprint, save_peaks
-    nam = tmp_path / "m.nam"; nam.write_text("{}")
-    ref = tmp_path / "r.wav"; ref.write_bytes(b"x")
-    x = np.ones(100, dtype=np.float32)
-    mats = [np.zeros((2, 3))]
-    for confirmed, ceiling, reused in ((2.4, 1.0, False), (0.8, 1.0, True), (None, 1.0, False), (2.4, 3.0, True)):
-        f = tmp_path / "p.npz"
-        save_peaks(str(f), mats, str(nam), str(ref), x, 15.0, 5.0, ["a", "b"], "gpu", confirmed_above=confirmed)
-        got = strict_gate._reusable_peaks(str(f), str(nam), str(ref), x, 15.0, 5.0, ["a", "b"], 1, "gpu", ceiling)
-        assert (got is not None) == reused, (confirmed, ceiling)
-    save_peaks(str(f), mats, str(nam), str(ref), x, 15.0, 5.0, ["a", "b"], "core")
-    assert strict_gate._reusable_peaks(str(f), str(nam), str(ref), x, 15.0, 5.0, ["a", "b"], 1, "core", 1.0) is not None

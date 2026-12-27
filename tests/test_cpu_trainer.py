@@ -165,9 +165,6 @@ def test_whole_cpu_run_from_a_config(tmp_path, monkeypatch, capsys):
     binary = fake_binary(tmp_path / "bin")
     cfg = tmp_path / "c.toml"
     cfg.write_text(f'trainer = "cpu"\npnam_train = "{binary}"\nbatch_size = 8\n')
-    ref = tmp_path / "ref.wav"
-    ref.write_bytes(b"")
-    cfg.write_text(cfg.read_text() + f'film-reference = "{ref}"\n')   # config-only now (no flag)
     ws, cmd = pipeline(tmp_path, "--config", str(cfg), "--skip-gate-check",
                       "--widths", "4,8")  # the fake trainer writes w4/w8 columns
     monkeypatch.setattr(sys, "argv", cmd)
@@ -176,7 +173,7 @@ def test_whole_cpu_run_from_a_config(tmp_path, monkeypatch, capsys):
     rp.main()
     out = capsys.readouterr().out
     assert "SKIPPED (not produced): export_checkpoint.py" in out
-    assert "SKIPPED post-training FiLM-runaway scan" in out
+    assert "post-training FiLM-runaway scan" not in out   # removed from the pipeline (2026-12-25)
 
     argv = (binary.parent / "argv.txt").read_text().splitlines()
     assert argv[argv.index("--batch-size") + 1] == "8" and argv[argv.index("--amp") + 1] == "off"
@@ -200,9 +197,6 @@ def test_resumed_run_records_both_segments_in_manifest(tmp_path, monkeypatch, ca
     binary = fake_binary(tmp_path / "bin")
     cfg = tmp_path / "c.toml"
     cfg.write_text(f'trainer = "cpu"\npnam_train = "{binary}"\nbatch_size = 8\n')
-    ref = tmp_path / "ref.wav"
-    ref.write_bytes(b"")
-    cfg.write_text(cfg.read_text() + f'film-reference = "{ref}"\n')   # config-only now (no flag)
     real = importlib.util.find_spec
     monkeypatch.setattr(importlib.util, "find_spec", lambda n, *a: None if n == "torch" else real(n, *a))
 

@@ -43,6 +43,9 @@ def output_at(curve, v):
     return None
 
 
+RAIL_CAP_V = 4.0   # physical input cap for the rail search (decided 2026-12-26)
+
+
 def level_probe(sat):
     """The per-corner record kept from a find_saturation_point result: output level (dB) at each reference input and at
     the ceiling. None when the sweep has no curve."""
@@ -56,6 +59,17 @@ def level_probe(sat):
     ceil = sat.get("ceiling_rms")
     if ceil:
         out["ceiling"] = round(_db(ceil), 2)
+        # rail_v: the lowest input (V) at which the output reaches 99% of this corner's own ceiling. The
+        # level-setting rule uses the worst corner's rail as its ceiling term (docs/level-policy-findings.md).
+        pts = sorted((a, r) for a, r in sat["curve"] if a and r is not None)
+        rail = next((a for a, r in pts if r >= 0.99 * ceil), None)
+        # Only a rail at or below RAIL_CAP_V counts (4 V, chosen 2026-12-26): above that the input is not a
+        # physical level and the corner is flagged unresolved instead of recorded at the sweep top.
+        if rail is not None and rail <= RAIL_CAP_V:
+            out["rail_v"] = round(rail, 6)
+        else:
+            out["rail_v"] = None
+            out["rail_unresolved"] = True
     return out or None
 
 

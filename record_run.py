@@ -190,11 +190,7 @@ def log_facts(text):
     sp = re.findall(r"([0-9.]+) s/step", text)
     if sp:
         out["sec_per_step"] = float(sp[-1])
-    fl = re.findall(r"(\d+) total flagged window", text)
-    if fl:
-        out["runaway_flagged"] = int(fl[-1])
-    elif re.search(r"FiLM-runaway scan[^\n]*: clean", text):
-        out["runaway_flagged"] = 0
+    # runaway_flagged: no longer written (the runaway scan was removed 2026-12-25); the column stays for older rows.
     # best_esr / best_epoch are the minimum over metrics.csv; the model actually exported is the export gate's pick, which can be an earlier
     # epoch (2026-12-24 review). The last "Exporting the epoch-N best" line says which.
     ex = re.findall(r"Exporting the epoch-(\d+) best", text)

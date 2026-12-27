@@ -731,6 +731,9 @@ def random_combinations(knobs: List[str], n: int, seed: int = 0,
             p_lo = dict(mid); p_lo[k] = lo[k]; combos.append(p_lo)
             p_hi = dict(mid); p_hi[k] = hi[k]; combos.append(p_hi)
 
+    def _key(c):
+        return tuple(round(float(c[k]), 12) for k in knobs)
+    seen = {_key(c) for c in combos}
     if not 0.0 <= edge_fraction <= 1.0:
         raise ValueError(f"edge_fraction must be within 0..1, got {edge_fraction}")
     n_edge = min(int(round(edge_fraction * n)), max(0, n - len(combos)))
@@ -745,17 +748,30 @@ def random_combinations(knobs: List[str], n: int, seed: int = 0,
                 if len(combos) >= target:
                     break
                 c = {k: (hi[k] if b else lo[k]) for k, b in zip(knobs, bits)}
-                if c not in combos:
-                    combos.append(c)
-        while len(combos) < target:                        # 2..4 knobs on a bound, the rest uniform
+                if _key(c) not in seen:
+                    combos.append(c); seen.add(_key(c))
+        # 2..4 knobs on a bound, the rest uniform. A draw that repeats a setting already in the set is
+        # thrown away and drawn again: with few knobs every snapped draw is a corner, and the corners
+        # repeat (2026-12-26: a 2-knob, 60-point set held 10 repeats, 50 distinct settings).
+        tries = 0
+        while len(combos) < target and tries < 1000:
+            tries += 1
             kmax = min(4, len(knobs))
             m = rng.randint(min(2, kmax), kmax)
             snapped = set(rng.sample(list(knobs), m))
-            combos.append({k: ((hi[k] if rng.random() < 0.5 else lo[k]) if k in snapped
-                               else lo[k] + (hi[k] - lo[k]) * rng.random()) for k in knobs})
+            c = {k: ((hi[k] if rng.random() < 0.5 else lo[k]) if k in snapped
+                     else lo[k] + (hi[k] - lo[k]) * rng.random()) for k in knobs}
+            if _key(c) not in seen:
+                combos.append(c); seen.add(_key(c))
 
+    tries = 0
     while len(combos) < n:                                  # uniform-random fill within bounds
-        combos.append({k: lo[k] + (hi[k] - lo[k]) * rng.random() for k in knobs})
+        c = {k: lo[k] + (hi[k] - lo[k]) * rng.random() for k in knobs}
+        tries += 1
+        if _key(c) not in seen or tries > 1000:            # uniform draws almost never repeat; the cap is a guard
+            combos.append(c); seen.add(_key(c))
+    if len(seen) < len(combos):
+        raise RuntimeError("sampler produced repeated knob settings")
     return combos[:n]
 
 
@@ -887,8 +903,75 @@ def rail_bound(schx_path: str) -> "float | None":
     return max(rails) / v0 if v0 > 0 else None
 
 
+def _trace_line(path: Path, kind: str, idx: int, *fields) -> None:
+    """Append one trace line (2026-12-25 duplicate-audio investigation). kind: 'knobs' (the exact knob string sent to the
+    renderer), 'raw' (hash of the renderer's own output file, before any processing), 'saved' (hash of the saved samples).
+    One file per process, so concurrent workers never write the same file."""
+    try:
+        d = path.parent.parent.parent / "render_trace"
+        d.mkdir(exist_ok=True)
+        with open(d / f"{os.getpid()}.csv", "a") as f:
+            f.write(",".join([kind, str(idx), *map(str, fields), str(os.getpid()), f"{time.time():.3f}"]) + "\n")
+    except OSError:
+        pass
+
+
+# A flagged spike is not always a solver error: the Fender Twin Reverb produces one-sample pulses at its speaker node that are the
+# same at a tighter tolerance and in acm_run --reference (2026-12-27). For --backend acm a flagged sample is therefore re-rendered
+# in reference mode, and the combination is kept only if the reference shows every flagged sample too.
+SPIKE_CONFIRM_FRACTION = 0.85   # the reference must reach this fraction of the flagged value, with the same sign, within +-2 samples
+SPIKE_CONFIRM_MAX = 64          # more flagged samples than this is a broken render, not worth confirming
+SPIKE_CONFIRM_PREROLL_S = 2.0   # excerpt audio before the flagged sample, so capacitors and supply sag are in their running state
+SPIKE_CONFIRM_TAIL_S = 0.25
+
+
+def _acm_reference_args(args: list, input_wav, out_wav) -> list:
+    """The generator's acm_run command turned into a reference render of another input: the same circuit, knobs, output and
+    prepared state, without the accuracy settings (they would override --reference)."""
+    out = [args[0], args[1], str(input_wav), str(out_wav)]
+    rest = iter(args[4:])
+    for a in rest:
+        if a in ("--os", "--tol-rel", "--tol-abs", "--tables", "--resampler", "--iterations", "--metrics", "--lead-in", "--tables-lib"):
+            next(rest)
+        elif a != "--progress":
+            out.append(a)
+    return out + ["--reference"]
+
+
+def _acm_confirm_spikes(args: list, input_wav, sig, indices, timeout_s: float = 1800.0):
+    """(True, note) when a reference render reproduces every flagged sample of sig; (False, why) otherwise. indices are
+    positions in sig, which is sample-aligned with input_wav. Any failure to confirm rejects."""
+    import tempfile
+    if len(indices) > SPIKE_CONFIRM_MAX:
+        return False, f"{len(indices)} flagged samples, more than {SPIKE_CONFIRM_MAX}"
+    x, sr = sf.read(str(input_wav), dtype="float32")
+    pre, tail = int(SPIKE_CONFIRM_PREROLL_S * sr), int(SPIKE_CONFIRM_TAIL_S * sr)
+    pending = sorted(int(i) for i in indices)
+    with tempfile.TemporaryDirectory() as td:
+        seg_in, seg_out = Path(td) / "in.wav", Path(td) / "out.wav"
+        while pending:
+            start = max(0, pending[0] - pre)
+            group = [i for i in pending if i - pending[0] <= sr]   # one excerpt for spikes within a second of each other
+            pending = pending[len(group):]
+            sf.write(str(seg_in), x[start:group[-1] + tail], sr, subtype="FLOAT")
+            try:
+                r = subprocess.run(_acm_reference_args(args, seg_in, seg_out), capture_output=True, text=True, timeout=timeout_s)
+            except subprocess.TimeoutExpired:
+                return False, "reference render timed out"
+            if r.returncode != 0:
+                return False, f"reference render failed: {r.stderr.strip()[-200:]}"
+            ref, _ = sf.read(str(seg_out), dtype="float32")
+            for i in group:
+                near = ref[max(0, i - start - 2):i - start + 3]
+                value = float(sig[i])
+                seen = float(np.max(near * np.sign(value))) if len(near) else 0.0
+                if seen < SPIKE_CONFIRM_FRACTION * abs(value):
+                    return False, f"sample {i}: {value:.1f} is {seen:.1f} in the reference render"
+    return True, f"{len(indices)} flagged sample(s) reproduced by the reference render"
+
+
 def _finalize_wav(idx, path, out_wav, expected_frames, max_crest, dsp=-1.0, proc_t=-1.0,
-                   warmup_s=1.0, rail_rms=None, capture=None):
+                   warmup_s=1.0, rail_rms=None, capture=None, confirm_spikes=None):
     """Read out_wav, run integrity + crest checks, save .npy. Shared by all backends.
 
     `capture`, if given, is the virtual capture chain's kwargs (see capture_chain.py) --
@@ -903,6 +986,7 @@ def _finalize_wav(idx, path, out_wav, expected_frames, max_crest, dsp=-1.0, proc
         normalises the dataset using `peak` from params.csv. Recording raw stats beside
         filtered data would set output_scale from a peak the stored samples never reach.
     """
+    _trace_line(path, "raw", idx, hashlib.sha1(Path(out_wav).read_bytes()).hexdigest())
     sig, sr = sf.read(str(out_wav))
     sig = sig.astype(np.float32)
     if not np.isfinite(sig).all():
@@ -949,6 +1033,14 @@ def _finalize_wav(idx, path, out_wav, expected_frames, max_crest, dsp=-1.0, proc
     spikes = ((asig > SPIKE_NEIGHBOR_RATIO * neigh) & (asig > SPIKE_BULK_RATIO * bulk)
               & (asig > SPIKE_ABS_FLOOR))
     n_spikes = int(spikes.sum())
+    confirmed = ""
+    if n_spikes and confirm_spikes is not None:
+        offset = len(sig) - len(stats_sig)
+        ok, note = confirm_spikes(sig, np.flatnonzero(spikes) + offset)
+        if ok:
+            confirmed, n_spikes = note, 0
+        else:
+            _trace_line(path, "spike_rejected", idx, note)
     if n_spikes:
         wi = int(np.argmax(np.where(spikes, asig, 0.0)))
         out_wav.unlink(missing_ok=True)
@@ -956,6 +1048,8 @@ def _finalize_wav(idx, path, out_wav, expected_frames, max_crest, dsp=-1.0, proc
                                  f"worst |{asig[wi]:.0f}| at sample {wi} (neighbors<={neigh[wi]:.1f}, "
                                  f"p99={bulk:.1f}) — LiveSPICE Newton overshoot, not real")
     warn = []
+    if confirmed:
+        warn.append(f"spikes-confirmed:{confirmed}")
     if crest > 15:
         warn.append(f"crest:{crest:.0f}")
     if peak <= 2.0:
@@ -981,6 +1075,12 @@ def _finalize_wav(idx, path, out_wav, expected_frames, max_crest, dsp=-1.0, proc
     tmp = path.with_name(f"{path.stem}.tmp{os.getpid()}_{threading.get_ident()}.npy")
     np.save(str(tmp), sig)
     os.replace(tmp, path)
+    # Trace (2026-12-25): one line per saved render -- combination index, hash of the saved samples, the process and the time --
+    # so duplicate audio can be traced to the render that produced it. One file per process: no shared-write races.
+    try:
+        _trace_line(path, "saved", idx, hashlib.sha1(np.ascontiguousarray(sig).tobytes()).hexdigest())
+    except OSError:
+        pass
     out_wav.unlink(missing_ok=True)
     return Result(idx, dsp, proc_t, True, " ".join(warn), rms, peak)
 
@@ -1751,6 +1851,7 @@ def _render_once(idx: int, params: dict, out_dir: Path, input_wav: Path,
             prepared = ACM_LEAD_IN_S > 0 and _acm_prepared_state_usable(schx)   # --acm-lead-in 0 means a cold start, as before
             args = _acm_args(schx, input_wav, out_wav, oversample, iterations, all_params, speaker,
                             metrics=acm_metrics, lead_in=ACM_LEAD_IN_PREPARED_S if prepared else ACM_LEAD_IN_S, prepared=prepared)
+            _trace_line(path, "knobs", idx, all_params)
         else:
             return Result(idx, error=f"unknown backend: {backend}")
 
@@ -1827,8 +1928,11 @@ def _render_once(idx: int, params: dict, out_dir: Path, input_wav: Path,
         finally:
             with _procs_lock:
                 _active_procs.discard(proc)
+        confirm = None
+        if backend == "acm":
+            confirm = lambda sig, idxs: _acm_confirm_spikes(args, input_wav, sig, idxs)
         res = _finalize_wav(idx, path, out_wav, expected_frames, max_crest, dsp, proc_t,
-                            warmup_s=warmup_s, rail_rms=rail_rms, capture=capture)
+                            warmup_s=warmup_s, rail_rms=rail_rms, capture=capture, confirm_spikes=confirm)
         res.warnings = warned
         if nstats:
             res.newton_unconverged = nstats["unconverged"]
@@ -1997,6 +2101,20 @@ def combine(out_dir: Path, output_peak: float = DEFAULT_OUTPUT_PEAK, normalize: 
             print(f"BAD LENGTH: {path}: {count} samples (expected {n_samples})", file=sys.stderr)
         sys.exit(f"FATAL: {len(bad_lengths)} .npy file(s) have the wrong length -- "
                  f"corrupt render(s). Re-run those combinations before combining.")
+
+    # Duplicate-row guard (2026-12-25). Two combinations with different knob settings must never produce bit-identical audio:
+    # the Dumble OD124 and Klon calibration datasets did (46 and 12 rows), and the bad rows trained into every model on them.
+    # A read-only pass over the renders BEFORE anything is written or deleted: a failure leaves every render in place.
+    _by_hash = {}
+    for p in npy_paths:
+        _h = hashlib.sha1(np.ascontiguousarray(np.load(str(p), mmap_mode='r')).tobytes()).hexdigest()
+        _by_hash.setdefault(_h, []).append(int(p.stem))
+    _dups = [sorted(v) for v in _by_hash.values() if len(v) > 1]
+    if _dups:
+        _shown = "; ".join(str(v) for v in _dups[:10])
+        sys.exit(f"FATAL: {sum(len(v) for v in _dups)} row(s) in {len(_dups)} group(s) have bit-identical audio "
+                 f"(combination indices {_shown}). Distinct knob settings cannot give identical output, so the renders are "
+                 f"wrong. Nothing has been written or deleted; re-render those combinations before combining.")
 
     # Refuse up front if the output can't fit. Without this a full disk kills the process
     # with SIGBUS mid-copy and NO traceback (memmap writes fault on writeback), after

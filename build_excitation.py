@@ -278,7 +278,7 @@ def main():
                          "trained model with zero supervision for sustained near-DC (<20 Hz) "
                          "input, which blew up 8x on a real capture sweep's own infrasonic "
                          "segment at a corner no amount of amplitude-only sizing would have "
-                         "caught (see scan_film_runaway.py). Sizing is unaffected by this knob "
+                         "caught (see strict_gate.py). Sizing is unaffected by this knob "
                          "-- it comes from a separate onset probe, not the chirp itself.")
     ap.add_argument("--chirp-f1", type=float, default=12000.0)
     ap.add_argument("--noise-burst-src", default=None,

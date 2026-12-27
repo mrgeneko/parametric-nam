@@ -38,7 +38,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import core_infer
-from scan_film_runaway import SR, load_all_submodels, device_input_level
+from gate_common import SR, load_all_submodels, device_input_level
 from strict_gate import _trained_grid, GateError
 
 SLOT_S = 0.5

@@ -37,7 +37,7 @@ def test_row_fields(tmp_path):
     assert row["best_esr"] == 0.05 and row["best_epoch"] == 5
     assert row["ep_to_10pct"] == 5 and row["combos"] == 7 and row["n_knobs"] == 2
     assert row["input_peak_v"] == 0.4 and row["trainer_rev"] == "ebe80a7"
-    assert row["hardware"] == "Test GPU" and row["sec_per_step"] == 0.055 and row["runaway_flagged"] == 3
+    assert row["hardware"] == "Test GPU" and row["sec_per_step"] == 0.055
     assert row["combo_max_esr"] == 5.0 and row["combo_median_esr"] == 0.03
     assert curve[0] == [1, 1.0] and [5, 0.05] in curve
     assert "/x/" not in json.dumps(row)    # no paths recorded

@@ -44,7 +44,6 @@ def test_parses_the_run_summary():
     assert r["gate_rows"] == [{"epoch": 635, "median": 0.02321, "max": 0.0597, "beyond": 0, "pass": True}]
     assert r["gate_export"] == 635 and r["recorded"]["epoch"] == 635 and r["identical"] == 1
     assert r["tiers"][0]["median"] == pytest.approx(0.023208) and r["checkpoint_dir"] == "/c"
-    assert r["scans"][0]["where"] == "the training peak (3 V)" and r["scans"][0]["clean"] is True
 
 
 def test_a_clean_run_is_ok():
@@ -67,13 +66,6 @@ def test_a_knob_that_does_nothing_holds():
     text = GOOD.format(ckpt="/c") + "WARNING:   [w4] Tone: output doesn't change with this param (max_diff=0.00e+00) -- model may be ignoring knobs\n"
     label, why = verdict(parse_log(text))
     assert label == "HOLD" and "Tone" in " ".join(why)
-
-
-def test_flagged_scans_review_but_do_not_hold():
-    r = parse_log(GOOD.format(ckpt="/c") + FLAGGED_SCAN)
-    label, why = verdict(r)
-    assert label == "REVIEW" and "4 flagged" in why[0] and "4.982" in why[0]
-    assert "peak 4.982 at Gain=0.55,Tone=0.1" in train_report.format_report(r)
 
 
 def test_the_export_gate_is_printed_before_the_run_details():
@@ -101,7 +93,7 @@ def test_build_reads_the_checkpoint_dir_from_the_log(tmp_path):
 
 def test_cli_exit_codes(tmp_path, monkeypatch, capsys):
     log = tmp_path / "t.log"
-    for body, code in ((GOOD.format(ckpt="/c"), 0), (GOOD.format(ckpt="/c") + FLAGGED_SCAN, 1), (BAD_GATE.format(ckpt="/c"), 2)):
+    for body, code in ((GOOD.format(ckpt="/c"), 0), (BAD_GATE.format(ckpt="/c"), 2)):
         log.write_text(body)
         monkeypatch.setattr(sys, "argv", ["train_report.py", str(log)])
         with pytest.raises(SystemExit) as e:
@@ -118,25 +110,6 @@ def test_only_the_last_run_in_an_appended_log_is_reported(tmp_path):
     assert label == "OK" and "FAIL" not in text
     log.write_text(GOOD.format(ckpt=tmp_path / "none") + "\n" + old)
     assert build(log)[1] == "HOLD"
-
-
-def test_a_scan_that_produced_no_result_is_a_review_not_ok(tmp_path):
-    log = tmp_path / "t.log"
-    log.write_text("\n".join([
-        "[10:00:00] CMD: /x/pnam-train --dataset /d --output /o",
-        "[10:00:01] Runaway scan at the training peak (0.3 V):",
-        "[10:00:02] Traceback (most recent call last):",
-        "[10:00:02] soundfile.LibsndfileError: Error opening 'reference.wav'",
-    ]))
-    r = parse_log(log.read_text())
-    label, why = verdict(r, expect_gate=False)
-    assert label == "REVIEW" and any("crashed" in w for w in why)
-
-
-def test_a_scan_still_running_is_reported_as_not_finished_not_as_a_crash():
-    r = parse_log("\n".join(["[10:00:01] Runaway scan at 1.5x the training peak (4.5 V):", "[10:00:09]     73/736 corner-batches done"]))
-    label, why = verdict(r, expect_gate=False)
-    assert label == "REVIEW" and any("still running" in w for w in why) and not any("crashed" in w for w in why)
 
 
 def test_a_torch_trainer_log_without_export_gate_lines_is_not_held():

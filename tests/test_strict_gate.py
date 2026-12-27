@@ -8,7 +8,7 @@ import pytest
 import soundfile as sf
 
 import strict_gate
-from test_scan_film_runaway import _write_nam
+from test_gate_common import _write_nam
 
 SR = 48000
 
@@ -109,69 +109,6 @@ def test_workers_default_to_the_cpu_count_capped(monkeypatch):
     assert strict_gate._auto_workers() == 2
 
 
-# ---------------------------------------------------------------- reusing the stability scan's peaks
-
-import scan_film_runaway
-
-
-def _scan(monkeypatch, nam, clip, out, *extra):
-    monkeypatch.setattr(sys, "argv", ["scan_film_runaway.py", "--nam", str(nam), "--reference", str(clip),
-                                      "--peaks-out", str(out), "--workers", "1", "--engine", "torch", *extra])
-    return scan_film_runaway.main()
-
-
-def _lines(out):
-    return [ln for ln in out.splitlines() if ln.strip().startswith(("tier", "STRICT")) or "-- clip" in ln]
-
-
-@pytest.mark.parametrize("ceiling", ["1e9", "1e-9", "0.05"])
-def test_reused_peaks_give_the_same_verdict_as_computing(tmp_path, monkeypatch, capsys, ceiling):
-    nam, clip = _many_corner_bundle(tmp_path)
-    peaks = tmp_path / "peaks.npz"
-    _scan(monkeypatch, nam, clip, peaks)
-    capsys.readouterr()
-    code_a = _run(monkeypatch, nam, clip, "--ceiling", ceiling, "--workers", "1")
-    computed = _lines(capsys.readouterr().out)
-    code_b = _run(monkeypatch, nam, clip, "--ceiling", ceiling, "--workers", "1", "--peaks-from", str(peaks))
-    out = capsys.readouterr().out
-    assert code_a == code_b
-    assert _lines(out) == computed
-    assert "reusing the saved window peaks" in out
-    assert "tasks on" not in out            # nothing was recomputed
-
-
-def test_a_peak_file_for_another_model_is_ignored(tmp_path, monkeypatch, capsys):
-    nam, clip = _many_corner_bundle(tmp_path)
-    peaks = tmp_path / "peaks.npz"
-    _scan(monkeypatch, nam, clip, peaks)
-    other = tmp_path / "other"; other.mkdir()
-    nam2, clip2 = _many_corner_bundle(other)
-    nam2.write_bytes(nam2.read_bytes() + b" ")          # a different file, same grid and clip
-    capsys.readouterr()
-    _run(monkeypatch, nam2, clip2, "--ceiling", "1e9", "--workers", "1", "--peaks-from", str(peaks))
-    out = capsys.readouterr().out
-    assert "different nam_sha256" in out and "reusing" not in out and "tasks on" in out
-
-
-def test_a_peak_file_for_another_clip_is_ignored(tmp_path, monkeypatch, capsys):
-    nam, clip = _many_corner_bundle(tmp_path)
-    peaks = tmp_path / "peaks.npz"
-    _scan(monkeypatch, nam, clip, peaks)
-    clip2 = tmp_path / "clip2.wav"
-    sf.write(clip2, (0.4 * np.random.default_rng(5).standard_normal(12 * SR)).astype(np.float32), SR)
-    capsys.readouterr()
-    _run(monkeypatch, nam, clip2, "--ceiling", "1e9", "--workers", "1", "--peaks-from", str(peaks))
-    out = capsys.readouterr().out
-    assert "reference_sha256" in out and "reusing" not in out
-
-
-def test_an_unreadable_peak_file_falls_back_to_computing(tmp_path, monkeypatch, capsys):
-    nam, clip = _many_corner_bundle(tmp_path)
-    bad = tmp_path / "bad.npz"; bad.write_bytes(b"not an npz")
-    assert _run(monkeypatch, nam, clip, "--ceiling", "1e9", "--workers", "1", "--peaks-from", str(bad)) == 0
-    assert "cannot be read" in capsys.readouterr().out
-
-
 # ---------------------------------------------------------------- NeuralAmpModelerCore engine (a stand-in render_parametric)
 
 import core_infer
@@ -247,17 +184,6 @@ def test_strict_gate_on_the_core_engine(tmp_path, monkeypatch, capsys, fake_core
     assert _run(monkeypatch, nam, clip, "--engine", "core", "--ceiling", "1e-9", "--workers", "2") == 1
     assert "STRICT GATE: FAIL" in capsys.readouterr().out
 
-
-def test_peaks_from_another_engine_are_not_reused(tmp_path, monkeypatch, capsys, fake_core):
-    nam, clip = _many_corner_bundle(tmp_path)
-    peaks = tmp_path / "peaks.npz"
-    _scan(monkeypatch, nam, clip, peaks)                          # saved by the torch engine
-    monkeypatch.setenv("RENDER_PARAMETRIC", fake_core)
-    monkeypatch.setattr(strict_gate.core_infer, "tier_sizes", lambda *a, **k: [None])
-    capsys.readouterr()
-    _run(monkeypatch, nam, clip, "--engine", "core", "--ceiling", "1e9", "--workers", "2", "--peaks-from", str(peaks))
-    out = capsys.readouterr().out
-    assert "different engine" in out and "reusing" not in out
 
 
 # ---------------------------------------------------------------- the gpu engine (a stand-in pnam-train --scan)

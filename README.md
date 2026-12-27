@@ -313,7 +313,7 @@ Full per-script reference (usage, flags, design rationale) lives in
 | `sweep_report.py` | Visualize a set of WAVs at different knob settings |
 | `per_combo_esr.py` | Per-combination validation ESR for a trained model — the standard way to judge an A/B |
 | `level_band_esr.py` | ESR split by output level band — catches fade-out/quiet-tail bugs |
-| `scan_film_runaway.py` | Scan a published `.nam` bundle for the FiLM/LeakyReLU runaway instability |
+| `strict_gate.py` | Check a bundle's raw output stays at or under the 1.0 V ceiling on every trained corner (the stability scan `scan_film_runaway.py` was removed 2026-12-25) |
 | `export_checkpoint.py` | Checkpoint → `.param.nam` |
 | `bake_nam.py` | Freeze a knob setting for stock/upstream NAM plugins |
 | `plot_tone_response.py` | Frequency-response chart for an exported `.nam` |

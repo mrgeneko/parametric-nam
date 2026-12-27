@@ -18,7 +18,7 @@ stayed in the LINEAR region at every corner tested, while only the chirp (a smoo
 tone, no attack shape) crossed into saturation there. The network never saw a
 transient AND saturation together at that corner, and ran open-loop when a real
 one eventually arrived. This tool automates the cross-check that was missing:
-for every corner (reduced hypercube set, matching scan_film_runaway.py's
+for every corner (reduced hypercube set, matching the removed stability scan's
 convention), find that corner's OWN saturation onset (reusing
 find_saturation_point.py's shared, backend-agnostic algorithm) and compare it
 against the excitation's transient peak.

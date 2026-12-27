@@ -721,38 +721,6 @@ def test_per_tier_clip_parser_has_an_explicit_off():
     assert ap.parse_args(["--no-per-tier-clip"]).per_tier_clip is False
 
 
-# --------------------------------------------------------------------------- runaway scan commands
-
-def _scan_args(**overrides):
-    a = dict(nam_output=Path("/tmp/m.param.nam"), film_reference=Path("/tmp/ref.wav"), config=None)
-    a.update(overrides)
-    return SimpleNamespace(**a)
-
-
-def test_runaway_scans_at_training_peak_and_with_headroom(tmp_path):
-    (tmp_path / "config.json").write_text(json.dumps({"input": {"peak": 0.8}}), encoding="utf-8")
-    scans = rp.build_runaway_scan_cmds(_scan_args(config=Path("/tmp/c.toml")), tmp_path)
-    assert len(scans) == 2
-    (_, first), (_, second) = scans
-    for cmd in (first, second):
-        assert cmd[cmd.index("--input-level") + 1] == "0.8"
-        assert cmd[cmd.index("--config") + 1] == "/tmp/c.toml"
-        assert cmd[cmd.index("--nam") + 1] == "/tmp/m.param.nam"
-    assert "--headroom" not in first
-    assert float(second[second.index("--headroom") + 1]) == rp.RUNAWAY_HEADROOM
-    assert 1.0 < rp.RUNAWAY_HEADROOM < 3.0   # above ~3x a correct non-saturating model trips flag-abs
-
-
-@pytest.mark.parametrize("content", [None, "{}", '{"input": {}}', '{"input": {"peak": 0}}', "not json"])
-def test_runaway_scan_without_a_training_peak_is_one_scan_at_the_detected_level(tmp_path, content):
-    if content is not None:
-        (tmp_path / "config.json").write_text(content, encoding="utf-8")
-    scans = rp.build_runaway_scan_cmds(_scan_args(), tmp_path)
-    assert len(scans) == 1
-    cmd = scans[0][1]
-    assert "--input-level" not in cmd and "--headroom" not in cmd and "--config" not in cmd
-
-
 def test_build_train_cmd_cpu_guard_extras_forwarded_only_when_set():
     cmd = rp.build_train_cmd(_base_args(), Path("/tmp/ds"), epochs=1, steps_per_epoch_arg=1)
     for flag in ("--stress-val-windows", "--step-skip-factor", "--rollback-spike-steps", "--snapshot-calm-epochs",

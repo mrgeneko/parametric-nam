@@ -5,7 +5,7 @@
     python train_report.py RUN/train.log --csv-dir RUN/ws/checkpoints --top 10
 
 WHY THIS EXISTS (2026-12-23). After every run the same greps were typed by hand: why it stopped, which epoch was exported, the
-export gate, the per-combination ESR, the runaway scans. Skipping that once cost a day: the Orange FAC3 run exported with three
+export gate and the per-combination ESR. Skipping that once cost a day: the Orange FAC3 run exported with three
 combinations beyond the export gate (per-combination ESR 6196, 600, 386), was reported finished, passed the scans and the level
 gate (the reference clip never reaches those combinations), and failed only at the release strict gate hours later. The report
 puts the export-gate result first and says HOLD whenever it is missing or failed.
@@ -15,7 +15,7 @@ release gates. run_pipeline.py prints this report at the end of every training r
 
 Verdicts, most severe first:
   HOLD    the export gate is missing or failed (a combination beyond it), or a knob does nothing
-  REVIEW  a runaway scan flagged windows (informational above the trained range, but look), or no recipe beside the .nam
+  REVIEW  no recipe beside the .nam
   OK      none of the above: go on to the release gates
 """
 import argparse
@@ -34,25 +34,20 @@ GATE_EXPORT = re.compile(r"Exporting the epoch-(\d+) best \(passes the gate\)")
 TIER_HEAD = re.compile(r"^(\S+) tier, (\d+) combinations")
 TIER_STATS = re.compile(r"mean=([-+0-9.eE]+)\s+median=([-+0-9.eE]+)\s+std=([-+0-9.eE]+)")
 TIER_WORST = re.compile(r"worst:\s*(\{.*\})")
-SCAN_HEAD = re.compile(r"^(?:FiLM-)?[Rr]unaway scan at (.+?):?\s*$")
-SCAN_FLAGGED = re.compile(r"(\d+) total flagged window\(s\)")
-SCAN_PEAK = re.compile(r"peak=\s*([0-9.eE+-]+)\s+corner=(.*?)\s+t=")
 STOP = re.compile(r"\[stop\]\s*(.*)")
 GUARD = re.compile(r"Guard summary:\s*(.*)")
 BEST_TIER = re.compile(r"Best validation ESR by tier:\s*(.*)")
 RECORDED = re.compile(r"recorded (\S+): best ([0-9.eE+-]+) at epoch (\d+) \((\d+) epochs\)")
 IDENTICAL = re.compile(r"WARNING: outputs \d+ and \d+ are identical")
 NOT_CHANGING = re.compile(r"WARNING:\s*\[(\S+)\] (.+?): output doesn't change with this param")
-NO_RECIPE = re.compile(r"no excitation recipe beside the \.nam -- ASSUMING a (\d+) Hz sweep floor")
 CKPT_DIR = re.compile(r"--checkpoint-dir\s+(\S+)")
 
 
 def parse_log(text):
     """The facts of one training run, from its log text. Missing sections stay None / empty."""
     r = {"epochs": None, "epoch_limit": None, "last": None, "stop": None, "guard": None, "best_by_tier": None, "recorded": None,
-         "gate_head": None, "gate_rows": [], "gate_none": None, "gate_export": None, "tiers": [], "scans": [],
-         "not_changing": [], "identical": 0, "no_recipe_floor": None, "checkpoint_dir": None, "hours": None}
-    scan = None
+         "gate_head": None, "gate_rows": [], "gate_none": None, "gate_export": None, "tiers": [],
+         "not_changing": [], "identical": 0, "checkpoint_dir": None, "hours": None}
     tier = None
     for raw in text.splitlines():
         line = TS.sub("", raw).rstrip()
@@ -92,23 +87,9 @@ def parse_log(text):
             r["not_changing"].append(f"{m.group(1)} {m.group(2)}")
         elif IDENTICAL.search(line):
             r["identical"] += 1
-        elif (m := NO_RECIPE.search(line)):
-            r["no_recipe_floor"] = int(m.group(1))
         if (m := CKPT_DIR.search(line)) and r["checkpoint_dir"] is None:
             r["checkpoint_dir"] = m.group(1)
-        m = SCAN_HEAD.match(s)
-        if m and "clean." not in s and "FLAGGED" not in s:
-            scan = {"where": m.group(1), "clean": None, "flagged": 0, "peaks": [], "crashed": False}
-            r["scans"].append(scan)
-        elif scan is not None:
-            if "Traceback (most recent call last)" in s:
-                scan["crashed"] = True
-            if "all tiers clean" in s:
-                scan["clean"] = True
-            elif (m := SCAN_FLAGGED.search(s)):
-                scan["clean"], scan["flagged"] = False, int(m.group(1))
-            elif (m := SCAN_PEAK.search(s)):
-                scan["peaks"].append((float(m.group(1)), m.group(2).strip()))
+
     return r
 
 
@@ -125,16 +106,6 @@ def verdict(r, expect_gate=True):
         hold.append("every scored best has combinations beyond the export gate")
     if r["not_changing"]:
         hold.append("output does not change with: " + ", ".join(r["not_changing"]) + " (the model may be ignoring knobs)")
-    for sc in r["scans"]:
-        if sc["clean"] is False:
-            worst = max((p for p, _ in sc["peaks"]), default=None)
-            review.append(f"runaway scan {sc['where']}: {sc['flagged']} flagged window(s)" + (f", worst peak {worst:.4g}" if worst else ""))
-    for sc in r["scans"]:
-        if sc["clean"] is None and not sc["flagged"]:
-            review.append(f"runaway scan {sc['where']}: " + ("crashed before giving a result, so nothing was checked" if sc.get("crashed")
-                          else "no result yet (still running, or the log ends here), so nothing was checked"))
-    if r["no_recipe_floor"]:
-        review.append(f"the scans found no excitation recipe beside the .nam and assumed a {r['no_recipe_floor']} Hz sweep floor")
     if hold:
         return "HOLD", hold + review
     if review:
@@ -205,17 +176,6 @@ def format_report(r, per_combo_by_file=None, expect_gate=True):
                    f"p99 {pc['p99']:.4g}, max {pc['max']:.4g}")
         for k, n, mx in pc["worst"]:
             out.append(f"      {mx:.4g}  x{n}  " + " ".join(f"{a}={b:g}" for a, b in k.items()))
-    if r["scans"]:
-        out.append("")
-        out.append("Runaway scans after training")
-        for sc in r["scans"]:
-            if sc["clean"]:
-                out.append(f"  {sc['where']}: clean")
-            elif sc["clean"] is False:
-                out.append(f"  {sc['where']}: {sc['flagged']} flagged window(s)" +
-                           "".join(f"\n      peak {p:.4g} at {c}" for p, c in sorted(sc["peaks"], reverse=True)[:4]))
-            else:
-                out.append(f"  {sc['where']}: no result line")
     if r["not_changing"]:
         out.append("")
         out.append("Parameter sensitivity: output does not change with " + ", ".join(r["not_changing"]))

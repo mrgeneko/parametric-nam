@@ -63,7 +63,7 @@ CONFIG_ONLY = frozenset({
     "newton_check", "trust_region", "max_crest", "method", "trunc_target", "start_rung",
     "oracle_check", "acm_tables", "acm_lead_in", "acm_emitted_lib", "no_anchors", "edge_fraction", "values",
     "input_upsample", "accept_changed_settings", "amp", "circuit", "transient_margin",
-    "transient_peak", "skip_transient_check", "skip_film_runaway_check", "film_reference",
+    "transient_peak", "skip_transient_check",
     "allow_missing_combos",
     # divergence guard (param_train.py and pnam-train take the same names as flags)
     "rollback_factor", "rollback_lr_scale", "rollback_every", "rollback_patience", "rollback_lr_recover",
@@ -88,6 +88,8 @@ REMOVED_KEYS = {
     "skip_train": "is no longer a config key: pass --stages on the command line (see --help)",
     "release_only": "is no longer a config key: pass --stages on the command line (see --help)",
     "no_release": "is no longer a config key: pass --stages on the command line (see --help)",
+    "skip_film_runaway_check": "was removed 2026-12-25 with the post-training runaway scan (docs/release-criterion.md); delete this line",
+    "film_reference": "was removed 2026-12-25 with the post-training runaway scan (docs/release-criterion.md); delete this line",
 }
 
 # Command-line flags that were removed, with what to use instead. run_pipeline rejects these before
@@ -99,7 +101,10 @@ _STAGE_HINT = {
     "--release-only": "--stages release",
     "--no-release": "--stages generate,combine,train",
 }
-REMOVED_FLAGS = {}
+REMOVED_FLAGS = {
+    "--skip-film-runaway-check": "was removed 2026-12-25 with the post-training runaway scan (docs/release-criterion.md)",
+    "--film-reference": "was removed 2026-12-25 with the post-training runaway scan (docs/release-criterion.md)",
+}
 for _dest, _flags in {"skip_generate": ["--skip-generate"], "skip_combine": ["--skip-combine"], "skip_train": ["--skip-train"], "release_only": ["--release-only"], "no_release": ["--no-release"], "val_split": ["--val-split"], "val_passes": ["--val-passes"], "clip_norm": ["--clip-norm"], "lora_rank": ["--lora-rank"], "mrstft_weight": ["--mrstft-weight"], "repeats": ["--repeats"], "restart_decay": ["--restart-decay"], "restart_max_period": ["--restart-max-period"], "restart_mult": ["--restart-mult"], "stale_cycles": ["--stale-cycles"], "stale_epochs": ["--stale-epochs"], "speaker": ["--speaker"], "defaults": ["--defaults"], "knob_boost": ["--knob-boost"], "nfb_comp": ["--nfb-comp"], "ot_damp": ["--ot-damp"], "ot_snub": ["--ot-snub"], "koren": ["--koren"], "newton_check": ["--newton-check"], "trust_region": ["--trust-region"], "max_crest": ["--max-crest"], "method": ["--method"], "trunc_target": ["--trunc-target"], "start_rung": ["--start-rung"], "oracle_check": ["--oracle-check"], "acm_tables": ["--acm-tables"], "acm_lead_in": ["--acm-lead-in"], "acm_emitted_lib": ["--acm-emitted-lib"], "no_anchors": ["--no-anchors"], "values": ["--values"], "input_upsample": ["--input-upsample"], "accept_changed_settings": ["--accept-changed-settings"], "amp": ["--amp"], "circuit": ["--circuit"], "transient_margin": ["--transient-margin"], "transient_peak": ["--transient-peak"], "skip_transient_check": ["--skip-transient-check"], "skip_film_runaway_check": ["--skip-film-runaway-check"], "film_reference": ["--film-reference"], "allow_missing_combos": ["--allow-missing-combos"]}.items():
     for _f in _flags:
         REMOVED_FLAGS[_f] = (f"use {_STAGE_HINT[_f]}" if _f in _STAGE_HINT else

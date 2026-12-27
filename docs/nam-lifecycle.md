@@ -30,9 +30,9 @@ bake_nam.py  [optional, terminal]       (.param.nam → standard NAM .nam)
       ▼
 release_run.sh                          (verify + stage + package)
       validates NAM version / head_mode, composes the release container,
-      runs plot_tone_response.py for the fidelity chart, scans the STAGED
-      bundle with scan_film_runaway.py and HARD-FAILS on an unstable model
-      (--skip-stability to override), stages the bundle
+      runs plot_tone_response.py for the fidelity chart, runs the strict, level and
+      burst gates on the STAGED bundle and HARD-FAILS on any of them
+      (--skip-stability to override all three), stages the bundle
 ```
 
 | Tool | Input | Output | When |
@@ -56,7 +56,7 @@ These don't produce a new artifact — they inspect or validate one that already
 | `nam_infer.py` | an exported `.param.nam` | Run inference (or `--sweep`) from a published file, no checkpoint needed |
 | `per_combo_esr.py` | a checkpoint + dataset | Which knob-grid regions fit well vs. poorly (also called automatically by `param_train.py` itself — see [`docs/checklist.md`](checklist.md)) |
 | `level_band_esr.py` | a checkpoint + dataset | Fade-out/quiet-tail accuracy, split by output level band |
-| `scan_film_runaway.py` | a published `.param.nam` | FiLM/LeakyReLU blow-up at rare knob corners — see [`docs/checklist.md`](checklist.md) |
+| `strict_gate.py`, `level_gate.py`, `burst_probe.py` | a staged `.param.nam` | The release runaway gates. The stability scan (`scan_film_runaway.py`) was removed 2026-12-25; see [`docs/release-criterion.md`](release-criterion.md) |
 | `plot_tone_response.py` | a published `.param.nam` | Frequency-response chart, optionally against the real circuit |
 | `ab_realtime_playback.py` | a published `.param.nam` | A/B the Python forward pass against the host app's C++ playback (FiLM parity) |
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Build the bundled, license-free reference clip for scan_film_runaway.py's FiLM/LeakyReLU
+"""Build the bundled, license-free reference clip for strict_gate.py's FiLM/LeakyReLU
 runaway check.
 
-WHY THIS EXISTS. scan_film_runaway.py needs a reference clip DISTINCT from whatever a device's
+WHY THIS EXISTS. strict_gate.py needs a reference clip DISTINCT from whatever a device's
 own training excitation was built from -- testing a model against the exact signal it was
 fit to can't reveal a gap that signal itself under-covered (see that module's docstring: two
 published models blew up 80-260x at a knob-corner x transient combination their own training
@@ -13,7 +13,7 @@ sweep (e.g. T3K-sweep-v3.wav) means every machine needs its own separately-downl
 a different path; this file is fully synthesized so it can be committed directly and used
 identically everywhere.
 
-USED ONLY as scan_film_runaway.py's --reference. Not a training excitation, not consumed by
+USED ONLY as strict_gate.py's --reference. Not a training excitation, not consumed by
 any other tool.
 
 DOES NOT ERODE as training excitations get more comprehensive. Extending a device's own chirp
@@ -202,7 +202,7 @@ def main():
                          f"-- a phantom defect that cost a fleet-wide false alarm. 20 Hz keeps "
                          f"15 Hz matches build_excitation.py's own --chirp-f0 default (98cbb16), i.e. "
                          f"the LOWEST floor any device in the fleet is trained to. That is "
-                         f"deliberate: scan_film_runaway.py now high-passes this clip UP to each "
+                         f"deliberate: strict_gate.py now high-passes this clip UP to each "
                          f"device's own recorded floor (device_sweep_floor()), so the committed "
                          f"clip should be as permissive as the most permissive device and get "
                          f"narrowed per scan. Building it at 40 would silently cap every future "

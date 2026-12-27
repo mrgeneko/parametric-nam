@@ -25,8 +25,13 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from scan_film_runaway import SR, load_all_submodels, bundle_grid_corners, full_grid_corners
+from gate_common import SR, load_all_submodels, bundle_grid_corners, full_grid_corners
 import core_infer
+import subprocess
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+import soundfile as sf
 
 FREQ_HZ = 1000.5          # the analysis' bin-aligned test tone
 STEADY = 2048             # samples measured at the end of each tone
@@ -64,6 +69,42 @@ def sweep(model, knob_sets, level_list, batch=8):
             for i in range(len(ks)):
                 out_db[k0 + i, li] = _rms_db(y[i, -STEADY:]) if finite[i] else np.inf
                 peak[k0 + i, li] = float(np.abs(y[i, -STEADY:]).max()) if finite[i] else np.inf
+    return out_db, peak
+
+
+def sweep_core(binary, nam, size, knob_sets, level_list, workers=4):
+    """The core path: one render_parametric process per (knob setting, level), the product's own signal path (the same
+    lead-in as core_infer.window_peaks, so the knobs have settled). Returns (out_db[K, L], peak[K, L]) like sweep()."""
+    lead = np.zeros(int(core_infer.LEAD_S * SR), dtype=np.float32)
+    K, L = len(knob_sets), len(level_list)
+    out_db, peak = np.zeros((K, L)), np.zeros((K, L))
+
+    def one(task):
+        k, li = task
+        with tempfile.TemporaryDirectory(prefix="level_gate_") as td:
+            inp, out = Path(td) / "in.wav", Path(td) / "out.wav"
+            sf.write(inp, np.concatenate([lead, _tone(level_list[li])]), SR, subtype="FLOAT")
+            cmd = [binary, str(nam), str(inp), str(out), "--knobs", ",".join(f"{v:.9g}" for v in knob_sets[k]),
+                   "--block", str(core_infer.BLOCK)]
+            if size is not None:
+                cmd += ["--size", f"{size:.9g}"]
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            if r.returncode != 0 or not out.exists():
+                tail = [ln for ln in r.stderr.splitlines() if "kfd" not in ln][-3:]
+                raise RuntimeError(f"render_parametric failed at knobs {knob_sets[k]} (exit {r.returncode}): {' | '.join(tail)}")
+            y, _ = sf.read(out, dtype="float32")
+            y = y[:, 0] if y.ndim > 1 else y
+            if len(y) < STEADY:
+                raise RuntimeError(f"render_parametric returned {len(y)} samples at knobs {knob_sets[k]}, expected at least {STEADY}")
+            tail = y[-STEADY:]
+            if not np.isfinite(tail).all():
+                return k, li, np.inf, np.inf
+            return k, li, _rms_db(tail), float(np.abs(tail).max())
+
+    tasks = [(k, li) for k in range(K) for li in range(L)]
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+        for k, li, db, pk in ex.map(one, tasks):
+            out_db[k, li], peak[k, li] = db, pk
     return out_db, peak
 
 
@@ -161,10 +202,13 @@ def main(argv=None):
     ap.add_argument("--top-dbfs", type=float, default=0.0, help="loudest probe level; 0 dBFS = 1 V peak (default %(default)s)")
     ap.add_argument("--config", default=None)
     ap.add_argument("--threads", type=int, default=2)
-    ap.add_argument("--engine", choices=["auto", "gpu", "torch"], default="auto",
-                    help="torch: PyTorch on the CPU. gpu: pnam-train --scan (the same network on the Vulkan device). "
-                         "auto: torch, or the GPU on a machine with 4 CPUs or fewer when pnam-train is found")
+    ap.add_argument("--engine", choices=["auto", "core", "gpu", "torch"], default="auto",
+                    help="core: render_parametric, the product's own path. gpu: pnam-train --scan (the same network on the Vulkan "
+                         "device). torch: PyTorch on the CPU. auto: the core when its binary is found (as the strict and burst gates "
+                         "choose), else the GPU on a machine with 4 CPUs or fewer when pnam-train is found, else torch")
+    ap.add_argument("--render-parametric", default=None, metavar="PATH", help="the render_parametric binary for --engine core")
     ap.add_argument("--pnam-train", default=None, metavar="PATH", help="the pnam-train binary for --engine gpu (default: $PNAM_TRAIN, then PATH)")
+    ap.add_argument("--workers", type=int, default=0, help="render processes for --engine core (default: the CPU count, at most 16)")
     a = ap.parse_args(argv)
     torch.set_num_threads(a.threads)
     try:
@@ -174,31 +218,43 @@ def main(argv=None):
         print(f"level gate: cannot load {a.nam}: {e}", file=sys.stderr)
         return 2
     ll = levels(top=a.top_dbfs)
-    trainer = None
-    if a.engine == "gpu" or (a.engine == "auto" and core_infer._cpu_count() <= core_infer.GPU_AUTO_MAX_CPUS):
+    try:
+        engine, core_bin = core_infer.resolve_engine(a.engine, a.render_parametric, a.pnam_train)
+    except ValueError as e:
+        print(f"level gate: {e}", file=sys.stderr)
+        return 2
+    trainer = core_infer.find_pnam_train(a.pnam_train) if engine == "gpu" else None
+    workers = a.workers or min(16, core_infer._cpu_count())
+    sizes = None
+    if core_bin:
         try:
-            trainer = core_infer.find_pnam_train(a.pnam_train)
-        except ValueError as e:
+            sizes = core_infer.tier_sizes(core_bin, a.nam, len(subs), len(subs[0][1]))
+        except RuntimeError as e:
             print(f"level gate: {e}", file=sys.stderr)
-            return 2
-        if trainer is None and a.engine == "gpu":
-            print("level gate: --engine gpu needs pnam-train ($PNAM_TRAIN, PATH or --pnam-train)", file=sys.stderr)
             return 2
     labels, knobs = [s[0] for s in sets], [s[1] for s in sets]
     print(f"{Path(a.nam).name}: {len(subs)} tier(s), {len(sets)} knob settings ({src}); "
           f"1 kHz sines {ll[0]:g}..{ll[-1]:g} dBFS ({len(ll)} levels; 0 dBFS = 1 V peak)")
+    print(f"inference engine: {engine}" + (f" ({core_bin})" if core_bin else ""))
     failed = False
     for ti, (model, _, ch) in enumerate(subs):
-        if trainer:
+        size = sizes[ti] if sizes else None
+        if engine == "core":
+            out_db, peak = sweep_core(core_bin, a.nam, size, knobs, ll, workers)
+        elif trainer:
             try:
                 out_db, peak = sweep_gpu(trainer, a.nam, ti, knobs, ll)
             except RuntimeError as e:
                 if a.engine == "gpu":
                     print(f"level gate: {e}", file=sys.stderr)
                     return 2
-                print(f"  note: GPU scan failed ({e}); using PyTorch")
                 trainer = None
-                out_db, peak = sweep(model, knobs, ll)
+                if core_bin:
+                    print(f"  note: GPU scan failed ({e}); using the core")
+                    out_db, peak = sweep_core(core_bin, a.nam, size, knobs, ll, workers)
+                else:
+                    print(f"  note: GPU scan failed ({e}); using PyTorch")
+                    out_db, peak = sweep(model, knobs, ll)
         else:
             out_db, peak = sweep(model, knobs, ll)
         fails = judge(ll, out_db, peak, labels, a.max_expansion, a.ceiling)

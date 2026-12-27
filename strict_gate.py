@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Strict runaway gate for a parametric bundle (see docs/release-criterion.md).
 
-Stricter than scan_film_runaway.py in three ways:
+Stricter than the removed stability scan in three ways:
   * the output limiter is DISABLED (raw output), so a model cannot pass by relying on it;
   * a window fails if its raw peak exceeds --ceiling (default 1.0), not a multiple of the
     model's own median;
@@ -10,7 +10,7 @@ Stricter than scan_film_runaway.py in three ways:
 
 Every tier and every corner is scanned against every reference clip given. The preprocessing
 (sweep high-pass, per-device input level, corner selection) is the same as the release scanner's,
-imported from scan_film_runaway.py so the two cannot drift apart.
+imported from gate_common.py (the scan that held them was removed 2026-12-25).
 
 Usage:
   python strict_gate.py --nam PATH/model.param.nam --reference CLIP_A.wav [--reference CLIP_B.wav ...]
@@ -20,10 +20,6 @@ The work is split into (clip, tier, slice-of-corners) tasks and run across --wor
 (default: the CPU count, at most 16; 1 runs serially). Workers are separate processes, each loading its own copy
 of the model and single-threaded, so the speed-up is
 close to linear in workers. The verdict and the printed lines do not depend on the worker count.
-
---peaks-from FILE reuses the window peaks scan_film_runaway.py --peaks-out saved for the same model, clip, level and corners
-(the release runs both gates on the first clip), and computes only the clips and tiers that file does not cover. A file that
-does not match on any of those is ignored, with a note, and everything is computed.
 
 Exit status: 0 = PASS (every window of every tier, corner and clip is at or below the ceiling),
 1 = FAIL, 2 = cannot run (no trained grid, unreadable input).
@@ -39,9 +35,8 @@ import soundfile as sf
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from scan_film_runaway import (SR, load_all_submodels, device_sweep_floor, device_input_level,
-                               bundle_grid_corners, full_grid_corners, FALLBACK_SWEEP_FLOOR_HZ,
-                               peaks_fingerprint, load_peaks)
+from gate_common import (SR, load_all_submodels, device_sweep_floor, device_input_level,
+                         bundle_grid_corners, full_grid_corners, FALLBACK_SWEEP_FLOOR_HZ)
 import core_infer
 
 
@@ -55,13 +50,13 @@ def _batched(seq, n):
 
 
 def _preprocess(x, nam_path, sweep_floor):
-    """Same order as scan_film_runaway.main(): high-pass first, then scale to the device's level."""
+    """Same order as the removed stability scan: high-pass first, then scale to the device's level."""
     from scipy.signal import butter, sosfilt
     if sweep_floor is None:
         sweep_floor, _ = device_sweep_floor(nam_path)
         if not sweep_floor:
             sweep_floor = FALLBACK_SWEEP_FLOOR_HZ
-    if sweep_floor:  # 0 disables the high-pass, as in scan_film_runaway.py
+    if sweep_floor:  # 0 disables the high-pass, as in the removed stability scan
         x = sosfilt(butter(4, sweep_floor, "highpass", fs=SR, output="sos"), x).astype(np.float32)
     ref_peak = float(np.abs(x).max())
     level, src = device_input_level(nam_path)
@@ -141,27 +136,6 @@ def _summarise_matrix(mat, labels, ceiling):
     return worst, over
 
 
-def _reusable_peaks(path, nam, reference, x, floor, chunk_s, labels, n_tiers, engine, ceiling=None):
-    """Per-tier matrices from a --peaks-from file if it fits this clip exactly, else None (and why, on stdout)."""
-    try:
-        meta, saved_labels, mats = load_peaks(path)
-    except Exception as e:
-        print(f"  note: {path} cannot be read ({e}); computing")
-        return None
-    want = peaks_fingerprint(nam, reference, x, floor, chunk_s, labels, engine)
-    diff = [k for k, v in want.items() if meta.get(k) != v]
-    if diff or len(mats) != n_tiers or saved_labels != labels:
-        print(f"  note: {path} is for a different {', '.join(diff) or 'tier count or corner list'}; computing")
-        return None
-    if engine == "gpu" and ceiling is not None:
-        # the file's GPU windows below `confirmed_above` were never re-rendered on the core; a stricter ceiling here needs them confirmed
-        confirmed = meta.get("confirmed_above")
-        if confirmed is None or confirmed > core_infer.GPU_SCREEN_FRACTION * ceiling:
-            print(f"  note: {path} was confirmed on the core only above {confirmed if confirmed is not None else 'nothing'}, "
-                  f"not the {core_infer.GPU_SCREEN_FRACTION * ceiling:.3g} this ceiling needs; computing")
-            return None
-    return mats
-
 
 def _run_tasks(tasks, workers, init_args):
     """Results in task order. workers > 1 uses a pool of spawned processes; one worker or task runs here."""
@@ -196,9 +170,6 @@ def main():
                          "auto (default): the core when its binary is found, else PyTorch; the GPU first on a machine with 4 CPUs or fewer")
     ap.add_argument("--pnam-train", default=None, metavar="PATH", help="the pnam-train binary for --engine gpu (default: $PNAM_TRAIN, then PATH)")
     ap.add_argument("--render-parametric", default=None, metavar="PATH", help="the render_parametric binary for --engine core")
-    ap.add_argument("--peaks-from", default=None, metavar="FILE.npz",
-                    help="window peaks saved by scan_film_runaway.py --peaks-out; reused for a clip only when the model, clip, "
-                         "level, high-pass, window length and corner list all match (otherwise recomputed)")
     ap.add_argument("--workers", type=int, default=0,
                     help="worker processes (default 0: the CPU count, at most %d; 1: serial). Does not change the verdict"
                          % DEFAULT_MAX_WORKERS)
@@ -246,16 +217,7 @@ def main():
     engine, core_bin = core_infer.resolve_engine(args.engine, args.render_parametric, args.pnam_train)
     gpu_bin = core_infer.find_pnam_train(args.pnam_train) if engine == "gpu" else None
     print(f"inference engine: {engine}" + (f" ({gpu_bin}, confirmed on {core_bin or 'nothing'})" if gpu_bin else f" ({core_bin})" if core_bin else ""))
-    by_key, reused = {}, set()
-    if args.peaks_from:
-        for r, ref in enumerate(args.reference):
-            mats = _reusable_peaks(args.peaks_from, args.nam, ref, clips[r][0], clips[r][1], args.chunk_s, labels, len(submodels), engine, args.ceiling)
-            if mats is not None:
-                for t, mat in enumerate(mats):
-                    by_key[(r, t)] = [_summarise_matrix(mat, labels, args.ceiling)]
-                reused.add(Path(ref).name)
-    if reused:
-        print(f"reusing the saved window peaks for: {', '.join(sorted(reused))}")
+    by_key = {}
     if engine in ("core", "gpu"):
         for r in range(len(clips)):
             if all((r, t) in by_key for t in range(len(submodels))):

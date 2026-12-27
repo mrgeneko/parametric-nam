@@ -317,7 +317,7 @@ def worst_case_onset(backend, identity, cache_extra, knob_ranges, fixed, tmp,
     # Concurrency is a PRODUCT, not a sum: find_saturation_point already fans out its
     # amplitude points (workers=8 by default), so corner_workers x that must stay near the
     # core count or the machine thrashes -- the same workers x batch-size pathology
-    # scan_film_runaway.py's --batch-size help documents. Hence sweep workers are divided
+    # strict_gate.py's --batch-size help documents. Hence sweep workers are divided
     # down as corner_workers rises, keeping the product roughly constant.
     sweep_workers = max(1, 8 // max(1, corner_workers))
 
@@ -917,7 +917,7 @@ def build_parser():
                          "below 40 Hz, so its trained models had zero supervision for "
                          "sustained near-DC (<20 Hz) input and blew up 8x on a real capture "
                          "sweep's own infrasonic segment at a corner no amount of "
-                         "amplitude-only sizing would have caught (see scan_film_runaway.py). "
+                         "amplitude-only sizing would have caught (see strict_gate.py). "
                          "Sizing (--chirp-levels/--sweep-peak, both amplitude-only) is "
                          "unaffected by this -- confirmed empirically: rebuilding at "
                          "chirp-f0=15 changed output duration/peak/rms by rounding error "

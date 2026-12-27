@@ -14,7 +14,7 @@ def test_the_script_parses():
 def test_every_gate_note_that_is_assigned_is_written_into_the_manifest():
     text = SCRIPT.read_text()
     assigned = set(re.findall(r"^\s*([A-Z]+_NOTE)=", text, re.M)) - {"COMPOSITE_NOTE"}
-    assert {"STABILITY_NOTE", "STRICT_NOTE", "LEVEL_NOTE", "BURST_NOTE", "ENGINE_NOTE"} <= assigned
+    assert {"STRICT_NOTE", "LEVEL_NOTE", "BURST_NOTE", "ENGINE_NOTE"} <= assigned  # STABILITY_NOTE removed with the scan (2026-12-25)
     section = text[text.index("## Gate results"):]
     for name in assigned:
         assert f"${{{name}:-" in section, f"{name} is assigned but never written to MANIFEST.md"

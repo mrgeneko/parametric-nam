@@ -1,7 +1,7 @@
 """Run a parametric .nam through NeuralAmpModelerCore's `render_parametric` -- the product's own signal path (the fork's
 optimized kernels, the knob smoothing and the ~20 Hz DC blocker) -- and collect per-window output peaks.
 
-The release gates (scan_film_runaway.py, strict_gate.py) use this by default when the binary is found: nobody plays a guitar
+The release gates (strict_gate.py, level_gate.py, burst_probe.py) use this by default when the binary is found: nobody plays a guitar
 through PyTorch, so the core's output is the one that matters, and it is also faster per core (about 1.2x on the ThinkCentre).
 One render_parametric process runs per knob corner, a few at a time. The PyTorch path stays as the fallback for a machine
 without the binary.

@@ -54,10 +54,9 @@ Manual — investigate a specific concern, not a blanket gate.
 |---|---|---|
 | `per_combo_esr.py` | Which knob-grid regions fit well vs. poorly? | `compute_per_combo_esr()` is called automatically by `param_train.py` at the end of training. The standalone CLI re-runs it against an already-saved checkpoint later. |
 | `level_band_esr.py` | Is the model dropping distortion/detail as a note decays (headline ESR can't see this — it's energy-weighted, and a quiet tail is nearly all duration, none of the energy)? | Manual. Run when a model sounds wrong in a way the headline ESR doesn't reflect, or as a matter of course before shipping anything with a decay/sustain-sensitive circuit. |
-| `scan_film_runaway.py` | Does the model blow up 10s-100s of times normal peak at a narrow (knob-corner × transient) combination the training excitation under-covered? | Runs automatically as a post-training WARN step in `run_pipeline.py` **if `--film-reference` is set** (a clip distinct from the training excitation — a real recording or a synthesized capture sweep both work — not derivable from the training excitation itself, which is exactly the gap that let two published models ship with this bug unnoticed). Skipped with a note if unconfigured. Scans twice when the dataset's `config.json` gives the training peak (`input.peak`): at that peak, and at 1.5x it, since runaway also depends on input level (see `docs/known-issues.md`); otherwise once, at the level the scanner detects. Skip flag: `--skip-film-runaway-check`. |
+| `scan_film_runaway.py` (removed 2026-12-25) | Does the model blow up at a narrow knob-corner x transient combination? Now answered by `burst_probe.py` (hard-gated bursts at every trained corner) and `level_gate.py` (sine sweeps to 0 dBFS). | Not run. See [`release-criterion.md`](release-criterion.md). |
 
-This is also "the post-training check" referenced elsewhere as a fixed pair: `scan_film_runaway.py`
-plus `release_run.sh`'s own validation, before publishing anywhere.
+The post-training runaway check was the stability scan, removed 2026-12-25. `release_run.sh` now runs the strict, level and burst gates before publishing anywhere.
 
 ## Quick reference — symptom to tool
 
@@ -68,6 +67,6 @@ plus `release_run.sh`'s own validation, before publishing anywhere.
 | Model never learned saturation/breakup character | `check_input_headroom.py`, `check_transient_coverage.py` |
 | Random-sampled dataset feels sparse in some region | `coverage_report.py` |
 | Model sounds fine on sustained notes but wrong as they decay | `level_band_esr.py` |
-| Model spikes/blows up only at specific, rare knob settings | `scan_film_runaway.py` |
+| Model spikes/blows up only at specific, rare knob settings | `burst_probe.py`, `level_gate.py` (the stability scan was removed 2026-12-25) |
 | Model is good on average but bad in one part of the knob grid | `per_combo_esr.py` |
 | ngspice/livespice render is slow or won't converge | `measure_truncation.py`, `measure_ngspice_timestep.py`, [`docs/backends.md`](backends.md) |

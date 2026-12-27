@@ -78,6 +78,7 @@ def _dataset(tmp_path, n_npy, n_rows, claimed):
             w.writerow([row.get(h, "") for h in gen._params_header(knobs)])
     for i in range(n_npy):
         _touch_npy(tmp_path, i)
+        np.save(str(gen.sig_path(tmp_path, i)), np.full(4, float(i + 1), dtype=np.float32))   # distinct audio per row
     (tmp_path / "config.json").write_text(json.dumps({"combination_count": claimed}))
 
 
@@ -101,3 +102,15 @@ def test_a_small_edge_budget_gets_a_spread_of_corners_not_the_first_in_product_o
     assert len(corners) == 6
     # product order would give 0000, 0001, 0010, 0011, 0100, 0101: A never high, the first knob frozen low
     assert any(c["A"] == 1.0 for c in corners)
+
+
+def test_combine_refuses_identical_rows_and_deletes_nothing(tmp_path):
+    # two combinations with different knobs but bit-identical audio: the renders are wrong; combine must stop before writing or deleting
+    _dataset(tmp_path, n_npy=3, n_rows=3, claimed=3)
+    a = np.full(4, 0.25, dtype=np.float32)
+    np.save(str(gen.sig_path(tmp_path, 0)), a)
+    np.save(str(gen.sig_path(tmp_path, 2)), a)          # same audio as row 0
+    with pytest.raises(SystemExit, match="bit-identical"):
+        gen.combine(tmp_path)
+    assert gen.sig_path(tmp_path, 0).exists() and gen.sig_path(tmp_path, 2).exists()   # sources kept
+    assert not (tmp_path / "outputs.npy").exists()

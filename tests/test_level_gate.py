@@ -101,3 +101,19 @@ def test_knob_sets_are_the_raw_values_inside_the_trained_range(tmp_path):
     trained = [vals for label, vals in sets if label not in ("default knobs", "all min", "all max")]
     assert trained == [[0.1, 0.2], [0.55, 0.5], [1.0, 0.9]]
     assert min(min(v) for v in trained) >= 0.1
+
+
+def test_core_sweep_reads_the_steady_tail_at_every_level_and_knob(tmp_path):
+    # the stand-in renderer multiplies its input by 2 x knob, so a linear gain must show the level one-for-one
+    from test_strict_gate import FAKE
+    p = tmp_path / "render_parametric"
+    p.write_text(FAKE.format(py=sys.executable))
+    p.chmod(0o755)
+    levels_ = [-20.0, -10.0]
+    knobs = [[0.2], [0.5]]
+    out_db, peak = lg.sweep_core(str(p), tmp_path / "m.nam", None, knobs, levels_, workers=2)
+    assert out_db.shape == (2, 2) and peak.shape == (2, 2)
+    for k, kv in enumerate(knobs):
+        for li, lv in enumerate(levels_):
+            want = lg._rms_db(lg._tone(lv)[-lg.STEADY:]) + 20 * np.log10(2 * kv[0])
+            assert out_db[k, li] == pytest.approx(want, abs=0.05)

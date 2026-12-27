@@ -27,13 +27,13 @@ WARMUP = 48000    # first second skipped: the receptive field is 132 ms, this le
 def measure(nam_path, ref_path=DEFAULT_REF):
     import soundfile as sf
     import torch
-    import scan_film_runaway as sfr
+    import gate_common
     x, sr = sf.read(str(ref_path), dtype="float32")
     if x.ndim > 1:
         x = x[:, 0]
     if sr != 48000:
         raise SystemExit(f"{ref_path}: sample rate {sr} != 48000")
-    model, names, _ = sfr.load_all_submodels(str(nam_path))[-1]
+    model, names, _ = gate_common.load_all_submodels(str(nam_path))[-1]
     with torch.no_grad():
         y = model(torch.from_numpy(x)[None, None], torch.full((1, len(names)), 0.5))[0, 0].numpy()
     e = float((y[WARMUP:].astype(np.float64) ** 2).mean())

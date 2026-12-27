@@ -1,3 +1,5 @@
+> Note (2026-12-25): `scan_film_runaway.py` was removed. The engine work it describes now lives in the strict, level and burst gates and `gate_common.py`.
+
 # Plan: run the release gates' model inference on the GPU (Vulkan, MoltenVK, KosmicKrisp)
 
 Status: plan, nothing built. Written 2026-12-22; reviewed and corrected 2026-12-23 (memory, sample count, positive controls, DC blocker, tiers, units).

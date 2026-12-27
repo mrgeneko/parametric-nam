@@ -279,3 +279,65 @@ class TestParamLossWiring:
         for kind in ("esr", "mse"):
             loss = ParamLoss(kind=kind, mrstft_weight=0.1)(p, t)
             assert torch.isfinite(loss), kind
+
+
+class TestOvershootPenalty:
+    """The peak-overshoot term (--overshoot-weight). Off by default; when on it penalises only
+    output that exceeds the target's own envelope, and ignores energy."""
+
+    def _tgt(self):
+        t = torch.zeros(1, 1, 4800)
+        t[..., 1000:1100] = 0.5           # a 2 ms-scale burst at 0.5
+        return t
+
+    def test_zero_when_prediction_equals_target(self):
+        from param_train import overshoot_limit, overshoot_penalty
+        t = self._tgt()
+        lim = overshoot_limit(t, margin=1.2, floor=0.05)
+        assert overshoot_penalty(t, lim).item() == 0.0
+
+    def test_positive_only_where_prediction_exceeds_envelope(self):
+        from param_train import overshoot_limit, overshoot_penalty
+        t = self._tgt()
+        lim = overshoot_limit(t, margin=1.2, floor=0.05)
+        spiky = t.clone()
+        spiky[..., 3000] = 2.0            # a single 2 V spike where the target is silent
+        assert overshoot_penalty(spiky, lim).item() > 0.0
+
+    def test_quiet_spike_below_floor_still_penalised_only_above_floor(self):
+        from param_train import overshoot_limit, overshoot_penalty
+        t = torch.zeros(1, 1, 4800)       # silent target: limit is the floor
+        lim = overshoot_limit(t, margin=1.2, floor=0.05)
+        below = torch.full_like(t, 0.04)
+        above = torch.full_like(t, 0.10)
+        assert overshoot_penalty(below, lim).item() == 0.0
+        assert overshoot_penalty(above, lim).item() > 0.0
+
+    def test_limit_is_a_constant_no_gradient(self):
+        from param_train import overshoot_limit
+        lim = overshoot_limit(self._tgt(), margin=1.2, floor=0.05)
+        assert not lim.requires_grad
+
+    def test_default_weight_is_zero_so_existing_loss_is_unchanged(self):
+        t = self._tgt()
+        p = t + 0.01 * torch.randn_like(t)
+        base = ParamLoss(mrstft_weight=0.1)(p, t)
+        off = ParamLoss(mrstft_weight=0.1, overshoot_weight=0.0)(p, t)
+        assert torch.allclose(base, off)
+
+    def test_weight_adds_penalty_on_spiky_prediction(self):
+        t = self._tgt()
+        p = t.clone()
+        p[..., 3000] = 2.0
+        base = ParamLoss(mrstft_weight=0.1)(p, t)
+        on = ParamLoss(mrstft_weight=0.1, overshoot_weight=1.0)(p, t)
+        assert on.item() > base.item()
+
+    def test_precomputed_cache_matches_direct_path(self):
+        t = self._tgt()
+        p = t.clone()
+        p[..., 3000] = 2.0
+        crit = ParamLoss(mrstft_weight=0.1, overshoot_weight=1.0)
+        direct = crit(p, t)
+        cached = crit(p, t, cache=crit.precompute(t))
+        assert torch.allclose(direct, cached)

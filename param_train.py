@@ -157,7 +157,7 @@ def check_parametric_schema(par: dict, source: str = ".param.nam",
 
 def parametric_ctor_kwargs(par: dict) -> dict:
     """ParametricA2 constructor kwargs recoverable from an exported config["parametric"] block.
-    One place for every reader (nam_infer, ab_realtime_playback, scan_film_runaway) to rebuild a
+    One place for every reader (nam_infer, ab_realtime_playback, gate_common) to rebuild a
     model's STRUCTURE, so a new export feature cannot be added to some readers and forgotten in
     others -- the failure mode that left three readers rejecting or misbuilding the encoder
     models until 2026-11-04."""
@@ -1447,12 +1447,18 @@ class ParamLoss(nn.Module):
     disagreed about what mattered."""
 
     def __init__(self, mrstft_weight: float = 0.1, kind: str = "esr",
-                 pre_emph: float = 0.85, floor: float = 0.05):
+                 pre_emph: float = 0.85, floor: float = 0.05,
+                 overshoot_weight: float = 0.0, overshoot_margin: float = 1.2,
+                 overshoot_floor: float = 0.05):
         super().__init__()
         self.mrstft_weight = mrstft_weight
         self.kind = kind
         self.pre_emph = pre_emph
         self.floor = floor
+        self.overshoot_weight = overshoot_weight
+        self.overshoot_margin = overshoot_margin
+        self.overshoot_floor = overshoot_floor
+        self._ov_stats = self._new_ov_stats()
 
     def precompute(self, target: torch.Tensor) -> dict:
         """Target-side loss terms, computed ONCE per batch and shared across tiers.
@@ -1463,7 +1469,9 @@ class ParamLoss(nn.Module):
         target carries no autograd graph, so the cached tensors are plain constants
         and reusing them across sequential per-tier backward passes is safe."""
         return {"t_pre": pre_emphasis(target, self.pre_emph) if self.kind == "esr" else None,
-                "t_mags": _stft_mags(target)}
+                "t_mags": _stft_mags(target),
+                "t_limit": overshoot_limit(target, self.overshoot_margin, self.overshoot_floor)
+                           if self.overshoot_weight > 0 else None}
 
     def forward(self, pred: torch.Tensor, target: torch.Tensor,
                 cache: dict = None) -> torch.Tensor:
@@ -1476,7 +1484,75 @@ class ParamLoss(nn.Module):
         t_mags = cache["t_mags"] if cache is not None else _stft_mags(target)
         p_mags = _stft_mags(pred)
         mrstft = sum(F.l1_loss(pm, tm) for pm, tm in zip(p_mags, t_mags)) / len(p_mags)
-        return main + self.mrstft_weight * mrstft
+        loss = main + self.mrstft_weight * mrstft
+        if self.overshoot_weight > 0:
+            limit = cache["t_limit"] if cache is not None else \
+                overshoot_limit(target, self.overshoot_margin, self.overshoot_floor)
+            penalty = overshoot_penalty(pred, limit)
+            loss = loss + self.overshoot_weight * penalty
+            self._track_overshoot(pred, limit, penalty)
+        return loss
+
+    def _track_overshoot(self, pred, limit, penalty):
+        """Accumulate what the penalty is doing, for the per-epoch summary. Detached: no effect
+        on the gradient. Counts every call (each tier of each step), so the means are per call."""
+        with torch.no_grad():
+            excess = torch.relu(pred.abs() - limit)
+            s = self._ov_stats
+            s["calls"] += 1
+            s["penalty"] += float(penalty.detach())
+            s["samples"] += int(pred.numel())
+            s["over"] += int((excess > 0).sum())
+            s["max_excess"] = max(s["max_excess"], float(excess.max()))
+            s["max_pred"] = max(s["max_pred"], float(pred.detach().abs().max()))
+
+    def overshoot_summary(self) -> str:
+        """One line for the epoch log, then reset. Empty when the penalty is off."""
+        if self.overshoot_weight <= 0:
+            return ""
+        s = self._ov_stats
+        if s["calls"] == 0:
+            return "  overshoot: no calls this epoch"
+        line = (f"  overshoot: penalty mean {s['penalty'] / s['calls']:.4g} "
+                f"(x weight {self.overshoot_weight:g} = {self.overshoot_weight * s['penalty'] / s['calls']:.4g} of loss), "
+                f"samples over limit {100.0 * s['over'] / max(1, s['samples']):.4f}%, "
+                f"max excess {s['max_excess']:.4g} V, max |pred| {s['max_pred']:.4g} V")
+        self._ov_stats = self._new_ov_stats()
+        return line
+
+    @staticmethod
+    def _new_ov_stats():
+        return {"calls": 0, "penalty": 0.0, "samples": 0, "over": 0, "max_excess": 0.0, "max_pred": 0.0}
+
+
+# Envelope window for the overshoot term: 97 samples, about 2 ms at 48 kHz. The dataset is
+# refused unless it is 48 kHz, so the window is a fixed sample count.
+OVERSHOOT_ENV_SAMPLES = 97
+
+# Learning rate at the first epoch, for --overshoot-ramp. A one-element list so main() can set it.
+_ramp_lr0 = [None]
+
+
+def overshoot_limit(target: torch.Tensor, margin: float, floor: float) -> torch.Tensor:
+    """Per-sample ceiling for the prediction: `margin` x the target's own smoothed envelope,
+    never below `floor` (so near-silent target samples still allow a small output).
+
+    The envelope is a max over a short window, so a single target sample does not set it. The
+    result is a constant (no gradient): the target is fixed, and the limit is computed once per
+    batch and reused across tiers via precompute()."""
+    with torch.no_grad():
+        env = F.max_pool1d(target.abs(), kernel_size=OVERSHOOT_ENV_SAMPLES, stride=1,
+                           padding=OVERSHOOT_ENV_SAMPLES // 2)
+        return torch.clamp(margin * env, min=floor)
+
+
+def overshoot_penalty(pred: torch.Tensor, limit: torch.Tensor) -> torch.Tensor:
+    """Squared excess of |pred| above `limit`, averaged over samples.
+
+    This is not energy-weighted, so a short spike counts in full. It is zero wherever the prediction
+    stays within the envelope, so it does not change the ESR of crops that already match."""
+    excess = torch.relu(pred.abs() - limit)
+    return (excess ** 2).mean()
 
 
 def apply_no_miopen(device):
@@ -2622,6 +2698,22 @@ def main():
                          "zeroes). 0 disables the floor -- don't.")
     ap.add_argument("--mrstft-weight", type=float, default=0.1,
                     help="MRSTFT loss weight (default: %(default)s)")
+    ap.add_argument("--overshoot-weight", type=float, default=0.0,
+                    help="Weight of the peak-overshoot penalty: squared excess of |prediction| "
+                         "above --overshoot-margin x the target's own 2 ms envelope. Not energy-"
+                         "weighted, so it targets short spikes that ESR barely sees. 0 = off "
+                         "(default: %(default)s). Unscaled, its units are output-volts squared: "
+                         "calibrate the weight with an A/B run before use.")
+    ap.add_argument("--overshoot-ramp", action="store_true",
+                    help="Scale the penalty with the learning rate: effective weight = "
+                         "--overshoot-weight x (1 - lr / lr_at_first_epoch), so it starts near zero "
+                         "in high-rate epochs and reaches the full weight as the rate decays. "
+                         "Off by default (constant weight).")
+    ap.add_argument("--overshoot-margin", type=float, default=1.2,
+                    help="Allowed overshoot as a multiple of the target envelope (default: %(default)s)")
+    ap.add_argument("--overshoot-floor", type=float, default=0.05,
+                    help="Absolute floor on the overshoot limit, in output units, so near-silent "
+                         "target samples still allow a small output (default: %(default)s)")
     ap.add_argument("--device", default="auto",
                     help="Device: auto, cpu, cuda, mps (default: %(default)s)")
     ap.add_argument("--amp", choices=["off", "fp16", "bf16"], default="off",
@@ -2798,7 +2890,7 @@ def main():
                          "frozen tier's weights exactly what was loaded, unconditionally. "
                          "Motivated by a real case: one tier (not the other) developed "
                          "an out-of-distribution FiLM/LeakyReLU runaway (see "
-                         "scan_film_runaway.py) traced partly to JOINT grad clipping letting a "
+                         "the removed stability scan) traced partly to JOINT grad clipping letting a "
                          "wider tier's larger gradient norm set a narrower tier's effective "
                          "step size (see train_epoch's per-tier-clip docstring) -- freezing the "
                          "clean tier lets a --init-from fine-tune target only the broken one, "
@@ -3246,9 +3338,15 @@ def main():
         scheduler = restore_scheduler_on_resume(scheduler, optimizer, ckpt, open_ended, make_scheduler,
                                                 max_period=args.restart_max_period)
     criterion = ParamLoss(mrstft_weight=args.mrstft_weight, kind=args.loss,
-                          pre_emph=args.pre_emph, floor=args.esr_floor)
+                          pre_emph=args.pre_emph, floor=args.esr_floor,
+                          overshoot_weight=args.overshoot_weight,
+                          overshoot_margin=args.overshoot_margin,
+                          overshoot_floor=args.overshoot_floor)
     print(f"  Loss: {args.loss}" + (f" (pre-emph {args.pre_emph})" if args.loss == 'esr' else
           "  <-- ABSOLUTE error: loud combinations dominate the gradient"), file=sys.stderr)
+    if args.overshoot_weight > 0:
+        print(f"  Overshoot penalty: weight {args.overshoot_weight}, margin {args.overshoot_margin}, "
+              f"floor {args.overshoot_floor}", file=sys.stderr)
 
     amp_dtype = {"off": None, "fp16": torch.float16, "bf16": torch.bfloat16}[args.amp]
     scaler = None
@@ -3317,11 +3415,24 @@ def main():
         epoch += 1
         if not open_ended and epoch > args.epochs:
             break
+        if args.overshoot_ramp and args.overshoot_weight > 0:
+            # Learning-rate ramp: the penalty is off at the first epoch's learning rate and reaches
+            # the full --overshoot-weight as the rate decays toward zero. The gate in ParamLoss
+            # (weight > 0) turns the penalty off entirely while the ramp is at zero.
+            lr_now = optimizer.param_groups[0]["lr"]
+            if _ramp_lr0[0] is None:
+                _ramp_lr0[0] = lr_now
+            frac = max(0.0, min(1.0, 1.0 - lr_now / _ramp_lr0[0])) if _ramp_lr0[0] > 0 else 1.0
+            criterion.overshoot_weight = args.overshoot_weight * frac
+            print(f"  overshoot ramp: lr {lr_now:.3g} (start {_ramp_lr0[0]:.3g}) -> effective weight "
+                  f"{criterion.overshoot_weight:.4g}", file=sys.stderr, flush=True)
         train_loss = train_epoch(model, train_loader, optimizer, criterion, device,
                                  clip_norm=args.clip_norm,
                                  epoch=epoch, total_epochs=args.epochs, log_interval=10,
                                  amp_dtype=amp_dtype, scaler=scaler,
                                  per_tier_clip=args.per_tier_clip, guard_stats=guard_stats)
+        if args.overshoot_weight > 0:
+            print(criterion.overshoot_summary(), file=sys.stderr, flush=True)
         if guard_stats and guard_stats.get("skipped"):
             print(f"  [guard] epoch {epoch}: {guard_stats['skipped']} non-finite-gradient "
                   f"step(s) dropped so far", file=sys.stderr, flush=True)

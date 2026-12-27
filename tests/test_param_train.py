@@ -400,7 +400,7 @@ def test_explicit_cap_equal_to_restart_period_is_allowed():
 # ---------------------------------------------------------------------------
 # --freeze-tiers (train_epoch's per-tier frozen-loss guard)
 #
-# Motivated by a real case: scan_film_runaway.py's full-grid scan found a FiLM/
+# Motivated by a real case: the removed stability scan's full-grid run found a FiLM/
 # LeakyReLU runaway in the tweed-5f6-a-full-sag-ac w4 (lite) tier only -- w8
 # (full) was clean on the same grid/reference. A targeted fine-tune needs to
 # update lite without disturbing full, which requires excluding full's params

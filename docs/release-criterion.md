@@ -4,9 +4,20 @@ Status: adopted. Applies to every parametric (knob-conditioned) model before it 
 
 ## What a model must pass
 
-A model is releasable only if **both** of these pass.
+A model is releasable only if the strict, level and burst gates pass (sections 2, 3 and "Burst probe" below).
 
-### 1. Existing stability gate (release_run.sh step 5.5)
+### 1. Stability scan (step 5.5): DEPRECATED, advisory only
+
+Status (2026-12-25): deprecated and no longer a release criterion. It is to be removed from `release_run.sh` and the pipeline. Reason:
+its test is relative to each model's own median peak (flags above 8x the median and above 3 V), so it cannot tell a real transient
+from a runaway. It can flag a model with wide dynamic range without any fault. Its one documented flag (Mesa Boogie Dual Rectifier
+RED, lite/w4, 8.16x) did not reproduce on rescan (max 1.42 V, median 0.59), and the ACM comparison used to test it was not valid
+(the harness output scale did not match the trained models, even for the Klon model, which passes its gates). Neither the scan nor
+the burst probe compares the model with the circuit: both check the model's own output. The burst probe applies an absolute raw
+output ceiling (2.0) to gated bursts and held levels at the trained corners. It does not use the circuit as a reference, so it is
+a fixed-threshold check rather than a comparison against ground truth.
+
+The old description, kept for reference:
 
 - `scan_film_runaway.py` against `reference/film_runaway_reference.wav`, run with `--freq-probe 1`.
 - Passes only when the scan reports `all tiers clean`. A `total flagged window` or `EXTRAPOLATION` line fails it.
@@ -33,9 +44,7 @@ A model is releasable only if **both** of these pass.
   core any corner within 20% of the ceiling or non-finite, so a release verdict still rests on the core's numbers; `auto` chooses it only on a
   machine with 4 CPUs or fewer (docs/gpu-gate-inference-plan.md has the timings). The level gate has no confirm step: its GPU run is the result.
 - **Speed:** `strict_gate.py --workers N` runs corners in N processes (default: the CPU count, at most 16); the verdict does not
-  depend on N. `scan_film_runaway.py --peaks-out` saves every window's peak and `strict_gate.py --peaks-from` reuses them for the
-  clip both gates share, when the model, clip, level, high-pass, window length, corner list and engine all match (otherwise it says
-  why and recomputes). `release_run.sh` does this, so the first clip is computed once.
+  depend on N. (The saved-peaks reuse between the stability scan and `strict_gate.py --peaks-from` was removed 2026-12-25 with the scan.)
 
 ## Rules
 
@@ -96,3 +105,61 @@ highest loaded model: 50.7) and played about 40 dB too quiet. No metadata change
 - **`gate_config.py`.** A fleet transient step that collects no shards fails (it was recorded "skipped" and the gate wrote "pass"), stale
   shards of an earlier run are cleared before a dispatch, and the grid step's message says what its non-zero exit means: a failed
   measurement. `grid_adequacy.py` exits 0 for a cell over target by design (a cost, not a verdict); read its table.
+
+## Proposed gate set (2026-12-25, not yet in code)
+
+Proposal from the owner, recorded here before any code change. Scope of the code change is still to be confirmed.
+
+- **Stability scan (step 5.5):** removed from the release flow. Reason in section 1 above.
+- **Export gate (per-combination ESR worst versus 20x median):** optional, not a release criterion. It cannot separate a bad model
+  from a model whose knob boundaries have higher ESR, and no model has been rejected on it alone.
+- **Per-combination ESR:** diagnostic only. Useful for finding gaps in the training grid and for planning future runs. Not a reason to
+  reject a model on its own.
+- **Burst probe and level gate:** the release criterion for runaway. Both may be expanded or combined into one gate. Runaway is the main
+  concern, and it is more directly caught by gated bursts, held levels and level sweeps than by ESR.
+- **Strict gate:** unchanged for now.
+- **Future:** a comparison against the ACM circuit (ground truth), once the renderer's output scale is matched to the trainer's. Its
+  renders may overlap with the burst probe's signals; see the split draft in `~/work/tmp/burst_split/DRAFT.md`.
+
+## Output ceiling and margin (2026-12-25)
+
+- The strict gate fails any raw output above 1.0 V. The training targets are normalised by `combine()` so the loudest combination
+  peaks at `DEFAULT_OUTPUT_PEAK = 0.9` V (`gen_dataset_from_schx.py`). The ceiling is therefore 1.11 times the normalised training peak,
+  a margin of about 11%. This is an output-level rule, not a value derived from the circuit.
+- The gate's input scale is separate: the reference clip is scaled to the dataset's input peak (`dataset_config.json`, `input.peak`).
+  That is correct by construction for datasets built by the pipeline.
+- Checked on the local DS-1 and Klon datasets: the loudest training target is 0.900 V, with one sample at that value (no clipping).
+  Other combinations are lower, from about 0.3 V to 0.9 V.
+
+## Follow-up: overshoot against the training targets
+
+Measure how far each model's output exceeds its own training targets, at every trained corner, on the excitation. This needs no new
+renders, because `outputs.npy` already holds the targets. It applies to every training source:
+
+- **ACM-trained models:** the targets are circuit outputs.
+- **Recording-trained models:** the targets are the measured hardware audio.
+- **Static-NAM-trained models:** the targets are the source NAM files' outputs.
+
+Whatever the source, this gives the model's real overshoot against its training data, which is the figure the 11% margin should be
+checked against.
+
+## Circuit comparison (ACM ground truth) is ACM-only
+
+A direct comparison with the circuit (NAM output against ACM output on the same signal) is only possible when the training source is
+ACM. Recording-trained and static-NAM-trained models have no circuit to compare with. Any gate that uses the circuit as ground truth
+must be limited to ACM-trained models and must say so in its output.
+
+## Change log
+
+- 2026-12-25: the stability scan (step 5.5) was removed from `release_run.sh`, and the post-training scan was removed from
+  `run_pipeline.py`. `--skip-stability` still skips the strict, level and burst gates.
+  Later the same day: `scan_film_runaway.py` and its tests were deleted; the shared helpers it held moved to `gate_common.py`.
+  `strict_gate.py --peaks-from` was removed with the saved-peaks file. The runaway-scan options `--skip-film-runaway-check`
+  and `--film-reference` are refused as removed (`pipeline_config.py`). `train_report.py` and `record_run.py` no longer read the
+  scan's output. The `runaway_flagged` ledger column stays for older rows and is no longer written.
+  Still open: the export gate and per-combination ESR are reported but not yet made optional.
+- 2026-12-25: the level gate (`level_gate.py`) has a core path, `--engine core` (render_parametric, one process per knob setting
+  and level, the same lead-in as the other core gates). `--engine auto` now chooses the core when its binary is found, as the strict
+  and burst gates do, so a release on a machine with the core runs the level gate on it. On the Dumble weight-1 model the core and
+  PyTorch paths agree (dynamic range 26.2 dB, worst expansion 1.1 dB, worst peak 0.372). `render_parametric` was rebuilt on the Studio
+  from NeuralAmpModelerCore 5c9399a (schema 3 support) and the strict, level and burst gates pass on that build.
