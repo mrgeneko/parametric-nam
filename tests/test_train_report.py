@@ -117,3 +117,21 @@ def test_a_torch_trainer_log_without_export_gate_lines_is_not_held():
     r = train_report.parse_log("[1/1] val ESR 0.01\nTraining finished\n")
     assert train_report.verdict(r, expect_gate=True)[0] == "HOLD"
     assert train_report.verdict(r, expect_gate=False)[0] == "OK"
+
+
+def test_per_combo_breaks_esr_down_by_knob_value(tmp_path):
+    """A grid knob gets one group per setting, with every other knob pooled."""
+    f = tmp_path / "per_combo_esr_w8.csv"
+    f.write_text("Dist,Tone,esr\n0,0,0.01\n0,1,0.03\n1,0,0.10\n1,1,0.50\n")
+    pc = train_report.per_combo(f)
+    assert pc["by_knob"]["Dist"] == [("0", 2, pytest.approx(0.02), 0.03), ("1", 2, pytest.approx(0.30), 0.50)]
+    assert [g[0] for g in pc["by_knob"]["Tone"]] == ["0", "1"]
+
+
+def test_per_combo_bins_a_randomly_sampled_knob(tmp_path):
+    """Too many distinct values to list: five equal ranges, every row counted once, the top value in the last."""
+    f = tmp_path / "per_combo_esr_w8.csv"
+    f.write_text("Gain,esr\n" + "".join(f"{i / 100},{i}\n" for i in range(101)))
+    groups = train_report.per_combo(f)["by_knob"]["Gain"]
+    assert [g[0] for g in groups] == ["0.00-0.20", "0.20-0.40", "0.40-0.60", "0.60-0.80", "0.80-1.00"]
+    assert sum(g[1] for g in groups) == 101 and groups[-1][3] == 100

@@ -836,8 +836,9 @@ def build_parser():
     ap.add_argument("--input-level-dbu", type=float, default=None,
                     help="override the exported input_level_dbu (default: derived from the schematic's "
                          "V0dBFS; see input_level.py)")
-    ap.add_argument("--sweep-file", required=True,
-                     help="clip passed through to build_excitation.py --sweep-file -- it "
+    ap.add_argument("--sweep-file", default=None,
+                     help="default: synthesized playing-style material (make_playing_source.py), written beside --output. "
+                          "Otherwise the clip passed through to build_excitation.py --sweep-file -- it "
                           "becomes the crest-bearing segment placed at --sweep-peak. Commonly "
                           "TONE3000's standard capture sweep, which is SYNTHESIZED (sweep + "
                           "noise-staircase + blips), not a real-playing recording; a real "
@@ -881,8 +882,10 @@ def build_parser():
                           "Recorded in the recipe, and read by check_transient_coverage.py, which then does not require "
                           "those corners to be reached. Pick it from the loudest signal a player can realistically "
                           "deliver (a hot pickup peaks around 1-2 V). Default: none (size from the worst onset)")
-    ap.add_argument("--sweep-peak-frac", type=float, default=1.3,
-                     help="fraction of worst-case onset used for --sweep-peak. Never go BELOW "
+    ap.add_argument("--sweep-peak-frac", type=float, default=None,
+                     help="default: the source clip is placed at the top chirp level (the input ceiling), so the material "
+                          "covers the whole input range; with --no-input-ceiling, 1.3. A number instead sizes --sweep-peak "
+                          "as this fraction of worst-case onset (the rule before 2026-12-28: 1.3). Never go BELOW "
                           "1.0: check_transient_coverage.py's own default "
                           "margin requires transient_peak >= onset AT THE WORST CORNER, and the "
                           "worst corner's own onset IS worst-case onset by definition -- any "
@@ -1025,6 +1028,16 @@ def main():
     elif not args.output:
         ap.error("--output is required (or pass --workspace to place it for you)")
 
+    if not args.sweep_file:
+        import make_playing_source
+        import soundfile as sf
+        out = Path(args.output).expanduser()
+        source = out.with_name(out.stem + ".playing_source.wav")
+        source.parent.mkdir(parents=True, exist_ok=True)
+        sf.write(str(source), make_playing_source.synthesize(), make_playing_source.SR, subtype="FLOAT")
+        args.sweep_file = str(source)
+        print(f"no --sweep-file: synthesized playing-style source -> {source}")
+
     (backend, identity, cache_extra, knob_ranges, fixed, sweep_lead_silence_s, label,
      _capture) = _setup(args)
 
@@ -1153,7 +1166,10 @@ def main():
             f"scan to the ceiling, so the model would never have seen input that loud. Use --margin auto (the default), a larger "
             f"--margin (about {args.input_ceiling_v / worst:.4g} reaches the ceiling), or --allow-low-top if this is intended.")
     chirp_levels = chirp_ladder(chirp_max, worst)
-    sweep_peak = round(worst * args.sweep_peak_frac * ceiling_scale, 4)
+    if args.sweep_peak_frac is None and args.input_ceiling_v is not None:
+        sweep_peak = round(chirp_max, 4)
+    else:
+        sweep_peak = round(worst * (args.sweep_peak_frac or 1.3) * ceiling_scale, 4)
     # NOTE the default frac is 1.02, not 1.0 -- see --sweep-peak-frac's help for why sizing
     # EXACTLY at the measured worst is too tight to survive a re-measurement.
     print(f"derived: chirp_levels={chirp_levels}  sweep_peak={sweep_peak}  "

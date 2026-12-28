@@ -1031,6 +1031,9 @@ def build_train_cmd(args, dataset_dir, epochs, steps_per_epoch_arg):
     if getattr(args, "stale_epochs", None) is not None:
         train_cmd += ["--stale-epochs", args.stale_epochs]
     if args.widths:              train_cmd += ["--widths", args.widths]
+    # Only when asked for, so a pnam-train built before these options still runs the default recipe.
+    if getattr(args, "optimizer", None):                train_cmd += ["--optimizer", args.optimizer]
+    if getattr(args, "weight_decay", None) is not None: train_cmd += ["--weight-decay", args.weight_decay]
     if not args.mmap:             train_cmd.append("--no-mmap")
     if args.resume:              train_cmd += ["--resume", args.resume]
     # ALWAYS forward --amp explicitly. The old `if args.amp != "off"` guard assumed
@@ -1323,6 +1326,9 @@ def build_parser():
                         "restarts schedule for --trainer cpu.")
     g.add_argument("--batch-size",     type=int,   default=16)
     g.add_argument("--lr",             type=float, default=3e-4)
+    g.add_argument("--optimizer",      choices=["adamw", "adam"], default=None,
+                   help="Trainer's optimizer (default: its own, AdamW). adam adds the weight decay to the gradient.")
+    g.add_argument("--weight-decay",   type=float, default=None, help="Trainer's weight decay (default: its own, 1e-5)")
     g.add_argument("--crop-len",       type=int,   default=44100)
     g.add_argument("--widths",         type=str,   default=None,
                    help="Slimmable channel widths, e.g. '3,4,8' (default 4,8)")

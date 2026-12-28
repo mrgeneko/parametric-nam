@@ -2848,6 +2848,10 @@ def main():
                          "slow for large grids (e.g. a 1,944-combination config).")
     ap.add_argument("--checkpoint-dir", type=Path, default=None,
                     help="Directory to save epoch checkpoints and metrics CSV")
+    ap.add_argument("--optimizer", choices=("adamw", "adam"), default="adamw",
+                    help="adamw (default) applies weight decay apart from the gradient; adam adds it to the gradient "
+                         "as an L2 penalty, which its per-weight scaling then changes. Both take --weight-decay")
+    ap.add_argument("--weight-decay", type=float, default=1e-5, help="optimizer weight decay (default: %(default)g)")
     ap.add_argument("--cycle-checkpoints", action="store_true", default=True,
                     help="Save a full resumable checkpoint (cycle_<epoch>.pt) at the end of "
                          "every SGDR cycle, in addition to latest.pt/best*.pt (which get "
@@ -3236,7 +3240,7 @@ def main():
     groups = [{"params": other_params, "lr": args.lr}]
     if film_params:   # empty for a non-parametric (0-knob) static capture
         groups.append({"params": film_params, "lr": args.lr * args.film_lr_mult})
-    optimizer = torch.optim.AdamW(groups, weight_decay=1e-5)
+    optimizer = {"adamw": torch.optim.AdamW, "adam": torch.optim.Adam}[args.optimizer](groups, weight_decay=args.weight_decay)
     print(f"FiLM fix: {len(film_params)} FiLM tensors at {args.film_lr_mult}× LR "
           f"({args.lr * args.film_lr_mult:.1e}), non-zero init (std 0.1)", file=sys.stderr)
 

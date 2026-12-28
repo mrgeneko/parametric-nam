@@ -108,7 +108,7 @@ class TestMainSweepPeakVsCheckTransientCoverage:
         (tmp_path / f"{name}.py").write_text(
             "KNOB_NAMES = ['Gain']\ndef build_deck(**kw): return ''\n")
 
-    def _run_main_and_capture_cmd(self, tmp_path, monkeypatch, worst_onset, extra_argv=()):
+    def _run_main_and_capture_cmd(self, tmp_path, monkeypatch, worst_onset, extra_argv=(), sweep_file="clip.wav"):
         self._write_pedal_module(tmp_path)
         monkeypatch.setattr("prepare_excitation.worst_case_onset",
                             lambda *a, **kw: (worst_onset, [{"corner": "worst", "onset_v": worst_onset}]))
@@ -121,7 +121,7 @@ class TestMainSweepPeakVsCheckTransientCoverage:
 
         argv = ["prepare_excitation.py", "--backend", "ngspice-deck",
                 "--pedal-dir", str(tmp_path), "--module", "gen_fake_ngspice",
-                "--range", "Gain=0.0,1.0", "--sweep-file", "clip.wav",
+                "--range", "Gain=0.0,1.0", *(["--sweep-file", sweep_file] if sweep_file else []),
                 "--output", str(tmp_path / "out.wav"), *extra_argv]
         monkeypatch.setattr(sys, "argv", argv)
         main()
@@ -147,20 +147,31 @@ class TestMainSweepPeakVsCheckTransientCoverage:
         # worst onset 9.678 V, margin 2.0, sweep frac 1.3: chirps top out at 19.356 V, sweep peak 12.581 V.
         # A 4 V ceiling scales both by 4 / 19.356, so the chirps end at 4 V and the sweep keeps its proportion.
         cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=9.678,
-                                             extra_argv=["--input-ceiling-v", "4"])
+                                             extra_argv=["--input-ceiling-v", "4", "--sweep-peak-frac", "1.3"])
         assert max(self._chirps_from_cmd(cmd)) == pytest.approx(4.0, abs=1e-3)
         assert self._sweep_peak_from_cmd(cmd) == pytest.approx(2.6, abs=1e-2)
 
+    def test_the_source_clip_is_placed_at_the_input_peak_by_default(self, tmp_path, monkeypatch):
+        # a low-onset circuit: 1.3x the onset would leave the material far below the 3 V the model has to cover
+        cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=0.35)
+        assert self._sweep_peak_from_cmd(cmd) == pytest.approx(3.0, abs=1e-3)
+        assert self._sweep_peak_from_cmd(cmd) == pytest.approx(max(self._chirps_from_cmd(cmd)), abs=1e-3)
+
+    def test_with_no_source_clip_a_playing_style_one_is_synthesized(self, tmp_path, monkeypatch):
+        cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=0.35, sweep_file=None)
+        source = Path(cmd[cmd.index("--sweep-file") + 1])
+        assert source == tmp_path / "out.playing_source.wav" and source.stat().st_size > 1_000_000
+
     def test_auto_margin_lifts_a_high_gain_circuit_to_the_ceiling(self, tmp_path, monkeypatch):
         # onset 0.35 V: the old fixed 2.0x gave 0.7 V; auto reaches the 3 V ceiling, sweep stays 1.3x the onset
-        cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=0.35)
+        cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=0.35, extra_argv=["--sweep-peak-frac", "1.3"])
         chirps = self._chirps_from_cmd(cmd)
         assert max(chirps) == pytest.approx(3.0, abs=1e-3)
         assert chirps == pytest.approx([0.75, 1.5, 2.25, 3.0], abs=1e-3)   # ratio 8.6 <= 10: still the linear ladder
         assert self._sweep_peak_from_cmd(cmd) == pytest.approx(0.455, abs=1e-3)
 
     def test_auto_margin_does_not_change_a_circuit_that_needs_more_than_the_ceiling(self, tmp_path, monkeypatch):
-        cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=2.3416)
+        cmd = self._run_main_and_capture_cmd(tmp_path, monkeypatch, worst_onset=2.3416, extra_argv=["--sweep-peak-frac", "1.3"])
         assert max(self._chirps_from_cmd(cmd)) == pytest.approx(3.0, abs=1e-3)
         assert self._sweep_peak_from_cmd(cmd) == pytest.approx(2.3416 * 1.3 * 3.0 / (2 * 2.3416), abs=1e-2)
 

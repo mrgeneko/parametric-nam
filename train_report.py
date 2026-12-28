@@ -113,6 +113,29 @@ def verdict(r, expect_gate=True):
     return "OK", []
 
 
+def by_knob(rows, knobs, max_values=11, bins=5):
+    """ESR grouped by one knob at a time, all other knobs pooled: which end of which knob is weak.
+
+    A knob with up to max_values distinct settings (a grid) gets one group per setting; more than that (random
+    sampling) is cut into `bins` equal-width ranges. Returns {knob: [(label, count, median, max), ...]} in knob order.
+    """
+    out = {}
+    for k in knobs:
+        xs = [round(float(x[k]), 4) for x in rows]
+        distinct = sorted(set(xs))
+        if len(distinct) <= max_values:
+            keys, labels = xs, {v: f"{v:g}" for v in distinct}
+        else:
+            lo, width = distinct[0], (distinct[-1] - distinct[0]) / bins
+            keys = [min(bins - 1, int((v - lo) / width)) for v in xs]
+            labels = {i: f"{lo + i * width:.2f}-{lo + (i + 1) * width:.2f}" for i in range(bins)}
+        groups = {}
+        for key, x in zip(keys, rows):
+            groups.setdefault(key, []).append(float(x["esr"]))
+        out[k] = [(labels[g], len(v), statistics.median(v), max(v)) for g, v in sorted(groups.items())]
+    return out
+
+
 def per_combo(csv_path, top=8):
     """Median / p90 / max and the worst settings (grouped by the knob values) from a per_combo_esr_*.csv."""
     rows = list(csv.DictReader(open(csv_path)))
@@ -125,7 +148,7 @@ def per_combo(csv_path, top=8):
     for x in rows:
         groups.setdefault(tuple(round(float(x[k]), 2) for k in knobs), []).append(float(x["esr"]))
     worst = sorted(groups.items(), key=lambda kv: -max(kv[1]))[:top]
-    return {"n": len(rows), "knobs": knobs, "median": statistics.median(vals), "p90": pct(0.9), "p99": pct(0.99), "max": vals[-1],
+    return {"n": len(rows), "knobs": knobs, "median": statistics.median(vals), "p90": pct(0.9), "p99": pct(0.99), "max": vals[-1], "by_knob": by_knob(rows, knobs),
             "worst": [(dict(zip(knobs, k)), len(v), max(v)) for k, v in worst]}
 
 
@@ -176,6 +199,11 @@ def format_report(r, per_combo_by_file=None, expect_gate=True):
                    f"p99 {pc['p99']:.4g}, max {pc['max']:.4g}")
         for k, n, mx in pc["worst"]:
             out.append(f"      {mx:.4g}  x{n}  " + " ".join(f"{a}={b:g}" for a, b in k.items()))
+        out.append("    by knob value, other knobs pooled (value: median / max, rows):")
+        for knob, groups in pc["by_knob"].items():
+            out.append(f"      {knob}")
+            for label, n, med, mx in groups:
+                out.append(f"        {label:>11}: {med:.4g} / {mx:.4g}  x{n}")
     if r["not_changing"]:
         out.append("")
         out.append("Parameter sensitivity: output does not change with " + ", ".join(r["not_changing"]))

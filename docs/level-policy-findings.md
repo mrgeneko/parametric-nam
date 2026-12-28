@@ -5,7 +5,7 @@ being tested on DS-1; the JCM900 measurement is a single-model check.
 
 ## Recommended training configuration (2026-12-27)
 
-**Not yet the tools' default.** Measured mostly on one pedal (Boss DS-1), one seed per model unless said otherwise.
+**The excitation settings (items 1 and 2) are `prepare_excitation.py`'s defaults since 2026-12-28; the rest are not defaults.** Measured mostly on one pedal (Boss DS-1), one seed per model unless said otherwise.
 A second pedal (TS-9, below) showed no gain from them, so do not treat them as general yet.
 
 ### What to do, in order of effect
@@ -26,9 +26,15 @@ A second pedal (TS-9, below) showed no gain from them, so do not treat them as g
 | Knob settings | 2 knobs: 45-point grid (9 drive x 5 tone). 4 knobs: 500 random settings | denser Tone lowered ESR 7-13% on the old excitation; 500 random not compared with anything |
 | Widths | 8. Add 4 only if it passes the gates on its own (see "Gates and published models") | DS-1A |
 | Schedule | 3000 epochs x 27 steps, batch 32, crop 24000, lr 3e-4; train more than one seed if a gate fails | every DS-1 comparison |
+| Optimizer | AdamW 1e-5 is still the default. Adam is the leading candidate: see "Optimizer and weight decay" | one pedal, one amp |
+| Steps, width 4 | Train each width on its own and merge if the joint model's narrow width fails | DS-1A |
 | Before release | strict, level and burst gates on every width, and output peak against the circuit above the training peak | the gates do not compare with the circuit |
 
-The playing-style generator used here is `make_playing_mix.py` (seed 1). It is not in this repository yet.
+The runs here used `make_playing_mix.py` (seed 1), which is not in this repository. **Since 2026-12-28 both excitation
+choices are the defaults of `prepare_excitation.py`:** the source clip is placed at the top chirp level (the input peak),
+and without `--sweep-file` it synthesizes playing-style material (`make_playing_source.py`), with the per-second loudness
+and crest of `examples/synthetic-sweep.wav`. That generator reproduces the "playing-style material, synthetic sweep's
+level mix" clip of the ablations. `--sweep-peak-frac 1.3` gives the earlier source level.
 
 ### The playing-style file against the built synthetic sweep
 
@@ -61,9 +67,13 @@ crest 14.9 dB (T3K 14.8, synthetic sweep 16.0); spectral centre 456 Hz (331, 223
 | Playing-style file with additions, source at 3 V | 0.039 | 0.059 | 0.093 |
 | Synthetic sweep material, reference level mix, raw, 3 V | 0.034 | 0.078 | 0.342 |
 | Playing-style file with additions, source at 0.46 V | 0.073 | 0.181 | 0.258 |
-
 | Synthetic sweep with additions, source at 3 V | 0.086 | 0.136 | 0.200 |
 | Synthetic sweep with additions, source at 0.46 V (two seeds) | 0.099-0.132 | 0.189-0.194 | 0.242-0.244 |
+
+Three seeds each of the two "with additions, source at 3 V" rows (2026-12-28, ESR at 1 / 3 / 6 V): playing-style
+0.039 / 0.059 / 0.093, 0.030 / 0.051 / 0.081 and 0.025 / 0.048 / 0.076; synthetic sweep 0.086 / 0.136 / 0.200,
+0.081 / 0.115 / 0.145 and 0.070 / 0.110 / 0.150. The two ranges do not overlap at any level, so the gain from
+playing-style material here is not a seed effect. The table above shows the first seed.
 
 At 3 V input, comparing like with like: raising the source from 0.46 V to 3 V gained 1.4x with the synthetic sweep
 (0.19 to 0.136) and 3x with playing-style material (0.181 to 0.059); playing-style material gained about 2x over the
@@ -128,7 +138,7 @@ ESR against an `acm` render, unseen settings: July published 0.011-0.013, `acm` 
 September published 0.034, repeat 0.024 (0.17 V). The reference favours the repeats. Schedules could not be matched
 exactly.
 
-### Amp: Twin Reverb (500 settings, width 8; partial, 2026-12-27)
+### Amp: Twin Reverb (500 settings, width 8; 2026-12-28)
 
 Mean ESR on `playing_v2.wav` against circuit renders, settings not trained on:
 
@@ -142,7 +152,15 @@ At 3 V and 6 V input: build at 10 V 0.099 / 0.108, at 3 V 0.105 / 0.122, playing
 the 3 V build gave 0.071, 0.082, 0.101, 0.113 (0.5 to 6 V), within 8% of the first, so the playing-style gain (about
 2x at low level) is well outside the seed spread of the baseline. The playing-style model has one seed.
 
-The raw-file model has not been through the burst probe. The circuit copy used (speaker voice-coil inductance removed)
+With held levels and gated bursts added (both at 3 V, one seed each):
+
+| Trained on | 0.5 V | 1 V | 3 V | 6 V |
+|---|---|---|---|---|
+| Synthetic sweep with additions | 0.065 | 0.067 | 0.080 | 0.093 |
+| Playing-style with additions | 0.039 | 0.045 | 0.064 | 0.084 |
+
+Unlike the DS-1, the additions cost the playing-style model almost nothing here and improved the synthetic sweep.
+Playing-style material stays ahead (1.7x at 0.5 V, 1.25x at 3 V). No Twin model has been through the gates. The circuit copy used (speaker voice-coil inductance removed)
 had not been re-settled or re-tuned, so all three datasets were rendered with default solver settings from a cold start.
 
 ### Gates and published models
@@ -162,6 +180,77 @@ Three more seeds (2026-12-28) passed all three gates at both widths. They differ
 gates do not look: worst model/circuit peak ratio at 10 V was 1.2x / 1.6x (seed 2, width 8 / width 4), 1.1x / 32x
 (seed 3) and 3.5x / 1.7x (seed 4). Runaway on this pedal varies with the seed. Seed 2 was published as
 `pedals/boss-ds-1a` (mean ESR at 3 V: 0.058 / 0.141); seed 3 was more accurate (0.044 / 0.102).
+
+### DS-1A at 46 steps, widths trained separately
+
+Raising the schedule from 27 to 46 steps per epoch and training width 8 alone: four seeds pass all gates, ESR against
+the circuit at 3 V 0.035 to 0.048, peak at 10 V 1.1x to 2.1x. Width 4 alone (AdamW) passes all gates on four seeds but
+reaches 5x to 59x at 10 V; with Adam at the same decay it stays at 1.3x to 2.3x (below). The published DS-1A
+(`2026-12-28_776bbadf-d`) is width 8 seed 3 (AdamW) merged with width 4 seed 3 (Adam): ESR at 1 / 3 / 6 V 0.022 / 0.035 /
+0.073 (width 8) and 0.044 / 0.074 / 0.122 (width 4). Each merged width renders identically to its source model.
+
+## Optimizer and weight decay (2026-12-28)
+
+Prompted by a public forum report that a few more epochs with Adam instead of AdamW, at the same weight decay, removed
+output bursts from one parametric model. Adam adds the decay to the gradient, where it is rescaled with it, so weights
+the data barely touches are pulled much harder than under AdamW. AdamW at 1e-5 over our schedules shrinks weights by
+about 0.01%: effectively none.
+
+`param_train.py` and `pnam-train` now take `--optimizer adamw|adam` and `--weight-decay` (defaults unchanged), and
+`run_pipeline.py` passes them through.
+
+### DS-1A, width 4, trained from scratch (four seeds; only the optimizer differs, decay 1e-5)
+
+Peak of the model against the circuit at a 10 V input (trained to 3 V), and ESR against the circuit at 3 V:
+
+| Seed | 10 V peak: AdamW | Adam | ESR at 3 V: AdamW | Adam |
+|---|---|---|---|---|
+| 1 | 28x | 1.6x | 0.100 | 0.126 |
+| 2 | 58.7x | 1.7x | 0.112 | 0.104 |
+| 3 | 31.9x | 1.3x | 0.103 | 0.074 |
+| 4 | 5.3x | 2.3x | 0.092 | 0.088 |
+
+Adam removes most of the overshoot above the trained level on all four seeds, at the same average accuracy. Three Adam
+seeds pass the strict, level and burst gates; seed 2 misses the strict gate marginally (peak 1.003).
+
+### Fine-tunes of a published high-gain amp whose narrow width bursts ("amp A")
+
+200 epochs from the published model. Worst burst peak (limit 2.0) at the trained input level and at 1.25 times it:
+
+| Recipe | ESR, width 4 / 8 | Trained level | 1.25x | Gates |
+|---|---|---|---|---|
+| Original model | 0.031 / 0.011 | 136 | - | burst fails |
+| AdamW 1e-5, lr 5e-4 | 0.029 / 0.011 | 101 | 162 | burst fails |
+| Adam 1e-5, lr 5e-4 | 0.029 / 0.011 | 16 | 32 | burst fails |
+| **Adam 1e-4, lr 5e-4** | 0.032 / 0.012 | **1.03** | **1.14** | strict, level, burst pass |
+| Adam 1e-3, lr 5e-4 | 0.051 / 0.025 | 1.24 | 1.33 | strict, burst pass |
+| AdamW 0.3, lr 3e-5 | 0.033 / 0.011 | 59 | - | burst fails |
+| AdamW 1, lr 3e-5 | 0.045 / 0.015 | 9.5 | - | burst fails |
+| AdamW 1, slower schedule, epoch 200 | 0.060 / 0.025 | 1.14 | 3.7 | strict, burst pass |
+| the above, then 200 epochs at AdamW 1e-5 | 0.042 / 0.015 | 1.07 | 2.24 | strict, level, burst pass |
+| AdamW 0.5, slower schedule, epoch 200 | 0.040 / 0.014 | 11.2 | 30 | burst fails |
+
+- Adam needed both a high enough learning rate (at 3e-5 it did little) and more decay than our default.
+- With AdamW, only very heavy decay removed the bursts, at a large accuracy cost. Turning the decay back down
+  afterwards recovered much of the accuracy and the bursts did not return.
+- Training the decay-1 run longer brought small strict-gate failures (peaks 1.01 to 1.33) from epoch 400.
+- One seed per recipe.
+
+The same Adam recipe (1e-4, lr 5e-4, 200 epochs) on two more amps that fail the strict gate:
+
+| Amp | Strict gate, worst peak (limit 1.0) | Burst probe | ESR, width 4 / 8 |
+|---|---|---|---|
+| B original | 1.48 | fails (2.02) | 0.041 / 0.033 |
+| B after | 1.21, still fails | passes, nothing above 1.17 at 1.25x | 0.033 / 0.029 |
+| C original | 1.20 | passes | 0.046 / 0.018 |
+| C after | width 4 1.49, worse; width 8 passes (0.90) | passes | 0.049 / 0.021 |
+
+The level gate fails on amp C both before and after. So the recipe carries over for bursts, not for the strict gate.
+
+### Per-knob ESR
+
+`train_report.py` now prints ESR for each value of each knob. On the DS-1A it shows the error concentrated at maximum
+distortion (width 8 median 0.041 there, about 0.012 to 0.014 up to 0.7).
 
 ## 1. The question
 

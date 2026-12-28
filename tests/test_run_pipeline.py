@@ -124,6 +124,14 @@ def test_build_train_cmd_includes_optional_flags_when_set():
     assert cmd[cmd.index("--lora-rank") + 1] == "4"
 
 
+def test_build_train_cmd_forwards_optimizer_and_weight_decay_only_when_asked():
+    plain = rp.build_train_cmd(_base_args(), Path("/tmp/ds"), epochs=100, steps_per_epoch_arg=1)
+    assert "--optimizer" not in plain and "--weight-decay" not in plain
+    cmd = rp.build_train_cmd(_base_args(optimizer="adam", weight_decay=0.0), Path("/tmp/ds"), epochs=100, steps_per_epoch_arg=1)
+    assert cmd[cmd.index("--optimizer") + 1] == "adam"
+    assert cmd[cmd.index("--weight-decay") + 1] == 0.0   # zero is a real value, not "unset"
+
+
 def test_build_train_cmd_uses_the_passed_epochs_and_steps_not_args_own():
     # epochs is DERIVED and passed in separately, and steps-per-epoch is forwarded so
     # param_train.py can derive repeats itself -- both must win over anything of the same name
