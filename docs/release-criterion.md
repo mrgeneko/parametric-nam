@@ -6,6 +6,10 @@ Status: adopted. Applies to every parametric (knob-conditioned) model before it 
 
 A model is releasable only if the strict, level and burst gates pass (sections 2, 3 and "Burst probe" below).
 
+**Tier sizes (2026-12-27).** Until this date the core-engine gates rendered every tier of a multi-width model as the
+widest one, so a narrower tier that "passed" on the core was not tested. Re-run the gates for any such bundle. See
+[level-policy-findings.md](level-policy-findings.md), "Gates and published models".
+
 ### 1. Stability scan (step 5.5): DEPRECATED, advisory only
 
 Status (2026-12-25): deprecated and no longer a release criterion. It is to be removed from `release_run.sh` and the pipeline. Reason:

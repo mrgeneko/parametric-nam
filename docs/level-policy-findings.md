@@ -3,6 +3,166 @@
 Status: working notes. Nothing here is a released rule yet. The level policy is still
 being tested on DS-1; the JCM900 measurement is a single-model check.
 
+## Recommended training configuration (2026-12-27)
+
+**Not yet the tools' default.** Measured mostly on one pedal (Boss DS-1), one seed per model unless said otherwise.
+A second pedal (TS-9, below) showed no gain from them, so do not treat them as general yet.
+
+### What to do, in order of effect
+
+1. **Use playing-style source material and keep it at the input peak; either change alone gains much less.** `prepare_excitation.py` sizes the sweep from the circuit's onset
+   (0.46 V on the DS-1, 1.95 V on the TS-9) and only the added material reaches 3 V. Set the sweep to 3 V: there is no
+   direct option in `prepare_excitation.py` (`--sweep-peak-frac` scales from the onset), so rebuild with
+   `build_excitation.py --sweep-peak 3.0`, keeping the other recorded arguments.
+2. **Use playing-style source material** (plucked notes, chords, mutes, bass, bends) in place of the synthetic sweep.
+   Its per-second level mix does not need to match any reference.
+3. **Keep the added held levels and gated bursts.** They cost some accuracy and a model needs them for the burst probe.
+
+| Setting | Value | Evidence |
+|---|---|---|
+| Input peak | 3 V for anything a guitar plugs into; more only when the real source is bigger | below |
+| Source peak | equal to the input peak | DS-1 ablations |
+| Backend | `acm`, oversample 4, 256 iterations, capture chain 18 Hz 3rd order | July and September repeats |
+| Knob settings | 2 knobs: 45-point grid (9 drive x 5 tone). 4 knobs: 500 random settings | denser Tone lowered ESR 7-13% on the old excitation; 500 random not compared with anything |
+| Widths | 8. Add 4 only if it passes the gates on its own (see "Gates and published models") | DS-1A |
+| Schedule | 3000 epochs x 27 steps, batch 32, crop 24000, lr 3e-4; train more than one seed if a gate fails | every DS-1 comparison |
+| Before release | strict, level and burst gates on every width, and output peak against the circuit above the training peak | the gates do not compare with the circuit |
+
+The playing-style generator used here is `make_playing_mix.py` (seed 1). It is not in this repository yet.
+
+### The playing-style file against the built synthetic sweep
+
+**Source level, content and the added material all matter.** In the built synthetic-sweep excitation the sweep itself is
+scaled to 0.46 V peak (`sweep_peak`); only the added material reaches 3 V. Compare like with like (both built, or both
+raw): see the ablations below. The test signal is itself synthesized playing, which may favour playing-style training.
+
+DS-1, 45 settings, width 8, mean ESR on unseen settings with a test signal no model trained on
+(`playing_v2.wav`):
+
+| Trained on | 1 V input | 3 V | 6 V |
+|---|---|---|---|
+| Synthetic sweep built to 3 V, sweep at 0.46 V (two seeds) | 0.099-0.132 | 0.189-0.194 | 0.242-0.244 |
+| The same, all doubled (6 V) | 0.094 | 0.130 | 0.173 |
+| T3K sweep, 3 V (one-off benchmark, not shipped) | 0.019 | 0.044 | 0.160 |
+| Playing-style file, 3 V (two seeds) | 0.020 | 0.040-0.043 | 0.098-0.133 |
+| Plain synthetic sweep, 3 V | 0.048 | 0.077 | 0.158 |
+
+The playing-style file uses no T3K audio, only a count of how many one-second blocks fall at each loudness and crest
+factor. It changed the level mix and the type of material together, so their separate effects are unknown. Median
+crest 14.9 dB (T3K 14.8, synthetic sweep 16.0); spectral centre 456 Hz (331, 2235). Not yet tried on an amp, or with
+`prepare_excitation.py`'s bursts and held levels added.
+
+### Ablations (DS-1, one seed each, 2026-12-27)
+
+| Excitation | 1 V | 3 V | 6 V |
+|---|---|---|---|
+| Playing-style material, synthetic sweep's level mix, raw, 3 V | 0.022 | 0.032 | 0.088 |
+| Playing-style file (reference level mix), raw, 3 V | 0.020 | 0.040-0.043 | 0.098-0.133 |
+| Playing-style file with additions, source at 3 V | 0.039 | 0.059 | 0.093 |
+| Synthetic sweep material, reference level mix, raw, 3 V | 0.034 | 0.078 | 0.342 |
+| Playing-style file with additions, source at 0.46 V | 0.073 | 0.181 | 0.258 |
+
+| Synthetic sweep with additions, source at 3 V | 0.086 | 0.136 | 0.200 |
+| Synthetic sweep with additions, source at 0.46 V (two seeds) | 0.099-0.132 | 0.189-0.194 | 0.242-0.244 |
+
+At 3 V input, comparing like with like: raising the source from 0.46 V to 3 V gained 1.4x with the synthetic sweep
+(0.19 to 0.136) and 3x with playing-style material (0.181 to 0.059); playing-style material gained about 2x over the
+sweep (raw 0.077 to 0.040, built 0.136 to 0.059); the additions cost 1.5x to 1.8x (raw to built: 0.040 to 0.059,
+0.077 to 0.136). The reference level mix does not matter (the old mix did no worse). The additions are needed for the
+burst probe.
+
+### Why the additions cost accuracy: training steps and width (DS-1, one seed each, 2026-12-28)
+
+Split scoring of the excitation at unseen settings: the added material is harder to model (ESR 0.113 against 0.042 on
+the playing part, for a model trained with it) and training on it matters (0.36 for a model trained without it).
+
+| Same data (playing-style with additions, 3 V) | 1 V | 3 V | 6 V |
+|---|---|---|---|
+| width 8, 27 steps per epoch (baseline) | 0.039 | 0.059 | 0.093 |
+| width 8, 46 steps per epoch | 0.026 | 0.044 | 0.072 |
+| width 16, 27 steps per epoch | 0.018 | 0.032 | 0.057 |
+
+Both help. The additions take 41% of the file, and 1.7x the steps (the same playing time seen as without them) recovers
+most of their cost at 3 V (raw file: 0.040). Width 16 helps more, so width 8 is also short of capacity on this data.
+Neither model has been through the gates, and width 16 costs more to run in a host.
+
+### Second pedal: Ibanez TS-9 (width 8, two seeds each, 2026-12-28)
+
+| Excitation (all with additions, 3 V) | 1 V | 3 V | 6 V |
+|---|---|---|---|
+| Default build (synthetic sweep, source at 1.95 V) | 0.012 | 0.016 | 0.033 |
+| Synthetic sweep, source at 3 V | 0.015 | 0.019 | 0.038 |
+| Playing-style, source at 3 V | 0.017 | 0.020 | 0.035 |
+
+Second seeds (1 / 3 / 6 V): default 0.011 / 0.012 / 0.021, source at 3 V 0.023 / 0.021 / 0.029, playing-style
+0.028 / 0.022 / 0.026. Across both seeds the default build is as good or better at every level.
+
+**The DS-1 gains did not carry over.** Neither raising the source nor playing-style material helped; the default build
+was at least as good on both seeds. Seed-to-seed spread is about as large as the differences between the two alternatives. The TS-9
+differs from the DS-1 in that its default build already puts the source at 1.95 V (DS-1: 0.46 V) and it is much easier
+to model. So the recommendations above are established for the DS-1 (and, for content, partly for the Twin), not as a
+general default.
+
+### Level
+
+1. Train at a 3 V peak. Do not go lower because a circuit distorts early.
+2. Do not raise it to reach distortion at quiet knob settings. Report the settings that stay clean.
+3. Record the peak with the model.
+
+Above the training peak the playing-style model degrades without running away: across 20 settings its peak stayed
+within 1.3x of the circuit's up to 6 V, and 2.5x at 10 V (mean ESR 0.021 at 1 V, 0.045 at 3 V, 0.15 at 6 V, 0.33 at
+10 V). Older published DS-1 models do run away above theirs:
+
+| Model (training peak) | Input | Model peak | Circuit peak |
+|---|---|---|---|
+| July, ngspice (0.97 V) | 1.5 V / 3 V | 12.6 V / 232 V | 0.48 V / 0.92 V |
+| September V5, LiveSPICE (0.17 V) | 1 V | 1.37 V | 0.18 V |
+
+`acm` repeats of both runs fail the same way, so the cause is the low peak, not the backend. September V5 is already
+inaccurate at 0.5 V (ESR 0.18, against 0.034 at its training peak). Its peak came from the old sizing rule (twice the
+worst onset).
+
+### `acm` reproduces the older runs
+
+ESR against an `acm` render, unseen settings: July published 0.011-0.013, `acm` repeat 0.012-0.013 (0.17-1 V);
+September published 0.034, repeat 0.024 (0.17 V). The reference favours the repeats. Schedules could not be matched
+exactly.
+
+### Amp: Twin Reverb (500 settings, width 8; partial, 2026-12-27)
+
+Mean ESR on `playing_v2.wav` against circuit renders, settings not trained on:
+
+| Trained on | 0.5 V | 1 V |
+|---|---|---|
+| Synthetic sweep build at 10 V | 0.066 | 0.077 |
+| The same scaled to 3 V | 0.075 | 0.084 |
+| Playing-style file, raw, 3 V | 0.039 | 0.042 |
+
+At 3 V and 6 V input: build at 10 V 0.099 / 0.108, at 3 V 0.105 / 0.122, playing-style 0.062 / 0.095. A second seed of
+the 3 V build gave 0.071, 0.082, 0.101, 0.113 (0.5 to 6 V), within 8% of the first, so the playing-style gain (about
+2x at low level) is well outside the seed spread of the baseline. The playing-style model has one seed.
+
+The raw-file model has not been through the burst probe. The circuit copy used (speaker voice-coil inductance removed)
+had not been re-settled or re-tuned, so all three datasets were rendered with default solver settings from a cold start.
+
+### Gates and published models
+
+**Tier bug, fixed 2026-12-27 (`core_infer.tier_sizes`, not yet committed).** On the core engine the strict, level and
+burst gates passed the channel counts printed by `render_parametric` (4, 8) as `--size`, which is a ratio from 0 to 1,
+so every tier rendered as the widest one. Narrow tiers gated on the core before this fix were never tested.
+
+Re-running the gates on the 48 current multi-width bundles: strict 12 pass, 15 fail in a narrower tier only, 21 fail in
+the widest tier; level 38 / 7 / 3; burst 14 / 14 / 20. Widest-tier failures are not explained by the bug, and the
+manifests do not show that those bundles ever passed. Severity ranges from 1.01 to runaway.
+
+DS-1A with the recommended excitation: width 8 passes all three gates and stays within 1.4x of the circuit's peak at
+10 V; width 4 fails the strict gate (3.2) and reaches 111x at 10 V.
+
+Three more seeds (2026-12-28) passed all three gates at both widths. They differ above the training peak, where the
+gates do not look: worst model/circuit peak ratio at 10 V was 1.2x / 1.6x (seed 2, width 8 / width 4), 1.1x / 32x
+(seed 3) and 3.5x / 1.7x (seed 4). Runaway on this pedal varies with the seed. Seed 2 was published as
+`pedals/boss-ds-1a` (mean ESR at 3 V: 0.058 / 0.141); seed 3 was more accurate (0.044 / 0.102).
+
 ## 1. The question
 
 Training data is rendered from one excitation, scaled to a fixed input peak. The fixed
@@ -135,7 +295,10 @@ Soul Food 9 of 9, Brownface 9 of 37, Big Muff 3 of 27, Gallien 3 of 37, Matchles
 The JCM900 is unaffected (worst rail 2.34 V). Flagged corners use the cap as their peak, and
 the dataset config records the flag.
 
-## 3. DS-1 margin experiment (in progress)
+## 3. DS-1 margin experiment
+
+Every run in this section used the synthetic sweep, which later proved much weaker than a playing-style excitation
+(see the recommended configuration above). Its comparisons of peak, grid and width hold only for that excitation.
 
 Question: does a lower input peak, closer to the worst onset, give a better model than the
 current margin?
@@ -229,21 +392,17 @@ shared-test and sanity numbers are included here because they share the same met
 - **iCloud copy:** the best-checkpoint JCM900 model is at
   `iCloud Drive/Downloads/jcm900_lr3e4_best.param.nam` on the Mac Studio (checksum
   verified).
-- **T3K sweep:** `T3K-sweep-v3.wav` was removed from the `examples/` folders of the
-  OptiPlex, blackbox and Mac Studio on 2026-12-26. No dataset in this document uses it.
-  Older DS-1 models were trained on it, and they are not a basis for new comparisons.
+- **T3K sweep:** `T3K-sweep-v3.wav` is not used to train any model we ship. It was used on 2026-12-27 for one
+  approved benchmark, for summary level statistics, and to repeat two older runs that had been trained on it; the
+  audio copies and datasets made for those runs were then deleted.
 - **Level-policy data gaps:** the rail is measured only at 1 V in the JCM900 probe. The
   rule needs each corner's own ceiling-reaching level, using the worst corner.
 
 ## 6. Next steps
 
-1. Done: the 0.71 V model is trained (val ESR 0.031 on its own split).
-2. Not done: a valid 0.71 V vs 3 V comparison. Score both on the same held-out settings and
-   the same loud and quiet windows (section 3.1 method). The 0.71 V model cannot be judged on
-   loud input.
-2a. Test whether a denser Tone grid in the loud section closes the held-out gap (low Tone is
-   worst). Only then choose k or a ceiling.
-3. Compute the ceiling-reaching level per corner for the JCM900 and the 12 sampled circuits.
-   Use these, together with onset, to set the rule's k, floor and ceiling.
-4. Decide whether the JCM900 release should use a lower peak before it is published.
-5. Publish the JCM900 model as a non-current run once the variant is confirmed.
+1. Done: DS-1A published (seed 2, both widths), replacing September V5.
+2. Finish: Twin with additions, Twin built sweep at 3 V, TS-9 (three excitations), DS-1 built sweep at 3 V.
+3. If they agree with the DS-1, change the defaults: source at the input peak, a playing-style source in the repository.
+4. Commit the tier-size fix, then decide what to do about the published bundles that fail (retrain, drop the narrow
+   width, or retire).
+5. Decide whether the July DS-1 model, which runs away above digital full scale, stays listed as current.

@@ -119,9 +119,9 @@ a = sys.argv[1:]
 nam, inp, out = a[0], a[1], a[2]
 knobs = [float(v) for v in a[a.index("--knobs") + 1].split(",")]
 if "--size" in a:
-    print("slimmable size ratio=%s  allowed sizes=[0.5,1]" % a[a.index("--size") + 1], file=sys.stderr)
+    print("slimmable size ratio=%s  allowed sizes=[4,8]" % a[a.index("--size") + 1], file=sys.stderr)
 x, sr = sf.read(inp, dtype="float32")
-gain = 2.0 * knobs[0] * (0.5 if "--size" in a and float(a[a.index("--size") + 1]) < 1 else 1.0)
+gain = 2.0 * knobs[0] * (0.5 if "--size" in a and float(a[a.index("--size") + 1]) < 0.5 else 1.0)   # as the core: below 0.5, the narrow tier
 y = (x * gain).astype(np.float32)
 y[: int(0.3 * sr)] = 99.0           # the knob-smoothing ramp: the head of every render, which must not count
 if knobs[0] > 0.99:
@@ -131,7 +131,9 @@ sf.write(out, y, sr, subtype="FLOAT")
 
 
 @pytest.fixture
-def fake_core(tmp_path):
+def fake_core(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)                      # "m.nam" below: a two-tier container, as far as the gates read it
+    (tmp_path / "m.nam").write_text('{{"config": {{"submodels": [{{"max_value": 0.5}}, {{"max_value": 1.0}}]}}}}'.replace("{{", "{").replace("}}", "}"))
     p = tmp_path / "render_parametric"
     p.write_text(FAKE.format(py=sys.executable))
     p.chmod(0o755)
@@ -156,7 +158,7 @@ def test_core_treats_a_non_finite_output_as_an_infinite_peak(tmp_path, fake_core
 
 def test_core_tier_sizes(tmp_path, fake_core):
     assert core_infer.tier_sizes(fake_core, "m.nam", 1, 2) == [None]
-    assert core_infer.tier_sizes(fake_core, "m.nam", 2, 2) == [0.5, 1.0]
+    assert core_infer.tier_sizes(fake_core, "m.nam", 2, 2) == [0.25, 0.75]   # ratios, one inside each tier's range, not channel counts
     with pytest.raises(RuntimeError):
         core_infer.tier_sizes(fake_core, "m.nam", 3, 2)
 

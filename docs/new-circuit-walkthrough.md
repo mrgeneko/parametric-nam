@@ -235,6 +235,10 @@ so re-running this tool on the same circuit is near-instant either way.
 
 ## 4. Size the excitation against the final grid
 
+> **Source level (2026-12-27).** `prepare_excitation.py` sizes the sweep from the circuit's onset, often far below the
+> input peak, which cost 1.4x (synthetic sweep) to 3x (playing-style source) in ESR on the DS-1. See "Recommended training configuration" in
+> [level-policy-findings.md](level-policy-findings.md) before training.
+
 ```bash
 ./prepare_excitation.py --backend livespice \
                         --config my_pedal.config.toml \

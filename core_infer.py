@@ -10,6 +10,7 @@ The binary is found from $RENDER_PARAMETRIC, then `render_parametric` on PATH, t
 NeuralAmpModelerCore checkout beside this repo (setup.sh builds and locates it).
 """
 import os
+import json
 import re
 import shutil
 import subprocess
@@ -199,21 +200,18 @@ def resolve_engine(requested, explicit_binary=None, explicit_pnam_train=None):
 
 
 def tier_sizes(binary, nam, n_tiers, n_params):
-    """The --size value of each tier, narrowest first: [None] for a single-tier model (the tool's default is the only
-    width), else the container's allowed sizes as render_parametric reports them."""
+    """The --size value of each tier, narrowest first: [None] for a single-tier model (the tool's default is the only width).
+
+    --size is a ratio in 0..1 and the container takes the first submodel whose max_value is above it, so each tier's
+    ratio is the middle of its own range, read from the file.  (The "allowed sizes" render_parametric prints are channel
+    counts, not ratios: passing those rendered every tier as the widest one.)"""
     if n_tiers <= 1:
         return [None]
-    with tempfile.TemporaryDirectory() as td:
-        wav = Path(td) / "probe.wav"
-        sf.write(wav, np.zeros(SR // 10, dtype=np.float32), SR, subtype="FLOAT")
-        r = subprocess.run([binary, str(nam), str(wav), str(Path(td) / "o.wav"), "--knobs",
-                            ",".join(["0.5"] * n_params), "--size", "1.0"], capture_output=True, text=True)
-    m = re.search(r"allowed sizes=\[([^\]]*)\]", r.stderr)
-    sizes = sorted(float(v) for v in m.group(1).split(",") if v.strip()) if m else []
-    if len(sizes) != n_tiers:
-        raise RuntimeError(f"{nam}: {n_tiers} tiers but render_parametric reports sizes {sizes or 'none'}: "
-                           f"{(r.stderr or '').strip().splitlines()[-1:]}")
-    return sizes
+    subs = (json.loads(Path(nam).read_text()).get("config") or {}).get("submodels") or []
+    tops = [float(m["max_value"]) for m in subs]
+    if len(tops) != n_tiers or tops != sorted(set(tops)):
+        raise RuntimeError(f"{nam}: {n_tiers} tiers but the file lists submodel max_value {tops or 'none'}")
+    return [(lo + hi) / 2 for lo, hi in zip([0.0] + tops[:-1], tops)]
 
 
 def window_peaks(binary, nam, x, knob_sets, chunk_s, size=None, workers=4, progress=None):
