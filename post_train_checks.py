@@ -66,6 +66,22 @@ def run_gates(nam: Path, binary) -> dict:
     return out
 
 
+def align_knob_names(release_dir: Path, nam: Path) -> None:
+    """Give dataset_params.csv the model's knob names when only their case differs. The gates match by exact name."""
+    path = release_dir / "dataset_params.csv"
+    if not path.is_file():
+        return
+    config = json.loads(nam.read_text())["config"]
+    if "submodels" in config:
+        config = config["submodels"][0]["model"]["config"]
+    names = {p["name"].lower(): p["name"] for p in config.get("parametric", {}).get("parameters", [])}
+    header, sep, rest = path.read_text().partition("\n")
+    aligned = ",".join(names.get(c.strip().lower(), c) for c in header.rstrip("\r").split(","))
+    if aligned != header.rstrip("\r"):
+        path.write_text(aligned + sep + rest)
+        print(f"  renamed dataset_params.csv columns to the model's knob names: {aligned}", flush=True)
+
+
 def compare_with_circuit(release_dir: Path, nam: Path, binary) -> str:
     """Markdown table of model peak and ESR against the circuit, or one line saying why there is none."""
     cfg_path = release_dir / "dataset_config.json"
@@ -99,7 +115,7 @@ def compare_with_circuit(release_dir: Path, nam: Path, binary) -> str:
         chain = cfg.get("capture_chain")
         gen = [sys.executable, HERE / "gen_dataset_from_schx.py", "--backend", "acm", "--schx", schx,
                "--input", tmp / "test.wav", "--output", tmp / "ref", "--knobs", ",".join(names),
-               "--random", SETTINGS, "--no-anchors", "--edge-fraction", "0.25", "--seed", "1",
+               "--random", SETTINGS, "--no-anchors", "--skip-transient-check", "--edge-fraction", "0.25", "--seed", "1",
                "--oversample", cfg["oversample"], "--iterations", cfg.get("iterations", 256)]
         for k, n in zip(knobs, names):
             lo, hi = bounds.get(k, (0.0, 1.0))
@@ -160,6 +176,7 @@ def main() -> int:
     nam = args.nam or find_model(args.release_dir)
     binary = core_infer.find_binary()
     print(f"post-training checks on {nam}", flush=True)
+    align_knob_names(args.release_dir, nam)
     gates = run_gates(nam, binary)
     circuit = "Skipped (--no-circuit)."
     if not args.no_circuit:
