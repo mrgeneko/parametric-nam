@@ -980,6 +980,18 @@ def per_tier_clip_on(args):
     return bool(explicit) if explicit is not None else multi_tier(args)
 
 
+def cpu_lr_gamma(args, epochs):
+    """The cpu trainer's per-epoch decay. An explicit --lr-gamma wins. Otherwise the rate falls to 1/100 of --lr at the
+    LAST epoch, whatever the epoch count: a fixed gamma with a longer run spends most of it at a rate too small to learn
+    (0.993 over 3000 epochs ended at ESR 0.54-0.69 where cosine reached 0.023-0.035, 2026-12-28). --recipe legacy keeps
+    its fixed 0.993."""
+    if args.lr_gamma is not None:
+        return args.lr_gamma
+    if getattr(args, "recipe", None) == "legacy":
+        return 0.993
+    return round(0.01 ** (1.0 / int(epochs)), 6)
+
+
 def build_train_cmd(args, dataset_dir, epochs, steps_per_epoch_arg):
     """The training invocation: param_train.py, or pnam-train (--trainer cpu), which takes the same option names;
     main() has already refused the options it lacks. Pulled out of main() so the
@@ -990,7 +1002,7 @@ def build_train_cmd(args, dataset_dir, epochs, steps_per_epoch_arg):
     head = [args.pnam_train_bin] if cpu else [PYTHON, TRAIN]
     # The cpu trainer has one schedule: exponential decay per epoch (no cycles, no restarts). The
     # torch trainer still uses cosine-with-restarts until its own phase lands.
-    schedule = (["--lr-gamma", args.lr_gamma] if cpu else
+    schedule = (["--lr-gamma", cpu_lr_gamma(args, epochs)] if cpu else
                 ["--restart-period", args.restart_period,
                  "--restart-mult", args.restart_mult,
                  "--restart-decay", args.restart_decay])
@@ -1123,8 +1135,8 @@ CPU_GUARD_EXTRAS = (
 RECIPES = {
     "legacy": {},
     "2026-12": {
-        # schedule: 1e-3 decaying to 1e-5 over 800 epochs, ended early by the plateau stop
-        "epochs": 800, "lr": 1e-3, "lr_gamma": 0.99426, "batch_size": 64, "crop_len": 48000, "plateau_gain": 0.025,
+        # schedule: 1e-3 decaying to 1e-5 over 800 epochs (lr_gamma is derived from epochs), ended early by the plateau stop
+        "epochs": 800, "lr": 1e-3, "batch_size": 64, "crop_len": 48000, "plateau_gain": 0.025,
         # dataset: a fifth of the random draws on the knob bounds; the oversample measured against a 32x reference
         "edge_fraction": 0.2, "oversample": "auto",
         # divergence guard
@@ -1320,10 +1332,10 @@ def build_parser():
     g.add_argument("--restart-period", type=int,   default=50,
                    help="Open-ended SGDR restart period in epochs (--trainer torch only; the cpu "
                         "trainer uses --lr-gamma)")
-    g.add_argument("--lr-gamma", type=float, default=0.993,
-                   help="cpu trainer: exponential learning-rate decay per epoch (lr *= gamma). "
-                        "Default 0.993 = upstream NAM's lr_decay 0.007. Replaces the cosine-with-"
-                        "restarts schedule for --trainer cpu.")
+    g.add_argument("--lr-gamma", type=float, default=None,
+                   help="cpu trainer: exponential learning-rate decay per epoch (lr *= gamma). Default: the rate reaches "
+                        "1/100 of --lr at the last epoch (0.99426 for 800 epochs); --recipe legacy uses 0.993. Set it to "
+                        "resume a run with a different --epochs.")
     g.add_argument("--batch-size",     type=int,   default=16)
     g.add_argument("--lr",             type=float, default=3e-4)
     g.add_argument("--optimizer",      choices=["adamw", "adam"], default=None,
@@ -1503,7 +1515,7 @@ def main():
         if cli_restart or config_restart:
             names = sorted(cli_restart | config_restart)
             ap.error(f"{', '.join(n.replace('_', '-') for n in names)}: the cpu trainer uses exponential "
-                     f"decay (--lr-gamma, default 0.993). Remove these settings, or use --trainer torch.")
+                     f"decay (--lr-gamma). Remove these settings, or use --trainer torch.")
 
     # --stages picks the stages to run. The pipeline below reads its skip flags, derived here.
     stages = {x.strip() for x in args.stages.split(",") if x.strip()}

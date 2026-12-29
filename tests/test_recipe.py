@@ -32,7 +32,8 @@ def _parse(monkeypatch, cfg_text=None, tmp_path=None, argv=()):
 def test_no_config_gets_the_2026_12_recipe(monkeypatch):
     _, a = _parse(monkeypatch)
     assert a.recipe == "2026-12"
-    assert (a.epochs, a.lr, a.lr_gamma, a.batch_size, a.crop_len) == (800, 1e-3, 0.99426, 64, 48000)
+    assert (a.epochs, a.lr, a.lr_gamma, a.batch_size, a.crop_len) == (800, 1e-3, None, 64, 48000)
+    assert rp.cpu_lr_gamma(a, a.epochs) == 0.99426
     assert a.edge_fraction == 0.2 and a.oversample == "auto" and a.plateau_gain == 0.025
     assert a.export_gate_factor == 20 and a.best_gate_factor == 20 and a.rollback_factor == 5.0
     assert a.step_skip_factor == 20 and a.stress_val_windows == 8 and a.learn_failures == 32

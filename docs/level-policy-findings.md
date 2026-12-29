@@ -160,7 +160,7 @@ With held levels and gated bursts added (both at 3 V, one seed each):
 | Playing-style with additions | 0.039 | 0.045 | 0.064 | 0.084 |
 
 Unlike the DS-1, the additions cost the playing-style model almost nothing here and improved the synthetic sweep.
-Playing-style material stays ahead (1.7x at 0.5 V, 1.25x at 3 V). No Twin model has been through the gates. The circuit copy used (speaker voice-coil inductance removed)
+Playing-style material stays ahead (1.7x at 0.5 V, 1.25x at 3 V). Both pass the strict, level and burst gates (2026-12-28; worst strict peak 0.86 playing-style, 0.84 synthetic). The circuit copy used (speaker voice-coil inductance removed)
 had not been re-settled or re-tuned, so all three datasets were rendered with default solver settings from a cold start.
 
 ### Gates and published models
@@ -245,7 +245,69 @@ The same Adam recipe (1e-4, lr 5e-4, 200 epochs) on two more amps that fail the 
 | C original | 1.20 | passes | 0.046 / 0.018 |
 | C after | width 4 1.49, worse; width 8 passes (0.90) | passes | 0.049 / 0.021 |
 
-The level gate fails on amp C both before and after. So the recipe carries over for bursts, not for the strict gate.
+The level gate passes on amp B's fine-tune and fails on amp C both before and after. So the recipe carries over for bursts,
+not for the strict gate.
+
+**The ESR in the two tables above is on held-out windows, and it is not the whole story.** Scored the usual way (mean ESR
+over the trained settings, whole file, as in a published manifest) every fine-tune is worse than the model it started from:
+
+| Amp | Width 4: before / after | Width 8: before / after |
+|---|---|---|
+| A | 0.030 / 0.033 | 0.009 / 0.010 |
+| B | 0.017 / 0.020 | 0.008 / 0.012 |
+| C | 0.021 / 0.026 | 0.007 / 0.009 |
+
+Against the circuit on signals neither model trained on, amp B's fine-tune is within 10% of the original's ESR at playing
+levels and about 14% lower at and above the trained peak, where its width 4 peak falls from 2.2x the circuit's to 1.3x
+(9x to 1.3x at 1.25 times the trained peak).
+
+### DS-1A width 4: Adam at decay 1e-4 from scratch, and levels above training
+
+| Seed | Validation ESR: Adam 1e-5 | Adam 1e-4 | Gates at 1e-4 |
+|---|---|---|---|
+| 1 | 0.080 | 0.083 | pass |
+| 2 | 0.059 | 0.062 | pass |
+| 3 | 0.036 | 0.053 | pass |
+| 4 | 0.056 | 0.071 | pass |
+
+More decay passes the gates on every seed and costs accuracy on every seed.
+
+Model peak against the circuit at the trained level (3 V) and above, AdamW / Adam at 1e-5, playing clip, 20 settings:
+
+| Seed | 3 V | +3 dB | +6 dB |
+|---|---|---|---|
+| 1 | 1.07x / 1.11x | 1.21x / 1.10x | 1.74x / 1.19x |
+| 2 | 1.08x / 1.08x | 1.07x / 1.18x | 5.60x / 1.36x |
+| 3 | 1.03x / 1.03x | 1.08x / 1.07x | 1.49x / 1.14x |
+| 4 | 1.02x / 1.01x | 1.07x / 1.07x | 1.14x / 1.09x |
+
+The large ratios in the four-seed table above appear only far above the training level (10 V).
+
+### 1000-epoch fine-tunes at lr 3e-5
+
+| Model | ESR, width 4 / 8 | Worst burst peak at 200, then 1000 epochs (limit 2.0) |
+|---|---|---|
+| A, AdamW | 0.030 / 0.011 | 137, 152 |
+| A, Adam | 0.030 / 0.011 | 89, 55 |
+| B, AdamW | 0.039 / 0.031 | 1.94, 1.97 |
+| B, Adam | 0.039 / 0.031 | 1.90, 1.90 |
+
+Decay 1e-5. More epochs do not replace the higher learning rate and decay: amp A still bursts.
+
+## Learning-rate schedule of `pnam-train` (2026-12-28)
+
+DS-1, width 8, 3000 epochs x 27 steps, lr 3e-4; ESR after the last epoch:
+
+| Seed | Cosine to zero | Exponential, 0.993 per epoch |
+|---|---|---|
+| 1 | 0.035 | 0.688 |
+| 2 | 0.028 | 0.601 |
+| 3 | 0.023 | 0.537 |
+
+At 0.993 the rate is nearly zero by epoch 500. The pipeline's default recipe (`2026-12`: 800 epochs, lr 1e-3, 0.99426) was
+not affected: it reaches 1e-5 at epoch 800. `run_pipeline.py` now derives the decay from the epoch count, so the rate
+reaches 1/100 of `--lr` at the last epoch (0.99426 at 800), unless `--lr-gamma` is set; `--recipe legacy` keeps 0.993.
+Exponential decay to 1/100 has not been compared with cosine.
 
 ### Per-knob ESR
 

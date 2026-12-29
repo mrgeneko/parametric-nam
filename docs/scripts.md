@@ -1395,7 +1395,7 @@ is in `docs/runaway-failures-2026-12.md`.
 
 | Setting | 2026-12 | Why |
 |---|---|---|
-| `epochs`, `lr`, `lr-gamma` | 800, 1e-3, 0.99426 | 1e-3 decaying to 1e-5 over the run |
+| `epochs`, `lr`, `lr-gamma` | 800, 1e-3, derived (0.99426) | the rate reaches 1/100 of `lr` at the last epoch, whatever `epochs` is, unless `lr-gamma` is set |
 | `plateau-gain` | 0.025 | stop when the best ESR gains under 2.5 % over 96 epochs, armed from half-way once the lr is under 20 % of its start; forwarded only to pnam-train builds that have it |
 | `plateau-arm-epoch` | unset (half of `epochs`) | the earliest epoch the plateau stop may fire; raise it as a minimum-epoch floor so a run cannot stop while the ESR is still falling. Only with `plateau-gain` |
 | `batch-size`, `crop-len` | 64, 48000 | the settings every December model trained with |

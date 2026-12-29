@@ -678,6 +678,16 @@ def test_cpu_train_cmd_uses_lr_gamma_and_no_restart_flags():
         assert flag not in cmd, flag
 
 
+def test_an_unset_lr_gamma_reaches_one_hundredth_of_lr_at_the_last_epoch():
+    for epochs in (200, 800, 3000):
+        cmd = [str(x) for x in rp.build_train_cmd(
+            _base_args(trainer="cpu", pnam_train_bin="/x/pnam-train", lr_gamma=None, recipe="2026-12"),
+            Path("/tmp/ds"), epochs=epochs, steps_per_epoch_arg=361)]
+        assert float(cmd[cmd.index("--lr-gamma") + 1]) ** epochs == pytest.approx(0.01, rel=0.01)
+    assert rp.cpu_lr_gamma(_base_args(lr_gamma=None, recipe="legacy"), 3000) == 0.993
+    assert rp.cpu_lr_gamma(_base_args(lr_gamma=0.999, recipe="2026-12"), 3000) == 0.999
+
+
 def test_torch_train_cmd_keeps_its_restart_flags():
     cmd = [str(x) for x in rp.build_train_cmd(
         _base_args(trainer="torch"), Path("/tmp/ds"), epochs=350, steps_per_epoch_arg=361)]

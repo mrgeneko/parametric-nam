@@ -27,7 +27,7 @@ once (epoch 21, a noisy dip) and then settled at 0.0608-0.0612: more epochs at a
    A smaller batch is not equivalent: the DC-30 sees about half the crops per combination.
 2. **The schedule matters more than the epoch count.** Nothing improved once the rate was below about 5e-5 to 7e-5. Aim
    to reach about 5e-5 at 40-50% of the run and end near 1e-5 to 1e-6: `lr-gamma = (final_lr / 1e-3) ^ (1 / epochs)`, with
-   the final rate chosen on purpose. The 5150's 2500-epoch schedule wasted its last 1800 epochs; 700-1000 epochs with the
+   the final rate chosen on purpose. Without `--lr-gamma` the pipeline now picks the value that ends at 1/100 of `--lr`. The 5150's 2500-epoch schedule wasted its last 1800 epochs; 700-1000 epochs with the
    same steps per epoch would have given the same ESR.
 3. **Stop on a plateau.** A 100-epoch mean validation ESR that moves less than 1% is a plateau. (No early-stop option yet.)
 4. **Knob count** enters through how many combinations are needed (400-1000 for 4-8 knobs so far); scale epochs with
