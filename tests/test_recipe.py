@@ -29,9 +29,17 @@ def _parse(monkeypatch, cfg_text=None, tmp_path=None, argv=()):
     return ap, ap.parse_args(full[1:])
 
 
-def test_no_config_gets_the_2026_12_recipe(monkeypatch):
+def test_no_config_gets_the_2027_01_recipe(monkeypatch):
     _, a = _parse(monkeypatch)
-    assert a.recipe == "2026-12"
+    assert a.recipe == "2027-01"
+    assert (a.epochs, a.lr, a.lr_gamma, a.batch_size, a.crop_len, a.steps_per_epoch) == (3000, 3e-4, 0.0, 32, 24000, 27)
+    assert rp.cpu_lr_gamma(a, a.epochs) == 0.0          # 0 = pnam-train's cosine
+    assert (a.optimizer, a.weight_decay, a.plateau_gain) == ("adam", 1e-5, 0)
+    assert a.export_gate_factor == 20 and a.best_gate_factor == 20 and a.rollback_factor == 5.0
+
+
+def test_the_2026_12_recipe_is_still_selectable(monkeypatch, tmp_path):
+    _, a = _parse(monkeypatch, 'recipe = "2026-12"\n', tmp_path)
     assert (a.epochs, a.lr, a.lr_gamma, a.batch_size, a.crop_len) == (800, 1e-3, None, 64, 48000)
     assert rp.cpu_lr_gamma(a, a.epochs) == 0.99426
     assert a.edge_fraction == 0.2 and a.oversample == "auto" and a.plateau_gain == 0.025
@@ -41,7 +49,7 @@ def test_no_config_gets_the_2026_12_recipe(monkeypatch):
 
 def test_a_config_without_a_recipe_key_also_gets_it(monkeypatch, tmp_path):
     _, a = _parse(monkeypatch, 'schx = "x.schx"\n', tmp_path)
-    assert a.recipe == "2026-12" and a.export_gate_factor == 20
+    assert a.recipe == "2027-01" and a.export_gate_factor == 20
 
 
 def test_a_config_value_overrides_the_recipe_and_a_flag_overrides_both(monkeypatch, tmp_path):
@@ -63,10 +71,16 @@ def test_an_unknown_recipe_is_an_error(monkeypatch, tmp_path):
         _parse(monkeypatch, 'recipe = "2025"\n', tmp_path)
 
 
-def test_the_recipe_does_not_set_steps_per_epoch():
-    # steps-per-epoch is derived from the grid; a recipe value would read as an explicit setting
-    for r in rp.RECIPES.values():
-        assert "steps_per_epoch" not in r
+def test_only_2027_01_sets_steps_per_epoch():
+    # elsewhere it is the pipeline's default of 50; 2027-01 uses the 27 its epochs were measured with
+    assert [n for n, r in rp.RECIPES.items() if "steps_per_epoch" in r] == ["2027-01"]
+
+
+def test_a_large_grid_keeps_2027_01s_total_steps():
+    assert rp.recipe_epochs("2027-01", 3000, 27, False) == 3000
+    assert rp.recipe_epochs("2027-01", 3000, 204, False) == 398        # 398 x 204 = 3000 x 27, to within one epoch
+    assert rp.recipe_epochs("2027-01", 3000, 204, True) == 3000        # --epochs wins
+    assert rp.recipe_epochs("2026-12", 800, 204, False) == 800
 
 
 def test_every_recipe_key_is_a_valid_config_key():

@@ -166,7 +166,7 @@ def test_whole_cpu_run_from_a_config(tmp_path, monkeypatch, capsys):
     cfg = tmp_path / "c.toml"
     cfg.write_text(f'trainer = "cpu"\npnam_train = "{binary}"\nbatch_size = 8\n')
     ws, cmd = pipeline(tmp_path, "--config", str(cfg), "--skip-gate-check",
-                      "--widths", "4,8")  # the fake trainer writes w4/w8 columns
+                      "--widths", "4,8", "--no-checks")  # the fake trainer writes w4/w8 columns, and no real model
     monkeypatch.setattr(sys, "argv", cmd)
     real = importlib.util.find_spec
     monkeypatch.setattr(importlib.util, "find_spec", lambda n, *a: None if n == "torch" else real(n, *a))
@@ -201,7 +201,7 @@ def test_resumed_run_records_both_segments_in_manifest(tmp_path, monkeypatch, ca
     monkeypatch.setattr(importlib.util, "find_spec", lambda n, *a: None if n == "torch" else real(n, *a))
 
     ws, cmd = pipeline(tmp_path, "--config", str(cfg), "--skip-gate-check",
-                       "--widths", "4,8")
+                       "--widths", "4,8", "--no-checks")
     monkeypatch.setattr(sys, "argv", cmd)
     rp.main()
     # second pass on the same workspace, resuming from a checkpoint
@@ -209,7 +209,7 @@ def test_resumed_run_records_both_segments_in_manifest(tmp_path, monkeypatch, ca
     ckpt.parent.mkdir(parents=True, exist_ok=True)
     ckpt.write_text("x")
     ws2, cmd2 = pipeline(tmp_path, "--config", str(cfg), "--skip-gate-check",
-                         "--widths", "4,8", "--resume", str(ckpt), "--force-workspace")
+                         "--widths", "4,8", "--resume", str(ckpt), "--force-workspace", "--no-checks")
     monkeypatch.setattr(sys, "argv", cmd2)
     rp.main()
 

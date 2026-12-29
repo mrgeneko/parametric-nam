@@ -1389,9 +1389,15 @@ that `pnam-train` cannot do stops before anything starts, and the error says to 
 ### The training recipe (`recipe = "2026-12"`, the default)
 
 Every run starts from a named set of defaults, `run_pipeline.RECIPES`. A config value overrides a recipe value, and a
-command-line flag overrides both. `recipe = "2026-12"` is the default with or without a config; `recipe = "legacy"`
+command-line flag overrides both. `recipe = "2027-01"` is the default with or without a config: `2026-12` below, with 3000
+epochs x 27 steps, batch 32, crop 24000, lr 3e-4 falling along a cosine, Adam (decay 1e-5) and no plateau stop
+([level-policy-findings.md](level-policy-findings.md)). `recipe = "2026-12"` selects the table below; `recipe = "legacy"`
 restores the settings from before it (guards off, lr 3e-4, 100 epochs) for comparison runs. Where each value comes from
 is in `docs/runaway-failures-2026-12.md`.
+
+After the release stage the pipeline runs `post_train_checks.py` (strict, level and burst gates, then the model against the
+circuit at the trained peak, +3 and +6 dB), writes `CHECKS.md` into the release folder, and exits with status 3 if a gate
+did not pass. `--no-checks` skips it.
 
 | Setting | 2026-12 | Why |
 |---|---|---|

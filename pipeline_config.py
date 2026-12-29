@@ -45,7 +45,7 @@ CONFIG_KEYS = frozenset({
     "restart_period", "lr_gamma", "target_steps", "spectral_norm", "per_tier_clip", "mmap", "no_miopen",
     "init_from", "resume", "timeout_mult",
     # the gate and the checks
-    "skip_gate_check", "require_gate",
+    "skip_gate_check", "require_gate", "no_checks",
     # fleet
     "fleet_workers", "fleet_chunks", "fleet_chunk_size", "inventory",
     # run-control (a run, not the device)

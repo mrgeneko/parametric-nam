@@ -664,6 +664,19 @@ def reproduce_command(args, repeats=None, have_config=False):
     return "\n".join(c)
 
 
+def run_post_train_checks(release_dir, fh) -> int:
+    """post_train_checks.py on the release folder; its output goes to the console and the pipeline log."""
+    if not any(Path(release_dir).glob("*.param.nam")):
+        log("post-training checks skipped: the release folder has no model", fh)
+        return 0
+    log("post-training checks (gates, then the circuit comparison; --no-checks skips them) ...", fh)
+    proc = subprocess.Popen([PYTHON, str(HERE / "post_train_checks.py"), "--release-dir", str(release_dir)],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    for line in proc.stdout:
+        log("    " + line.rstrip(), fh)
+    return proc.wait()
+
+
 def build_release(args, fh, timings=None, repeats=None):
     """Assemble a durable release folder next to the model: the best-full and
     best-lite .param.nam files, the schematic, the full ESR history, dataset
@@ -992,6 +1005,16 @@ def cpu_lr_gamma(args, epochs):
     return round(0.01 ** (1.0 / int(epochs)), 6)
 
 
+def recipe_epochs(recipe, epochs, derived_spe, epochs_explicit):
+    """2027-01 is a budget of epochs x steps_per_epoch steps. A large grid forces more steps per epoch than it asks for
+    (the val split needs them), so it gets proportionally fewer epochs: the same total, over the whole cosine."""
+    r = RECIPES.get(recipe) or {}
+    want = r.get("steps_per_epoch")
+    if not want or epochs_explicit or not derived_spe or derived_spe <= want:
+        return epochs
+    return math.ceil(r["epochs"] * want / derived_spe)
+
+
 def build_train_cmd(args, dataset_dir, epochs, steps_per_epoch_arg):
     """The training invocation: param_train.py, or pnam-train (--trainer cpu), which takes the same option names;
     main() has already refused the options it lacks. Pulled out of main() so the
@@ -1100,6 +1123,13 @@ def build_train_cmd(args, dataset_dir, epochs, steps_per_epoch_arg):
     # getattr: tests build args as a bare namespace; absent means off, same as 0.
     if getattr(args, "cond_hidden", None) is not None:
         train_cmd += ["--cond-hidden", str(args.cond_hidden)]
+    # An older pnam-train has no --optimizer: it runs its own AdamW, and says so here rather than refusing the run.
+    if cpu and "--optimizer" in train_cmd and not cpu_trainer.supports_option(args.pnam_train_bin, "--optimizer"):
+        for flag in ("--optimizer", "--weight-decay"):
+            if flag in train_cmd:
+                i = train_cmd.index(flag)
+                del train_cmd[i:i + 2]
+        print("note: this pnam-train has no --optimizer; it trains with AdamW (rebuild nam-trainer for the recipe's Adam)")
     return train_cmd
 
 
@@ -1152,7 +1182,12 @@ RECIPES = {
         "best_gate_give_up": 50, "best_gate_lr_relax": 4, "gate_energy_floor": 0.01,
     },
 }
-DEFAULT_RECIPE = "2026-12"   # used when the config has no `recipe` key, and when there is no config
+# 2027-01 (2026-12-28): the guards and gates of 2026-12 with the training settings of docs/level-policy-findings.md. Cosine
+# to zero (lr_gamma 0) over 3000 epochs x 27 steps, Adam at the same decay as before. The plateau stop is off: it would end a
+# cosine run before the rate has come down. Not compared head to head with 2026-12; `recipe = "2026-12"` still selects it.
+RECIPES["2027-01"] = {**RECIPES["2026-12"], "epochs": 3000, "lr": 3e-4, "lr_gamma": 0.0, "batch_size": 32, "crop_len": 24000,
+                      "steps_per_epoch": 27, "optimizer": "adam", "weight_decay": 1e-5, "plateau_gain": 0}
+DEFAULT_RECIPE = "2027-01"   # used when the config has no `recipe` key, and when there is no config
 
 
 # Defaults for the settings that are config-only (their command-line flags were removed; see
@@ -1251,6 +1286,8 @@ def build_parser():
                         "--release-only/--no-release (rejected with the new form).")
     g.add_argument("--release-dir",    type=Path, default=None,
                    help="Durable release folder (default: <nam-output>_release)")
+    g.add_argument("--no-checks",      action="store_true",
+                   help="Do not run post_train_checks.py (gates and circuit comparison) after the release stage")
     g.add_argument("--no-inhibit", "--no-caffeinate", dest="no_inhibit",
                    action="store_true",
                    help="Don't hold a sleep inhibitor for the run "
@@ -1892,6 +1929,13 @@ def main():
                 repeats, spe = _derive_repeats(steps_per_epoch, n_combos, args.batch_size,
                                                 args.val_split, fh)
                 derived_spe = spe
+                fitted = recipe_epochs(args.recipe, epochs, spe,
+                                       "epochs" in getattr(ap, "_config_keys", set())
+                                       or any(a == "--epochs" or a.startswith("--epochs=") for a in sys.argv[1:]))
+                if fitted != epochs:
+                    log(f"recipe {args.recipe}: {spe} steps/epoch here, so {fitted} epochs instead of {epochs} "
+                        f"(the same total steps)", fh)
+                    epochs = fitted
                 log(f"--steps-per-epoch {steps_per_epoch} → repeats {repeats} "
                     f"({spe} steps/epoch × {epochs} epochs = {spe*epochs:,} steps)", fh)
 
@@ -2009,10 +2053,13 @@ def main():
                 "to build it regardless.", fh)
         elif not args.no_release:
             try:
-                build_release(args, fh, timings, repeats=repeats)
+                release_dir = build_release(args, fh, timings, repeats=repeats)
             except Exception as e:
+                release_dir = None
                 log(f"WARNING: release folder build failed ({e}); "
                     f"models are still in place.", fh)
+            if release_dir and not args.no_checks:
+                _run_state["checks_failed"] = run_post_train_checks(release_dir, fh) != 0
 
         _run_state["done"] = True
         elapsed = time.time() - t0
@@ -2020,6 +2067,8 @@ def main():
         footer = f"\n{'#'*64}\nPipeline complete in {h}h {m}m {s}s\n{'#'*64}\n"
         print(footer, flush=True)
         fh.write(footer)
+    if _run_state.get("checks_failed"):
+        sys.exit(3)     # trained and packaged, but a gate did not pass: see CHECKS.md in the release folder
 
 
 if __name__ == "__main__":

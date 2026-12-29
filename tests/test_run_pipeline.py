@@ -668,6 +668,16 @@ def test_explicit_torch_is_not_refused_by_the_cpu_check(tmp_path):
     assert r.returncode == 0
 
 
+def test_the_recipes_optimizer_is_dropped_for_a_pnam_train_without_it(monkeypatch):
+    args = _base_args(trainer="cpu", pnam_train_bin="/x/pnam-train", optimizer="adam", weight_decay=1e-5)
+    monkeypatch.setattr(rp.cpu_trainer, "supports_option", lambda binary, flag: False)
+    cmd = [str(x) for x in rp.build_train_cmd(args, Path("/tmp/ds"), epochs=10, steps_per_epoch_arg=27)]
+    assert "--optimizer" not in cmd and "--weight-decay" not in cmd
+    monkeypatch.setattr(rp.cpu_trainer, "supports_option", lambda binary, flag: True)
+    cmd = [str(x) for x in rp.build_train_cmd(args, Path("/tmp/ds"), epochs=10, steps_per_epoch_arg=27)]
+    assert cmd[cmd.index("--optimizer") + 1] == "adam"
+
+
 # ---- phase 1: the cpu trainer has one schedule, exponential decay (no restart cycles) ----
 
 def test_cpu_train_cmd_uses_lr_gamma_and_no_restart_flags():
