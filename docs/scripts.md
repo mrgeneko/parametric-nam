@@ -1414,6 +1414,11 @@ After the release stage the pipeline runs `post_train_checks.py` (strict, level 
 circuit at the trained peak, +3 and +6 dB), writes `CHECKS.md` into the release folder, and exits with status 3 if a gate
 did not pass. `--no-checks` skips it.
 
+Every release folder also gets `SUMMARY.md` (`release_summary.py`): the number of knob settings trained on; best, mean,
+median, 90th percentile and worst per-setting ESR with the knob positions of the best and worst; the gate results; and the
+comparison with the circuit. What a folder does not hold is shown as "not recorded". `python release_summary.py DIR` writes
+it for an older release.
+
 | Setting | 2026-12 | Why |
 |---|---|---|
 | `epochs`, `lr`, `lr-gamma` | 800, 1e-3, derived (0.99426) | the rate reaches 1/100 of `lr` at the last epoch, whatever `epochs` is, unless `lr-gamma` is set |

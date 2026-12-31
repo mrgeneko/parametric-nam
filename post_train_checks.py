@@ -27,6 +27,7 @@ import soundfile as sf
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import core_infer
+import release_summary
 
 SR = 48000
 CLIP_S = 20                      # seconds of playing per level: enough chords and notes, short enough to render
@@ -186,6 +187,7 @@ def main() -> int:
             circuit = f"Not compared: {type(e).__name__}: {e}"
     print(circuit, flush=True)
     (args.release_dir / "CHECKS.md").write_text(report(gates, circuit, nam))
+    release_summary.write(args.release_dir)
     bad = [name for name, (verdict, _) in gates.items() if verdict != "PASS"]
     marker = args.release_dir / "GATES_FAILED"
     if bad:

@@ -29,6 +29,7 @@ Example — full boutique dual-channel amp clean pipeline:
 import argparse, csv, functools, hashlib, importlib.util, json, math, os, platform, re, shutil, subprocess, sys, time, tomllib
 from capture_chain import add_cli_args as _cc_add_cli_args, resolve as _cc_resolve
 import cpu_trainer
+import release_summary
 import train_ledger as tl
 from cpu_topology import physical_cpu_count
 from datetime import datetime
@@ -717,6 +718,8 @@ def build_release(args, fh, timings=None, repeats=None):
     metrics = args.checkpoint_dir / "metrics.csv"
     if metrics.exists():
         shutil.copy2(metrics, release_dir / "metrics.csv")
+    for src in sorted(args.checkpoint_dir.glob("per_combo_esr_w*.csv")):
+        shutil.copy2(src, release_dir / src.name)
     for fn in ("config.json", "params.csv"):
         src = args.dataset_dir / fn
         if src.exists():
@@ -901,6 +904,7 @@ cd "$REPO"
     repro_path = release_dir / "reproduce.sh"
     repro_path.write_text(repro)
     repro_path.chmod(0o755)
+    release_summary.write(release_dir)          # post_train_checks.py rewrites it once CHECKS.md exists
 
     log(f"Release folder ready: {release_dir}", fh)
     return release_dir
