@@ -75,6 +75,9 @@ def summary(folder: Path) -> str:
         out.append(f"Gates: {NONE}.")
     else:
         out += [line for line in gates.splitlines() if line.startswith("|")]
+        # each gate's own lines: the strict gate's worst raw output peak (how far a runaway goes) and the knob settings
+        for name, body in re.findall(r"^([^\n|`]+):\n```\n(.*?)^```", gates, re.M | re.S):
+            out += ["", f"{name}:"] + [f"- {line}" for line in dict.fromkeys(body.strip().splitlines())]
     circuit = section(text, "Against the circuit")
     out += ["", "### Against the circuit", "", circuit if circuit else f"{NONE.capitalize()}."]
     return "\n".join(out) + "\n"

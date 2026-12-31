@@ -173,6 +173,7 @@ def main() -> int:
     ap.add_argument("--release-dir", type=Path, required=True)
     ap.add_argument("--nam", type=Path, help="the model to check (default: the folder's optimal .param.nam)")
     ap.add_argument("--no-circuit", action="store_true", help="gates only")
+    ap.add_argument("--no-analysis", action="store_true", help="skip ERROR_ANALYSIS.md")
     args = ap.parse_args()
     nam = args.nam or find_model(args.release_dir)
     binary = core_infer.find_binary()
@@ -187,6 +188,14 @@ def main() -> int:
             circuit = f"Not compared: {type(e).__name__}: {e}"
     print(circuit, flush=True)
     (args.release_dir / "CHECKS.md").write_text(report(gates, circuit, nam))
+    if not (args.no_circuit or args.no_analysis):
+        try:                                    # report only, like the comparison above
+            import error_analysis
+            path = error_analysis.write(args.release_dir, f"{args.release_dir.resolve().parent.name} {args.release_dir.resolve().name}",
+                                        error_analysis.from_release(args.release_dir, nam, binary))
+            print(f"error analysis: {path}", flush=True)
+        except Exception as e:
+            print(f"error analysis not made: {type(e).__name__}: {e}", flush=True)
     release_summary.write(args.release_dir)
     bad = [name for name, (verdict, _) in gates.items() if verdict != "PASS"]
     marker = args.release_dir / "GATES_FAILED"

@@ -1414,8 +1414,14 @@ After the release stage the pipeline runs `post_train_checks.py` (strict, level 
 circuit at the trained peak, +3 and +6 dB), writes `CHECKS.md` into the release folder, and exits with status 3 if a gate
 did not pass. `--no-checks` skips it.
 
+The checks also write `ERROR_ANALYSIS.md` and `error_analysis.json` (`error_analysis.py`): where the largest tier differs
+from its circuit at four knob settings, by frequency, phase, delay, level, distortion and time, with the findings listed
+first. It reports only and fails nothing; `--no-analysis` skips it. The same script compares any two renderers
+(`--ref-cmd`, `--model-cmd`), and `--table` puts earlier analyses side by side.
+
 Every release folder also gets `SUMMARY.md` (`release_summary.py`): the number of knob settings trained on; best, mean,
-median, 90th percentile and worst per-setting ESR with the knob positions of the best and worst; the gate results; and the
+median, 90th percentile and worst per-setting ESR with the knob positions of the best and worst; the gate results with each
+gate's lines (the strict gate gives the worst raw output peak and its knob settings); and the
 comparison with the circuit. What a folder does not hold is shown as "not recorded". `python release_summary.py DIR` writes
 it for an older release.
 
