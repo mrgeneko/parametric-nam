@@ -1006,7 +1006,7 @@ def cpu_lr_gamma(args, epochs):
 
 
 def recipe_epochs(recipe, epochs, derived_spe, epochs_explicit):
-    """2027-01 is a budget of epochs x steps_per_epoch steps. A large grid forces more steps per epoch than it asks for
+    """2027-01 and later are a budget of epochs x steps_per_epoch steps. A large grid forces more steps per epoch than it asks for
     (the val split needs them), so it gets proportionally fewer epochs: the same total, over the whole cosine."""
     r = RECIPES.get(recipe) or {}
     want = r.get("steps_per_epoch")
@@ -1187,7 +1187,10 @@ RECIPES = {
 # cosine run before the rate has come down. Not compared head to head with 2026-12; `recipe = "2026-12"` still selects it.
 RECIPES["2027-01"] = {**RECIPES["2026-12"], "epochs": 3000, "lr": 3e-4, "lr_gamma": 0.0, "batch_size": 32, "crop_len": 24000,
                       "steps_per_epoch": 27, "optimizer": "adam", "weight_decay": 1e-5, "plateau_gain": 0}
-DEFAULT_RECIPE = "2027-01"   # used when the config has no `recipe` key, and when there is no config
+# 2027-02 (2026-12-31): 2027-01 with three times the training steps. Across several amps, 3x lowered the median per-setting
+# ESR by about a third to a half for three times the training time (docs/scripts.md). Longer than 3x has not been compared.
+RECIPES["2027-02"] = {**RECIPES["2027-01"], "epochs": 9000}
+DEFAULT_RECIPE = "2027-02"   # used when the config has no `recipe` key, and when there is no config
 
 
 # Defaults for the settings that are config-only (their command-line flags were removed; see

@@ -1386,14 +1386,29 @@ that `pnam-train` cannot do stops before anything starts, and the error says to 
 `per_combo_esr_*.csv` files, export round-trip check). The binary is `--pnam-train PATH` (config: `pnam_train`), else `$PNAM_TRAIN`, else
 `pnam-train` on `PATH`; the config key for the choice is `trainer = "torch"` (or `"cpu"`).
 
-### The training recipe (`recipe = "2026-12"`, the default)
+### The training recipe (`recipe = "2027-02"`, the default)
 
 Every run starts from a named set of defaults, `run_pipeline.RECIPES`. A config value overrides a recipe value, and a
-command-line flag overrides both. `recipe = "2027-01"` is the default with or without a config: `2026-12` below, with 3000
+command-line flag overrides both. `recipe = "2027-02"` is the default with or without a config: it is `2027-01` with 9000
+epochs instead of 3000. `recipe = "2027-01"` is `2026-12` below, with 3000
 epochs x 27 steps, batch 32, crop 24000, lr 3e-4 falling along a cosine, Adam (decay 1e-5) and no plateau stop
 ([level-policy-findings.md](level-policy-findings.md)). `recipe = "2026-12"` selects the table below; `recipe = "legacy"`
 restores the settings from before it (guards off, lr 3e-4, 100 epochs) for comparison runs. Where each value comes from
 is in `docs/runaway-failures-2026-12.md`.
+
+A grid too large for 27 steps per epoch gets proportionally fewer, longer epochs, for the same total number of steps.
+
+**Why three times the steps.** Same circuit, knob settings and training audio, median per-setting ESR:
+
+| Amp | 1x | 3x |
+|---|---:|---:|
+| A | 0.039 | 0.021 |
+| B | 0.020 | 0.013 |
+| C | 0.021 | 0.012 |
+| D | 0.020 | 0.013 |
+
+Training takes three times as long; rendering the dataset is unchanged. Neither 2x nor more than 3x has been compared, and
+several 3x runs were still improving slightly at their last epoch.
 
 After the release stage the pipeline runs `post_train_checks.py` (strict, level and burst gates, then the model against the
 circuit at the trained peak, +3 and +6 dB), writes `CHECKS.md` into the release folder, and exits with status 3 if a gate
