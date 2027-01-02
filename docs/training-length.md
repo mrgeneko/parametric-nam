@@ -44,3 +44,31 @@ once (epoch 21, a noisy dip) and then settled at 0.0608-0.0612: more epochs at a
 - Whether the DC-30's batch-16, 7,600-crops-per-combination budget is enough (judge from its curve around epochs 200-300).
 - Whether a wider model lowers the 5150's plateau (width 9 or 16; width 9 trains at the width-16 kernel cost).
 - Whether resuming normal training after targeted fine-tunes helps (Dumble ft4, below once measured).
+
+## Addendum 2027-01-01: 3x the standard length on current models
+
+Same data and recipe, three times the epochs (the 2027-02 default).
+
+| Model | Measure | Standard | 3x |
+|---|---|---|---|
+| Pedal A, width 4, 360 settings | median setting ESR | 0.026 | 0.012 |
+| | validation ESR | 0.061 | 0.035 |
+| | worst setting | 0.201 | 0.133 |
+| Amp B, width 8 | validation ESR | 0.021 | 0.013 |
+| Pedal C, width 8 | validation ESR | 0.032 | 0.023 |
+
+### Longer than 3x: a continuation of pedal A
+
+Each width was trained further from its 3x result, on the same data, with a new cosine schedule.
+
+| Pedal A | Epochs before + added | Validation ESR | Median setting | Worst setting |
+|---|---|---|---|---|
+| width 4 | 1137 + 2180 | 0.035 to 0.015 | 0.012 to 0.0053 | 0.133 to 0.076 |
+| width 6 | 379 + 1330 | 0.0066 to 0.0033 | 0.0024 to 0.0010 | 0.035 to 0.025 |
+
+So 3x was not the limit for this model. Part of the gain may come from restarting the learning rate, which this does
+not separate from the extra epochs, and it is one model. The longer width-4 model also failed the strict raw-output
+check by a small margin (peak 1.05 in one window, limit 1.0), which the 3x model passed, so a longer run still needs
+the post-training checks.
+
+A curve flattening at the end of a cosine-to-zero schedule does not show a limit, since the rate is then near zero.
