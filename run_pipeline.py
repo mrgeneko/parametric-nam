@@ -480,6 +480,19 @@ def hw_info(probe_torch=True):
     return cpu, physical_cpu_count(), gpu
 
 
+def pnam_accelerator(device):
+    """What pnam-train (--trainer cpu, despite the name) trains on. Only --device vulkan uses a GPU; cpu and auto mean
+    the CPU. The GPU's name comes from the venv's torch when it can see one: pnam-train does not print it."""
+    if device != "vulkan":
+        return "none (CPU trainer)"
+    name = _torch_probe()[3]
+    if "MPS" in name:          # torch's name for the Apple GPU; record_run.py would file the run under mps
+        name = "Apple GPU"
+    elif name == "unknown" or name.startswith("CPU only"):
+        name = "GPU"
+    return f"{name} (Vulkan, pnam-train)"
+
+
 def portable(p) -> str:
     """Rewrite an absolute path into an env-anchored one, so a generated reproduce.sh RUNS.
 
@@ -791,8 +804,11 @@ def build_release(args, fh, timings=None, repeats=None):
 
     # --- provenance ---
     if cpu_path:
-        env_line = (f"- Python {platform.python_version()}; training by {cpu_trainer.BINARY} (C++, CPU), "
-                    "PyTorch not used for training")
+        on_gpu = getattr(args, "device", None) == "vulkan"
+        if on_gpu:
+            gpu = pnam_accelerator(args.device)
+        env_line = (f"- Python {platform.python_version()}; training by {cpu_trainer.BINARY} "
+                    f"(C++, {'Vulkan GPU' if on_gpu else 'CPU'}), PyTorch not used for training")
         skipped_md = "\n\n## Not produced by the CPU trainer path\n" + "\n".join(f"- {s}" for s in cpu_trainer.SKIPPED_STEPS)
     else:
         py, tv, hip = env_info()
@@ -1452,8 +1468,9 @@ def build_parser():
     g.add_argument("--trainer",        choices=["torch", "cpu"], default="cpu",
                    help="cpu (default): pnam-train, the standalone C++ CPU trainer. It writes .ckpt checkpoints and "
                         "writes no per-combination ESR. A run it cannot do is refused before anything starts, and "
-                        "is never handed to torch automatically. torch: param_train.py, needed for GPU training "
-                        "(--device mps/cuda), --no-miopen, --amp, widths over 32, and .pt checkpoints. "
+                        "is never handed to torch automatically. Despite the name it trains on the GPU with --device vulkan. "
+                        "torch: param_train.py, needed for --device mps/cuda, --no-miopen, --amp, widths over 32, "
+                        "and .pt checkpoints. "
                         "Settable as `trainer` in a config.")
     g.add_argument("--pnam-train",     type=Path, default=None, metavar="PATH",
                    help="cpu trainer: the pnam-train binary (default: $PNAM_TRAIN, then pnam-train on PATH); "
@@ -2005,12 +2022,13 @@ def main():
             train_cmd = build_train_cmd(args, dataset_dir, epochs, trainer_spe)
             # Say which trainer and device were chosen, so an auto device is never silent.
             if args.trainer == "cpu":
-                log(f"  trainer: cpu (pnam-train {args.pnam_train_bin}); device {args.device} means the CPU, "
-                    f"and this trainer never uses a GPU", fh)
+                where = ("trains on the GPU through Vulkan" if args.device == "vulkan"
+                         else "means the CPU (--device vulkan trains on the GPU)")
+                log(f"  trainer: cpu (pnam-train {args.pnam_train_bin}); device {args.device} {where}", fh)
             else:
                 log(f"  trainer: torch (param_train.py); device {args.device} "
                     f"(auto = cuda, else mps; with neither, torch refuses to run)", fh)
-            _accel = hw_info(probe_torch=(args.trainer != "cpu"))[2]
+            _accel = pnam_accelerator(args.device) if args.trainer == "cpu" else hw_info()[2]
             with tl.training_segment(Path(args.workspace), trainer=args.trainer,
                                     accelerator=_accel, resume=args.resume):
                 timings["train"] = stream_run(train_cmd, fh, "Training")

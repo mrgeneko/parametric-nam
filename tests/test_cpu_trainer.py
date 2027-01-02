@@ -221,3 +221,14 @@ def test_resumed_run_records_both_segments_in_manifest(tmp_path, monkeypatch, ca
     manifest = (release / "MANIFEST.md").read_text()
     assert "**Total training time**: " in manifest and "(2 segments)" in manifest
     assert "resumed from" in manifest and "Accelerator: none (CPU trainer)" in manifest
+
+
+def test_pnam_accelerator_names_the_gpu_only_for_vulkan(monkeypatch):
+    """The trainer is called cpu, but --device vulkan trains on the GPU: the record must say so."""
+    for torch_name, want in (("AMD Radeon RX 9070 XT", "AMD Radeon RX 9070 XT (Vulkan, pnam-train)"),
+                             ("Apple GPU (MPS/Metal)", "Apple GPU (Vulkan, pnam-train)"),
+                             ("CPU only (no GPU)", "GPU (Vulkan, pnam-train)"),
+                             ("unknown", "GPU (Vulkan, pnam-train)")):
+        monkeypatch.setattr(rp, "_torch_probe", lambda n=torch_name: ("?", "?", "?", n))
+        assert rp.pnam_accelerator("vulkan") == want
+        assert rp.pnam_accelerator("cpu") == rp.pnam_accelerator("auto") == "none (CPU trainer)"
