@@ -1210,7 +1210,10 @@ RECIPES["2027-01"] = {**RECIPES["2026-12"], "epochs": 3000, "lr": 3e-4, "lr_gamm
 # 2027-02 (2026-12-31): 2027-01 with three times the training steps. Across several amps, 3x lowered the median per-setting
 # ESR by about a third to a half for three times the training time (docs/scripts.md). Longer than 3x has not been compared.
 RECIPES["2027-02"] = {**RECIPES["2027-01"], "epochs": 9000}
-DEFAULT_RECIPE = "2027-02"   # used when the config has no `recipe` key, and when there is no config
+# 2027-03 (2027-01-02): 2027-02 with twice the training steps, six times 2027-01's. Continuing finished 3x models further
+# lowered their error again by half or more (docs/training-length.md); one single 6x run has not been compared with that.
+RECIPES["2027-03"] = {**RECIPES["2027-02"], "epochs": 18000}
+DEFAULT_RECIPE = "2027-03"   # used when the config has no `recipe` key, and when there is no config
 
 
 # Defaults for the settings that are config-only (their command-line flags were removed; see
